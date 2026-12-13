@@ -165,6 +165,8 @@ struct ExtensionSharedState {
     storage: LocalStorageService,
     event_tx: Sender<ExtensionHostEvent>,
     event_sent: Arc<AtomicBool>,
+    events_emitted_this_turn: usize,
+    microtasks_this_turn: usize,
     timers: Vec<ScheduledTimer>,
     ui_dirty: bool,
     topbar_buttons: Vec<UiTopbarButton>,
@@ -205,6 +207,23 @@ impl ExtensionSharedState {
             self.ui_dirty = true;
         }
     }
+
+    fn emit_host_event(&mut self, ev: ExtensionHostEvent) -> bool {
+        if self.events_emitted_this_turn >= self.limits.max_events_per_turn {
+            self.push_diagnostic(
+                "security:event-rate-limit",
+                &format!(
+                    "Dropped host event after exceeding {} events/turn cap",
+                    self.limits.max_events_per_turn
+                ),
+            );
+            return false;
+        }
+        self.events_emitted_this_turn += 1;
+        let _ = self.event_tx.send(ev);
+        self.event_sent.store(true, Ordering::Release);
+        true
+    }
 }
 
 struct ExtensionInstance {
@@ -239,6 +258,8 @@ impl ExtensionInstance {
             storage,
             event_tx,
             event_sent,
+            events_emitted_this_turn: 0,
+            microtasks_this_turn: 0,
             timers: Vec::new(),
             ui_dirty: true,
             topbar_buttons: Vec::new(),
@@ -376,22 +397,53 @@ impl ExtensionInstance {
         out
     }
 
+    fn reset_turn_budgets(&self) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.events_emitted_this_turn = 0;
+            s.microtasks_this_turn = 0;
+        }
+    }
+
     fn drain_jobs(&self, limit: Duration) -> Result<(), String> {
         let Some(ctx) = &self.context else {
             return Ok(());
         };
-        self.with_deadline(limit, || {
+        let mt_limit = self
+            .shared
+            .lock()
+            .map(|s| s.limits.max_microtask_exec)
+            .unwrap_or(Duration::from_millis(25))
+            .min(limit);
+        let res = self.with_deadline(mt_limit, || {
             ctx.with(|c| {
                 c.drain_jobs()
                     .map_err(|err| format!("microtask error: {err:?}"))
             })
-        })
+        });
+        if let Err(err) = res {
+            let pending = self
+                .runtime
+                .as_ref()
+                .is_some_and(Runtime::is_job_pending);
+            if pending || err.contains("microtask-limit-exceeded") || err.contains("interrupted") {
+                if let Ok(mut s) = self.shared.lock() {
+                    s.push_diagnostic(
+                        "security:microtask-limit-exceeded",
+                        "Microtask/Promise drain aborted by budget or deadline",
+                    );
+                }
+                return Err(format!("[security:microtask-limit-exceeded] {err}"));
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn eval_script(&self, source: &str, limit: Duration) -> Result<(), String> {
         let Some(ctx) = &self.context else {
             return Ok(());
         };
+        self.reset_turn_budgets();
         let res = self.with_deadline(limit, || {
             ctx.with(|c| {
                 c.eval::<(), _>(source)
@@ -410,6 +462,7 @@ impl ExtensionInstance {
         let Some(ctx) = &self.context else {
             return Ok(None);
         };
+        self.reset_turn_budgets();
         let res = self.with_deadline(limit, || {
             ctx.with(|c| -> Result<Option<String>, String> {
                 let globals = c.globals();
@@ -587,10 +640,30 @@ fn install_host_bindings<'js>(
         .set("__sf_cancel_timer", f_cancel)
         .map_err(|e| e.to_string())?;
 
-    // __sf_storage_*
+    // __sf_count_microtask() -> bool
+    let sh = Arc::clone(&shared);
+    let f_mt = Function::new(ctx.clone(), move || -> bool {
+        let Ok(mut s) = sh.lock() else { return false };
+        if s.microtasks_this_turn >= s.limits.max_microtasks_per_turn {
+            let cap = s.limits.max_microtasks_per_turn;
+            s.push_diagnostic(
+                "security:microtask-limit-exceeded",
+                &format!("Microtask/Promise limit ({cap}/turn) exceeded"),
+            );
+            return false;
+        }
+        s.microtasks_this_turn += 1;
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_count_microtask", f_mt)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_storage_* (strictly namespaced by ext_id)
     let sh = Arc::clone(&shared);
     let f_sget = Function::new(ctx.clone(), move |key: String| -> Option<String> {
-        sh.lock().ok().and_then(|s| s.storage.get(&key))
+        sh.lock().ok().and_then(|s| s.storage.get(&s.ext_id, &key))
     })
     .map_err(|e| e.to_string())?;
     globals
@@ -619,7 +692,7 @@ fn install_host_bindings<'js>(
     let sh = Arc::clone(&shared);
     let f_srem = Function::new(ctx.clone(), move |key: String| {
         if let Ok(s) = sh.lock() {
-            s.storage.remove(&key);
+            s.storage.remove(&s.ext_id, &key);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -642,7 +715,7 @@ fn install_host_bindings<'js>(
     let f_skeys = Function::new(ctx.clone(), move || -> String {
         let keys = sh
             .lock()
-            .map(|s| s.storage.keys())
+            .map(|s| s.storage.keys(&s.ext_id))
             .unwrap_or_default();
         serde_json::to_string(&keys).unwrap_or_else(|_| "[]".into())
     })
@@ -657,7 +730,7 @@ fn install_host_bindings<'js>(
         let Ok(cmd) = serde_json::from_str::<JsPlayerCommand>(&json) else {
             return;
         };
-        let Ok(s) = sh.lock() else { return };
+        let Ok(mut s) = sh.lock() else { return };
         let ev = match cmd.action.as_str() {
             "play" => Some(ExtensionHostEvent::Play),
             "pause" => Some(ExtensionHostEvent::Pause),
@@ -679,8 +752,7 @@ fn install_host_bindings<'js>(
             _ => None,
         };
         if let Some(ev) = ev {
-            let _ = s.event_tx.send(ev);
-            s.event_sent.store(true, Ordering::Release);
+            s.emit_host_event(ev);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -691,9 +763,8 @@ fn install_host_bindings<'js>(
     // __sf_clipboard_copy(text)
     let sh = Arc::clone(&shared);
     let f_clip = Function::new(ctx.clone(), move |text: String| {
-        if let Ok(s) = sh.lock() {
-            let _ = s.event_tx.send(ExtensionHostEvent::CopyToClipboard(text));
-            s.event_sent.store(true, Ordering::Release);
+        if let Ok(mut s) = sh.lock() {
+            s.emit_host_event(ExtensionHostEvent::CopyToClipboard(text));
         }
     })
     .map_err(|e| e.to_string())?;
@@ -704,14 +775,14 @@ fn install_host_bindings<'js>(
     // __sf_show_notification(message, is_error, timeout_ms)
     let sh = Arc::clone(&shared);
     let f_notif = Function::new(ctx.clone(), move |message: String, is_error: bool, timeout_ms: f64| {
-        if let Ok(s) = sh.lock() {
-            let _ = s.event_tx.send(ExtensionHostEvent::ShowNotification {
-                ext_id: s.ext_id.clone(),
+        if let Ok(mut s) = sh.lock() {
+            let ext_id = s.ext_id.clone();
+            s.emit_host_event(ExtensionHostEvent::ShowNotification {
+                ext_id,
                 message,
                 is_error,
                 timeout_ms: timeout_ms.clamp(1000.0, 15_000.0) as u64,
             });
-            s.event_sent.store(true, Ordering::Release);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -882,9 +953,8 @@ fn install_host_bindings<'js>(
     // __sf_history_navigate(path)
     let sh = Arc::clone(&shared);
     let f_nav = Function::new(ctx.clone(), move |path: String| {
-        if let Ok(s) = sh.lock() {
-            let _ = s.event_tx.send(ExtensionHostEvent::Navigate(path));
-            s.event_sent.store(true, Ordering::Release);
+        if let Ok(mut s) = sh.lock() {
+            s.emit_host_event(ExtensionHostEvent::Navigate(path));
         }
     })
     .map_err(|e| e.to_string())?;
@@ -954,13 +1024,16 @@ pub(crate) fn run_host_loop(
     );
 
     loop {
-        let next_deadline = earliest_timer(&extensions);
-        let wait = next_deadline
-            .map(|t| t.saturating_duration_since(Instant::now()))
-            .unwrap_or(Duration::from_millis(250))
-            .min(Duration::from_millis(250));
+        // True zero-wakeup blocking when no extension timers are scheduled.
+        let recv_res = match earliest_timer(&extensions) {
+            Some(next_deadline) => {
+                let wait = next_deadline.saturating_duration_since(Instant::now());
+                cmd_rx.recv_timeout(wait)
+            }
+            None => cmd_rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
 
-        match cmd_rx.recv_timeout(wait) {
+        match recv_res {
             Ok(cmd) => {
                 if handle_command(
                     cmd,

@@ -26,6 +26,7 @@
     modalHide: global.__sf_modal_hide,
     checkNetwork: global.__sf_check_network,
     historyNavigate: global.__sf_history_navigate,
+    countMicrotask: global.__sf_count_microtask,
     extId: String(global.__sf_ext_id || "unknown"),
     locale: String(global.__sf_locale || "en"),
   };
@@ -106,11 +107,21 @@
     return setTimer(() => fn(global.performance.now()), 16, false, []);
   };
   global.cancelAnimationFrame = global.clearTimeout;
-  if (typeof global.queueMicrotask !== "function") {
-    global.queueMicrotask = function (fn) {
-      Promise.resolve().then(fn);
-    };
-  }
+  // Bounded microtask/Promise protection against infinite Promise.resolve().then(spin) chains
+  const nativeThen = Promise.prototype.then;
+  Promise.prototype.then = function (onFulfilled, onRejected) {
+    if (!host.countMicrotask()) {
+      throw new Error("[security:microtask-limit-exceeded] Microtask/Promise budget exceeded for this turn");
+    }
+    return nativeThen.call(this, onFulfilled, onRejected);
+  };
+  global.queueMicrotask = function (fn) {
+    if (typeof fn !== "function") return;
+    if (!host.countMicrotask()) {
+      throw new Error("[security:microtask-limit-exceeded] Microtask/Promise budget exceeded for this turn");
+    }
+    nativeThen.call(Promise.resolve(), fn);
+  };
 
   // Base64 & TextEncoder/TextDecoder helpers
   const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1718,14 +1729,14 @@
         return Promise.resolve(uris.map((u) => (u === currentUri ? liked : false)));
       },
     },
-    AuthorizationAPI: {
+    AuthorizationAPI: Object.freeze({
       get _tokenProvider() { return blockedTokenProvider; },
       getState() { return denyCredential("AuthorizationAPI.getState"); },
       getAccessToken() {
         denyCredential("AuthorizationAPI.getAccessToken");
         return Promise.reject(new Error("Credential access denied by Spotifast sandbox"));
       },
-    },
+    }),
     Session: new Proxy({}, {
       get(_target, prop) {
         if (String(prop).toLowerCase().includes("token") || String(prop).toLowerCase().includes("secret")) {
@@ -1774,7 +1785,7 @@
     enumerable: false,
     configurable: false,
     writable: false,
-    value: {
+    value: Object.freeze({
       fireTimer(id) {
         const entry = timerCallbacks.get(id);
         if (!entry) return;
@@ -1955,6 +1966,6 @@
           node.dispatchEvent(cev);
         }
       },
-    },
+    }),
   });
 })(globalThis);

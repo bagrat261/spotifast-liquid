@@ -37,5 +37,16 @@
   - Ran 0 / 1 / 5 / 10 enabled extension scaling benchmarks (`docs/benchmarks/scaling_results.json`, `docs/TESTING_AND_BENCHMARKS.md`): 0 extensions maintains `0.000%` idle CPU and baseline RAM (`113.13 MiB` WS); 10 extensions adds `+14.49 MiB` WS (`+10.21 MiB` Private) and keeps startup at `488.25 ms`.
   - Completed `docs/EXTENSION_RUNTIME_ARCHITECTURE.md`, `ROADMAP.md`, `README.md`, `AGENTS.md`, `GEMINI.md`, and updated `docs/JS_ENGINE_EVALUATION.md` with exact measured binary and QuickJS heap numbers.
 
-## Phase 0.1 Status: Complete
-All 6 Phase 0.1 milestones are implemented, verified, and committed on `exp/phase-0.1-spicetify-compat` with upstream `main` preserved untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.
+## Phase 0.1 Status: Complete (`phase-0.1-final` @ `f862ace`)
+All 6 Phase 0.1 milestones are implemented, verified, tagged (`phase-0.1-final`), and preserved with upstream `main` untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.
+
+## Phase 0.2 Milestones (Advanced Native Spicetify Compatibility)
+
+- [x] **Phase 0.2 Milestone 1 — Phase 0.1 Verification & Isolation Hardening**
+  - Preserved `f862ace` as tag `phase-0.1-final` and backed up the Phase 0.1 release binary (`spotifast-phase-0.1-demo.exe`) for direct benchmarking.
+  - Audited Phase 0.1 (`docs/PHASE_0_1_VERIFICATION.md`) and fixed 4 findings: strict per-extension `LocalStorage` namespace isolation (`namespaces[ext_id][key]`), true zero-wakeup `cmd_rx.recv()` idle blocking, bounded microtask (`4,096`/turn + `25 ms` deadline) & per-turn host event (`128`) caps, and `Object.freeze` hardening on `__spotifast_dispatch__` and `AuthorizationAPI`.
+- [ ] **Phase 0.2 Milestone 2 — Secure `CosmosAsync` & Mediated `GraphQL` Service**
+- [ ] **Phase 0.2 Milestone 3 — Extended Compatibility APIs & Semantic Virtual DOM Bridge**
+- [ ] **Phase 0.2 Milestone 4 — Adaptive Timer Scheduler, Hot Reload, Safe Mode & Manager UI**
+- [ ] **Phase 0.2 Milestone 5 — 29-Extension Unmodified Corpus & Adversarial Security Suite**
+- [ ] **Phase 0.2 Milestone 6 — 0/1/5/10/20 Scaling & Soak Benchmarks, User Testing Guide & Final Docs**

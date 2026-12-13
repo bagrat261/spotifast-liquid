@@ -17,6 +17,14 @@ pub struct ResourceLimits {
     /// Maximum wall-clock duration allowed for a single synchronous JS evaluation,
     /// event dispatch, or timer callback before `set_interrupt_handler` aborts it.
     pub max_sync_exec: Duration,
+    /// Maximum wall-clock duration allowed for draining queued Promise/microtask jobs.
+    pub max_microtask_exec: Duration,
+    /// Maximum microtasks/Promise callbacks permitted in a single execution turn.
+    pub max_microtasks_per_turn: usize,
+    /// Maximum host events emitted by a single extension in a single execution turn.
+    pub max_events_per_turn: usize,
+    /// Maximum concurrent in-flight asynchronous CosmosAsync requests per extension.
+    pub max_in_flight_requests_per_ext: usize,
     /// Maximum concurrently scheduled timers (`setTimeout`/`setInterval`) per extension.
     pub max_active_timers: usize,
     /// Minimum repeating interval enforced on `setInterval` to prevent busy-spin DoS.
@@ -37,6 +45,10 @@ impl Default for ResourceLimits {
             max_memory_bytes: 8 * 1024 * 1024,
             max_stack_bytes: 512 * 1024,
             max_sync_exec: Duration::from_millis(50),
+            max_microtask_exec: Duration::from_millis(25),
+            max_microtasks_per_turn: 4_096,
+            max_events_per_turn: 128,
+            max_in_flight_requests_per_ext: 8,
             max_active_timers: 64,
             min_interval_ms: 10,
             max_storage_bytes_per_ext: 2 * 1024 * 1024,
