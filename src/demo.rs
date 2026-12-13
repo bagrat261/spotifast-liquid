@@ -14284,10 +14284,14 @@ mod tests {
             if let Some(vp) = min_input.viewports.get_mut(&egui::ViewportId::ROOT) {
                 vp.minimized = Some(true);
             }
-            // First minimized frame settles any leftover egui transition; second checks steady state.
-            let mut settle = ctx.run_ui(min_input.clone(), |ui| app.frame_ui(ui));
-            settle.textures_delta.clear();
-            min_input.time = Some(4.0);
+            // Let any one-shot layout/theme settle frames finish after minimizing,
+            // then confirm steady-state minimized rendering schedules zero rapid repaints.
+            for t in [3.0_f64, 4.0_f64] {
+                min_input.time = Some(t);
+                let mut settle = ctx.run_ui(min_input.clone(), |ui| app.frame_ui(ui));
+                settle.textures_delta.clear();
+            }
+            min_input.time = Some(5.0);
             let mut min_out = ctx.run_ui(min_input, |ui| app.frame_ui(ui));
             min_out.textures_delta.clear();
             let repaint_after = min_out

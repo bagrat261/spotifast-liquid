@@ -186,13 +186,18 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
-                if theme::pill_button(ui, &palette, "Karaoke", false).clicked() {
+                let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
+                let show_follow = loaded && !app.lyrics_following;
+                // Keep the narrowest side-panel header strictly one row without crowding
+                // "Lyrics" and "Follow"; show the Karaoke mode switch when Follow is hidden
+                // or the panel is wide enough.
+                if (!show_follow || ui.available_width() > 240.0)
+                    && theme::pill_button(ui, &palette, "Karaoke", false).clicked()
+                {
                     app.exp_prefs.lyrics.enabled = true;
                     app.save_experimental_prefs();
                 }
-                let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
-                if loaded
-                    && !app.lyrics_following
+                if show_follow
                     && theme::pill_button(
                         ui,
                         &palette,

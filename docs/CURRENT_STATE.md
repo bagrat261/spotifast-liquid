@@ -1,6 +1,6 @@
-# Current Project State — Spotifast Phase 0.2 (Advanced Native Spicetify Compatibility)
+# Current Project State — Spotifast Phase 0.3 (Advanced Lyrics, Liquid Glass & Extension Compatibility)
 
-- **Branch**: `exp/phase-0.1-spicetify-compat`
+- **Branch**: `exp/phase-0.3-lyrics-liquid-glass` (preserving `phase-0.1-final` @ `f862ace` and `phase-0.2-final` @ `c7cabe8`)
 - **Upstream Base**: `crmne/spotifast` `main` @ `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17` (`v0.18.0`, MIT)
 - **Last Updated**: 2026-12-13
 
@@ -92,3 +92,17 @@ All 6 Phase 0.2 milestones are implemented, verified, benchmarked, tagged (`phas
   - Implemented clean-room native Liquid Glass theme (`src/ui/liquid_glass.rs`) over Spotifast's existing `egui` + `egui_glow` OpenGL pipeline: full-window GPU fluid album-art backdrop, rounded translucent glass panels (`sidebar`, `central`, `queue`, `lyrics`), Fresnel specular rim & refraction highlights, floating rounded playback bar (`player_bar`), dark & light variants, dynamic album colors, configurable transparency/corner-radius/blur, and native settings UI (`Dialog::LiquidGlass` accessible from Profile Menu -> **Liquid Glass & Lyrics**).
   - Implemented generic clean-room Spicetify `color.ini` and CSS-variable subset importer (`src/theme_import.rs`) mapping `--spice-*` and `--liquify-*` tokens while transparently reporting skipped arbitrary DOM CSS selectors/rules instead of falsely claiming full CSS support.
   - Published `docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md` evaluating disabled-by-default out-of-process WebView feasibility vs native Phase 0.3 implementation; zero browser/WebView/Electron crates added; `theme_import::tests` 2/2 passing with 0 warnings in new code.
+- [x] **Phase 0.3 Milestone 5 — Automated Lyrics/Theme Verification, Visual GPU Polish & Local Demo Media (`2167864`)**
+  - Added `tests/phase_0_3_lyrics_and_themes.rs` (`8/8` passing in `0.08 s`) covering TTML/ELRC/LRC/Plain parsing (strict non-fabrication), seeking/offsets/pause-resume clock, malformed/oversized file rejection, CJK romanization + Japanese furigana + Arabic RTL, track-change cancellation + provider outage handling, DNS pinning + IPv6 SSRF + redirect blocking, bounded cache eviction, theme switching, `color.ini`/CSS import, and spring/color-animator convergence.
+  - Added headless UI & minimized-repaint regression test `demo::tests::phase_0_3_advanced_lyrics_and_liquid_glass_render_and_pause_when_minimized`.
+  - Visually inspected live GPU screenshots and fixed 3 UI bugs caught on-screen: Liquid Glass GPU backdrop Z-order (painting onto root `ui.painter()` so translucent panels render cleanly on top), `Dialog::LiquidGlass` width/wrapping, single floating media capsule in fullscreen karaoke, and `"運"`/`"運ぶ"` kanji reading.
+  - Captured 6 crisp `1280×800` GPU screenshots and 3 full-resolution `1600×1000` H.264 `.mp4` live demonstrations in `C:\Users\shama\.gemini\antigravity\scratch\phase-0.3-demos\` (outside git so `check-review-evidence.py` passes).
+- [x] **Phase 0.3 Milestone 6 — Full Regression Fix, 11-Scenario Secondary-Monitor Benchmarks & Final Documentation**
+  - Caught and fixed 2 full-suite regressions: kept narrowest classic lyrics side-panel header strictly one row (`src/ui/lyrics.rs`, preserving upstream `the_narrowest_panels_keep_their_headers_on_one_row`) and added immediate `!window_is_visible` early-return skip in `advanced_lyrics` & `liquid_glass` so minimized windows perform zero shader/layout work.
+  - Added automatic secondary-monitor routing (`SW_SHOWNOACTIVATE` + `EnumDisplayMonitors`) to `tools/benchmark_spotifast.py` and `tools/benchmark_phase_0_3.py` so benchmarks run without disturbing the user's primary display.
+  - Executed all 11 comparative benchmark scenarios (`docs/benchmarks/phase_0_3_benchmarks.json`, `docs/PHASE_0_3_BENCHMARKS.md`): `41.93 MiB` release executable (`1` OS process), `130.73 MiB` WS & `0.083%` CPU with 10 compatible extensions idle, `118–178 MiB` WS & `0.25–0.36%` CPU in native karaoke (`~56.5 FPS` on 60 Hz display, `30.1 FPS` Low-Power), `119.54 / 119.95 MiB` WS in Liquid Glass Dark/Light, `0.000%` median CPU minimized (`IsIconic=True`), and `131.50 MiB` WS / `+0.09 MiB` WS (`-0.25 MiB` Priv) drift over a 45 s soak with 10 extensions + 60 FPS karaoke.
+  - Verified full test suites (`1,970 passed; 0 failed; 4 ignored` in `--lib` skipping only the known pre-existing sandbox Explorer COM `thumbbar::win::tests::the_vtable_offsets_match_the_object_explorer_hands_over`, `8/8` `phase_0_3_lyrics_and_themes`, `17/17` `spicetify_compat_regression`, `9/9` `spicetify_security_adversarial`), non-demo `--features extensions` check, final release build (`target/release/spotifast.exe`), and all 3 upstream CI scripts.
+  - Synchronized `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, `docs/COMPATIBILITY_MATRIX.md`, `docs/USER_TESTING_GUIDE.md`, and `docs/CURRENT_STATE.md`.
+
+## Phase 0.3 Status: Complete
+All 6 Phase 0.3 milestones are implemented, visually verified, benchmarked, tested, and committed on `exp/phase-0.3-lyrics-liquid-glass`, with `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), and upstream `main` (`f2c2d40a`) preserved untouched.

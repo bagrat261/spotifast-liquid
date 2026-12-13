@@ -194,6 +194,12 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
 
     let response = panel.show(ui, |ui| {
         let rect = ui.max_rect().expand2(vec2(14.0, 12.0));
+        if !window_is_visible(app, ui.ctx()) {
+            // Window is minimized or occluded: reserve the panel space so layout stays
+            // stable without running GPU shaders, font shaping, or animation repaints.
+            ui.allocate_space(ui.available_size());
+            return;
+        }
         let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
 
         // Background: GPU fluid album-art shader or frosted dark glass surface
@@ -310,6 +316,11 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            if !window_is_visible(app, ui.ctx()) {
+                // Window is minimized or occluded: pause all fullscreen karaoke shaders,
+                // layout updates, and animation repaints until visible again.
+                return;
+            }
             let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
 
             // Background layer: MilkDrop (when enabled & active) -> GPU Fluid Shader -> Blurred Cover

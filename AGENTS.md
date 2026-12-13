@@ -283,18 +283,23 @@ JavaScript extension compatibility layer without replacing Spotifast's native
   `--extensions-dir` overrides in tests and benchmarks.
 - Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
   milestone.
-- Phase 0.1 (`phase-0.1-final` @ `f862ace`) and Phase 0.2 are complete on
-  `exp/phase-0.1-spicetify-compat` (`main` untouched at `f2c2d40a`). Phase 0.2
-  adds `src/extensions/cosmos.rs` (capability-scoped `CosmosAsync` + mediated
-  `GraphQL` with DNS/redirect SSRF guards & rate/size caps), per-extension
-  isolated `LocalStorage`, extended `Spicetify.*` APIs (`SettingsSection`,
-  `Platform.{PlayerAPI,PlaybackAPI,LibraryAPI,PlaylistAPI,History}`), a zero-
-  WebView Semantic Virtual DOM bridge, adaptive timer backoff/auto-suspension
-  (`0.065%` median idle CPU at 10 compatible extensions), `notify` hot reload,
-  `--extensions-safe-mode` + crash sentinel, local `.js` installer with
-  explicit User Approval UI, 29 unmodified test fixtures (23 MIT + 6 segregated
-  test-only LGPL-2.1), `tests/spicetify_security_adversarial.rs` (9/9 vectors),
-  and `docs/PHASE_0_2_BENCHMARKS.md` / `docs/USER_TESTING_GUIDE.md`. Do not add
-  fields to `src/settings.rs` (checked by
-  `.github/scripts/check-new-settings.py --base main`).
+- Phase 0.1 (`phase-0.1-final` @ `f862ace`), Phase 0.2 (`phase-0.2-final` @
+  `c7cabe8`), and Phase 0.3 (`exp/phase-0.3-lyrics-liquid-glass`, with `main`
+  untouched at `f2c2d40a`) are complete. Phase 0.3 adds DNS-pinned `CosmosAsync`
+  connections + extended IPv6 SSRF hardening, clean-room MIT universal
+  synchronized lyrics engine (`src/lyrics_engine/`: TTML/ELRC/LRC/Plain, CJK
+  romanization + Japanese furigana, RTL, bounded LRU memory/disk caches, user
+  import & offset, `AbortHandle` track-change cancellation), GPU fluid OpenGL
+  shader (`src/ui/liquid_shader.rs`), optional Apple Music-inspired native
+  karaoke renderer (`src/ui/advanced_lyrics.rs`: progressive word/syllable
+  sweep, spring scroll, fullscreen/cinema/sidebar, 30/60/120/144/240 FPS caps,
+  Low-Power mode, zero-repaint pause when minimized/occluded/paused),
+  experimental native Liquid Glass Dark/Light theme (`src/ui/liquid_glass.rs`),
+  generic Spicetify `color.ini` / `--spice-*` / `--liquify-*` importer
+  (`src/theme_import.rs`), and persistent `src/experimental_prefs.rs`
+  (`experimental_ui.json`). Keep `src/settings.rs` untouched (checked by
+  `.github/scripts/check-new-settings.py --base main`), never incorporate
+  AGPL-3.0 or unlicensed code/assets, and route any GUI tests/benchmarks on
+  multi-monitor workstations strictly to the secondary monitor (`SW_SHOWNOACTIVATE`)
+  so the user's primary display is never disturbed.
 

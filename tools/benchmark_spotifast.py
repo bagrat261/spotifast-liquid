@@ -81,6 +81,88 @@ psapi = ctypes.windll.psapi
 user32 = ctypes.windll.user32
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+MONITORENUMPROC = ctypes.WINFUNCTYPE(
+    wintypes.BOOL,
+    wintypes.HMONITOR,
+    wintypes.HDC,
+    ctypes.POINTER(wintypes.RECT),
+    wintypes.LPARAM,
+)
+MONITORINFOF_PRIMARY = 0x00000001
+SW_SHOWNOACTIVATE = 4
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+STARTF_USESHOWWINDOW = 0x00000001
+STARTF_USEPOSITION = 0x00000004
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def get_secondary_monitor_origin() -> tuple[int, int] | None:
+    """Returns (left + 40, top + 40) of the first non-primary display monitor, if present."""
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+    origin: list[tuple[int, int]] = []
+
+    def cb(hmon, _hdc, _lprc, _lparam):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            if (info.dwFlags & MONITORINFOF_PRIMARY) == 0:
+                origin.append((info.rcWork.left + 40, info.rcWork.top + 40))
+                return False
+        return True
+
+    user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(cb), 0)
+    return origin[0] if origin else None
+
+
+def build_secondary_startupinfo(origin: tuple[int, int] | None) -> subprocess.STARTUPINFO:
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    si.wShowWindow = SW_SHOWNOACTIVATE
+    if origin is not None:
+        si.dwFlags |= STARTF_USEPOSITION
+        si.dwX = origin[0]
+        si.dwY = origin[1]
+    return si
+
+
+def move_pid_windows_to_secondary(pid: int, origin: tuple[int, int] | None) -> bool:
+    """Moves any top-level window of `pid` onto the secondary monitor without activating it."""
+    if origin is None:
+        return False
+    moved = False
+
+    def cb(hwnd, _lparam):
+        nonlocal moved
+        proc_pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_pid))
+        if proc_pid.value == pid and user32.GetWindowTextLengthW(hwnd) > 0:
+            user32.SetWindowPos(
+                hwnd,
+                0,
+                origin[0],
+                origin[1],
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            moved = True
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return moved
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -285,23 +367,33 @@ def measure_startup(
     timeout_s: float = 15.0,
 ) -> dict:
     samples_ms: list[float] = []
+    sec_origin = get_secondary_monitor_origin()
     for _ in range(trials):
         tmp_dir = Path(tempfile.mkdtemp(prefix="spotifast-bench-start-"))
         try:
             cmd = build_command(exe, tmp_dir, "playing-next", extra_args)
+            si = build_secondary_startupinfo(sec_origin)
             t0 = time.perf_counter()
             proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                startupinfo=si,
             )
             try:
                 deadline = t0 + timeout_s
                 ready = False
+                moved = False
                 while time.perf_counter() < deadline:
                     if proc.poll() is not None:
                         raise RuntimeError(
                             f"Spotifast exited prematurely with code {proc.returncode}"
                         )
+                    if not moved and sec_origin is not None:
+                        moved = move_pid_windows_to_secondary(proc.pid, sec_origin)
                     if has_visible_window(proc.pid):
+                        if sec_origin is not None:
+                            move_pid_windows_to_secondary(proc.pid, sec_origin)
                         samples_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
                         ready = True
                         break
@@ -335,18 +427,28 @@ def measure_steady_state(
     tmp_dir = Path(tempfile.mkdtemp(prefix="spotifast-bench-run-"))
     logical_cpus = os.cpu_count() or 1
     try:
+        sec_origin = get_secondary_monitor_origin()
+        si = build_secondary_startupinfo(sec_origin)
         cmd = build_command(exe, tmp_dir, demo_show, extra_args)
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            startupinfo=si,
         )
         try:
             deadline = time.perf_counter() + 15.0
+            moved = False
             while time.perf_counter() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f"Process exited early: {proc.returncode}")
+                if not moved and sec_origin is not None:
+                    moved = move_pid_windows_to_secondary(proc.pid, sec_origin)
                 if has_visible_window(proc.pid):
+                    if sec_origin is not None:
+                        move_pid_windows_to_secondary(proc.pid, sec_origin)
                     break
-                time.sleep(0.05)
+                time.sleep(0.02)
 
             time.sleep(settle_s)
 
@@ -414,18 +516,28 @@ def measure_soak(
     tmp_dir = Path(tempfile.mkdtemp(prefix="spotifast-bench-soak-"))
     logical_cpus = os.cpu_count() or 1
     try:
+        sec_origin = get_secondary_monitor_origin()
+        si = build_secondary_startupinfo(sec_origin)
         cmd = build_command(exe, tmp_dir, "playing-next", extra_args)
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            startupinfo=si,
         )
         try:
             deadline = time.perf_counter() + 15.0
+            moved = False
             while time.perf_counter() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f"Process exited early during soak: {proc.returncode}")
+                if not moved and sec_origin is not None:
+                    moved = move_pid_windows_to_secondary(proc.pid, sec_origin)
                 if has_visible_window(proc.pid):
+                    if sec_origin is not None:
+                        move_pid_windows_to_secondary(proc.pid, sec_origin)
                     break
-                time.sleep(0.05)
+                time.sleep(0.02)
 
             time.sleep(4.0)
             ws_samples: list[float] = []

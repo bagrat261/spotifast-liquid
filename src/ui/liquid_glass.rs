@@ -84,6 +84,9 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
         return;
     }
     let ctx = ui.ctx();
+    if !window_is_visible(app, ctx) {
+        return;
+    }
     let lg = app.exp_prefs.liquid_glass.clone();
     let dark = lg.is_dark(app.palette.dark);
 
