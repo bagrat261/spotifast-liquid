@@ -547,18 +547,41 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.settings.sidebar_width,
         ui.available_width() - super::topbar::least_width(ui.ctx()) - beside,
     );
+    let glass = super::liquid_glass::is_enabled(app);
+    let frame = if glass {
+        Frame::new()
+            .fill(egui::Color32::TRANSPARENT)
+            .outer_margin(Margin {
+                left: 8,
+                right: 4,
+                top: 8,
+                bottom: 6,
+            })
+            .inner_margin(Margin {
+                left: 12,
+                right: 8,
+                top,
+                bottom: if expanded_art { 0 } else { 8 },
+            })
+    } else {
+        Frame::new().fill(palette.panel).inner_margin(Margin {
+            left: 12,
+            right: 8,
+            top,
+            bottom: if expanded_art { 0 } else { 8 },
+        })
+    };
     let panel = egui::Panel::left("sidebar")
         .resizable(true)
         .default_size(app.settings.sidebar_width)
         .size_range(fit.range.clone())
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.panel).inner_margin(Margin {
-            left: 12,
-            right: 8,
-            top,
-            bottom: if expanded_art { 0 } else { 8 },
-        }));
+        .frame(frame);
     let response = panel.show(ui, |ui| {
+        if glass {
+            let card = ui.max_rect().expand2(vec2(10.0, 6.0));
+            super::liquid_glass::paint_panel_chrome(app, ui, card);
+        }
         let art_rect = expanded_art.then(|| expanded_art_rect(ui));
         if let Some(rect) = art_rect.filter(|_| !floating_art) {
             reserve_expanded_art(ui, rect);

@@ -64,6 +64,7 @@ mod storage;
 pub mod system_fonts;
 pub mod terminate;
 pub mod theme;
+pub mod theme_import;
 pub mod thumbbar;
 pub mod ui;
 pub mod updates;

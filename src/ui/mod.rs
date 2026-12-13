@@ -14,6 +14,7 @@ pub mod home;
 mod keys;
 pub mod library;
 mod line;
+pub mod liquid_glass;
 pub mod liquid_shader;
 pub mod login;
 mod lyrics;
@@ -95,6 +96,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ),
             ),
         );
+    }
+    if app.lyrics_fullscreen.is_none() {
+        liquid_glass::paint_window_backdrop(app, ctx);
     }
     player_bar::show(app, ui);
     if app.lyrics_fullscreen.is_some() {
@@ -323,10 +327,27 @@ fn page_tint(app: &mut App) -> Option<Color32> {
 fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tint = page_tint(app);
+    let glass = liquid_glass::is_enabled(app);
+    let frame = if glass {
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .outer_margin(Margin {
+                left: 6,
+                right: 8,
+                top: 8,
+                bottom: 6,
+            })
+            .inner_margin(Margin::symmetric(6, 4))
+    } else {
+        Frame::new().fill(palette.window)
+    };
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(frame)
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            if glass {
+                liquid_glass::paint_panel_chrome(app, ui, rect.expand2(vec2(6.0, 4.0)));
+            }
             let page = app.page().clone();
             let overview = matches!(
                 page,

@@ -791,6 +791,10 @@ pub struct App {
     pending_lyrics_import: Option<
         std::sync::mpsc::Receiver<(String, Result<crate::lyrics_engine::SyncedLyrics, String>)>,
     >,
+    /// Off-UI-thread receiver for imported Spicetify `color.ini` / CSS variable files.
+    pending_theme_import: Option<
+        std::sync::mpsc::Receiver<Result<crate::theme_import::ImportedThemeBundle, String>>,
+    >,
     /// Optional benchmark frame-time recorder path (`--bench-frame-times`).
     pub frame_time_log_path: Option<std::path::PathBuf>,
     frame_times_ms: Vec<f64>,
@@ -1572,6 +1576,7 @@ impl App {
             lyrics_spring_sidebar: crate::ui::advanced_lyrics::SpringScrollState::default(),
             lyrics_spring_fullscreen: crate::ui::advanced_lyrics::SpringScrollState::default(),
             pending_lyrics_import: None,
+            pending_theme_import: None,
             frame_time_log_path: None,
             frame_times_ms: Vec::new(),
             last_frame_instant: None,
@@ -3543,7 +3548,58 @@ impl App {
         });
     }
 
+    /// Opens a native file dialog off the UI thread to import a Spicetify `color.ini`
+    /// or `user.css` theme file.
+    pub fn pick_and_import_spicetify_theme(&mut self, ctx: &egui::Context) {
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_theme_import = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Import Spicetify Theme (color.ini / user.css)")
+                .add_filter("Spicetify Theme", &["ini", "css"])
+                .pick_file();
+            if let Some(path) = picked {
+                let res = crate::theme_import::import_theme_file(&path);
+                let _ = tx.send(res);
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
     fn poll_experimental_tasks(&mut self) {
+        if let Some(rx) = &self.pending_theme_import {
+            match rx.try_recv() {
+                Ok(Ok(bundle)) => {
+                    self.pending_theme_import = None;
+                    let label = format!("{} [{}]", bundle.name, bundle.scheme);
+                    self.exp_prefs.liquid_glass.imported_theme_name = Some(label.clone());
+                    self.exp_prefs.liquid_glass.imported_palette = Some(bundle.palette);
+                    self.exp_prefs.liquid_glass.imported_diagnostics = bundle.diagnostics;
+                    if let Some(b) = bundle.suggested_blur {
+                        self.exp_prefs.liquid_glass.blur_strength = b;
+                    }
+                    if let Some(r) = bundle.suggested_corner_radius {
+                        self.exp_prefs.liquid_glass.corner_radius = r;
+                    }
+                    if let Some(t) = bundle.suggested_transparency {
+                        self.exp_prefs.liquid_glass.transparency = t;
+                    }
+                    self.exp_prefs.liquid_glass.enabled = true;
+                    self.exp_prefs.liquid_glass.sanitize();
+                    self.save_experimental_prefs();
+                    self.toast(format!("Imported Spicetify theme: {label}"));
+                }
+                Ok(Err(err)) => {
+                    self.pending_theme_import = None;
+                    self.toast_error(format!("Theme import failed: {err}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_theme_import = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(rx) = &self.pending_lyrics_import {
             match rx.try_recv() {
                 Ok((uri, Ok(imported))) => {
@@ -6784,6 +6840,15 @@ impl App {
                 Palette::light()
             }
         });
+        let (palette, dark) = if self.exp_prefs.liquid_glass.enabled {
+            let p = crate::ui::liquid_glass::effective_palette_from_base(
+                &self.exp_prefs.liquid_glass,
+                palette,
+            );
+            (p, p.dark)
+        } else {
+            (palette, dark)
+        };
         if self.applied_dark != Some(dark) || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
             // is drawn by its skin.

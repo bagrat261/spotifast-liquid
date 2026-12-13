@@ -46,21 +46,46 @@ pub(crate) fn end_tint_session(ctx: &egui::Context) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
+    let glass = super::liquid_glass::is_enabled(app);
+    let floating = glass && app.exp_prefs.liquid_glass.floating_player_bar;
+    let fill = if glass {
+        Color32::TRANSPARENT
+    } else {
+        eased_fill(ui.ctx(), palette.panel, app.now_playing_tint())
+    };
+    let bar_height = if floating {
+        theme::PLAYER_BAR_HEIGHT + 16.0
+    } else {
+        theme::PLAYER_BAR_HEIGHT
+    };
+    let frame = if floating {
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .outer_margin(Margin {
+                left: 14,
+                right: 14,
+                top: 4,
+                bottom: 10,
+            })
+            .inner_margin(Margin::symmetric(16, 4))
+    } else {
+        Frame::new()
+            .fill(fill)
+            .inner_margin(Margin::symmetric(16, 0))
+    };
     egui::Panel::bottom("player-bar")
-        .exact_size(theme::PLAYER_BAR_HEIGHT)
+        .exact_size(bar_height)
         .resizable(false)
         .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(fill)
-                .inner_margin(Margin::symmetric(16, 0)),
-        )
+        .frame(frame)
         .show(ui, |ui| {
             let rect = ui.max_rect();
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
-            let behind = rect.expand2(vec2(16.0, 0.0));
+            let behind = rect.expand2(vec2(16.0, if floating { 4.0 } else { 0.0 }));
+            if glass {
+                super::liquid_glass::paint_panel_chrome(app, ui, behind);
+            }
             if visualizer(app, ui, behind, now.as_ref()) {
                 theme::visualiser_frame(ui.ctx(), app.visualiser_fps());
             }
@@ -88,11 +113,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::CyclePlayerBarVis);
                 }
             }
-            ui.painter().hline(
-                rect.x_range(),
-                rect.top() + 0.5,
-                egui::Stroke::new(1.0, palette.outline),
-            );
+            if !floating {
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.top() + 0.5,
+                    egui::Stroke::new(1.0, palette.outline),
+                );
+            }
             let width = rect.width();
             let side = (width * 0.3).clamp(200.0, 420.0);
             let cy = rect.center().y;

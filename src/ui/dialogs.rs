@@ -27,7 +27,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .close_button(false)
         .centered()
         .entrance(fastframe_ui::DialogEntrance::Fade);
-    if matches!(dialog, Dialog::Shortcuts) {
+    if matches!(dialog, Dialog::Shortcuts | Dialog::LiquidGlass) {
         // The shortcuts list is longer than a short window is tall. Done
         // sits in the dialog's footer, which stays in view while the list
         // scrolls above it.
@@ -199,6 +199,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 #[cfg(feature = "extensions")]
                 Dialog::Extensions => super::extensions::manager_dialog(app, ui),
+                Dialog::LiquidGlass => super::liquid_glass::settings_dialog(app, ui),
                 Dialog::PremiumNeeded => {
                     theme::text(
                         ui,

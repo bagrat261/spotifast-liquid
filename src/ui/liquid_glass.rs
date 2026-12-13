@@ -1,0 +1,436 @@
+//! Experimental native Liquid Glass theme coordinator & Settings UI (Phase 0.3).
+//!
+//! 100% clean-room MIT Rust + OpenGL (`egui_glow`) implementation:
+//! - Window-wide GPU-accelerated animated frosted album-art backdrop (`ui::liquid_shader`)
+//! - Translucent rounded glass panels with Fresnel specular rim & refraction highlights
+//! - Floating rounded playback capsule
+//! - Dark and Light glass variants
+//! - Native settings dialog with live sliders & generic Spicetify `color.ini`/`user.css` importer
+//! - Zero visual or performance impact when `app.exp_prefs.liquid_glass.enabled == false`.
+
+use egui::{
+    Color32, CornerRadius, Frame, LayerId, Margin, Order, Rect, Stroke, Ui,
+};
+
+use crate::app::App;
+use crate::experimental_prefs::{ALLOWED_FPS_CAPS, LiquidGlassVariant};
+use crate::model::{Action, Dialog};
+use crate::theme::{self, Icon, Palette};
+use crate::ui::advanced_lyrics::window_is_visible;
+use crate::ui::liquid_shader::{self, FluidShaderParams};
+
+/// Returns whether the experimental Liquid Glass theme is currently active.
+#[inline]
+pub fn is_enabled(app: &App) -> bool {
+    app.exp_prefs.liquid_glass.enabled
+}
+
+/// Computes the active UI `Palette` when Liquid Glass is active (respecting Dark/Light
+/// variant and optional imported Spicetify `color.ini` / CSS variables).
+pub fn effective_palette_from_base(
+    lg: &crate::experimental_prefs::LiquidGlassPrefs,
+    base: Palette,
+) -> Palette {
+    if !lg.enabled {
+        return base;
+    }
+    let dark = lg.is_dark(base.dark);
+    let mut p = if let Some(imported) = lg.imported_palette {
+        if imported.dark == dark {
+            imported
+        } else if dark {
+            let mut d = Palette::dark();
+            d.accent = imported.accent;
+            d.accent_hover = imported.accent_hover;
+            d
+        } else {
+            let mut l = Palette::light();
+            l.accent = imported.accent;
+            l.accent_hover = imported.accent_hover;
+            l
+        }
+    } else if dark {
+        Palette::dark()
+    } else {
+        Palette::light()
+    };
+
+    let fill_alpha = (lg.transparency.clamp(0.35, 0.92) * 255.0).round() as u8;
+    if dark {
+        p.window = Color32::from_rgba_unmultiplied(14, 18, 26, fill_alpha.saturating_sub(18));
+        p.panel = Color32::from_rgba_unmultiplied(18, 23, 33, fill_alpha);
+        p.surface = Color32::from_rgba_unmultiplied(32, 40, 54, (fill_alpha + 24).min(235));
+        p.surface_hover = Color32::from_rgba_unmultiplied(46, 56, 74, (fill_alpha + 34).min(245));
+        p.surface_active = Color32::from_rgba_unmultiplied(58, 70, 92, 245);
+        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 42);
+        p.overlay = Color32::from_rgba_unmultiplied(20, 25, 36, 238);
+    } else {
+        p.window = Color32::from_rgba_unmultiplied(246, 249, 254, fill_alpha.saturating_sub(14));
+        p.panel = Color32::from_rgba_unmultiplied(252, 253, 255, fill_alpha);
+        p.surface = Color32::from_rgba_unmultiplied(255, 255, 255, (fill_alpha + 26).min(245));
+        p.surface_hover = Color32::from_rgba_unmultiplied(238, 243, 250, 245);
+        p.surface_active = Color32::from_rgba_unmultiplied(224, 232, 244, 248);
+        p.outline = Color32::from_rgba_unmultiplied(15, 23, 42, 30);
+        p.overlay = Color32::from_rgba_unmultiplied(252, 253, 255, 242);
+    }
+    p
+}
+
+/// Paints the full-window GPU Liquid Glass animated backdrop on the background layer
+/// before panels are drawn. Automatically halts animations when paused/minimized/occluded.
+pub fn paint_window_backdrop(app: &mut App, ctx: &egui::Context) {
+    if !app.exp_prefs.liquid_glass.enabled {
+        return;
+    }
+    let lg = app.exp_prefs.liquid_glass.clone();
+    let dark = lg.is_dark(app.palette.dark);
+
+    let (art_key, playing) = match app.now_playing() {
+        Some(now) => (
+            now.art_small
+                .clone()
+                .or(now.art_url.clone())
+                .unwrap_or_else(|| now.uri.clone()),
+            now.playing,
+        ),
+        None => (String::new(), false),
+    };
+
+    let extracted = if lg.dynamic_album_colors {
+        app.playing_art_colors()
+    } else {
+        None
+    };
+    let accent = lg
+        .imported_palette
+        .map(|p| p.accent)
+        .unwrap_or(app.palette.accent);
+    app.album_colors
+        .set_target_palette(&art_key, extracted.as_deref(), accent, dark);
+
+    let visible = window_is_visible(app, ctx);
+    let reduced = crate::motion::reduced(ctx);
+    let animate = visible && playing && !reduced && lg.animated_background;
+    let colors_moving = app.album_colors.step(
+        ctx.input(|i| i.time),
+        animate,
+        app.exp_prefs.lyrics.low_power,
+    );
+
+    let rect = ctx.viewport_rect();
+    let painter = ctx.layer_painter(LayerId::new(Order::Background, egui::Id::unique("liquid-glass-bg")));
+    liquid_shader::paint_fluid_backdrop(
+        &painter,
+        rect,
+        FluidShaderParams {
+            colors: app.album_colors.colors(),
+            time_sec: app.album_colors.phase_sec(),
+            mode: if dark { 1.0 } else { 2.0 },
+            warp: if !lg.animated_background {
+                0.25
+            } else if app.exp_prefs.lyrics.low_power {
+                0.35
+            } else {
+                0.70
+            },
+            brightness: if dark { 0.86 } else { 0.96 },
+            frost: lg.blur_strength,
+        },
+    );
+
+    if visible && !reduced && (animate || colors_moving) {
+        let fps = if app.exp_prefs.lyrics.low_power {
+            30
+        } else {
+            app.exp_prefs.lyrics.fps_cap.min(60)
+        };
+        theme::visualiser_frame(ctx, Some(fps));
+    }
+}
+
+/// Paints a Liquid Glass rounded surface behind an `egui` panel rect when enabled.
+pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
+    let lg = &app.exp_prefs.liquid_glass;
+    if !lg.enabled {
+        return;
+    }
+    let dark = lg.is_dark(app.palette.dark);
+    let tint = lg.dynamic_album_colors.then_some(app.palette.accent);
+    liquid_shader::paint_glass_surface(
+        ui.painter(),
+        rect,
+        lg.corner_radius,
+        dark,
+        lg.transparency,
+        lg.refraction_highlights,
+        tint,
+    );
+}
+
+/// Menu item placed in the Profile Menu right beside Extensions.
+pub fn profile_menu_item(ui: &mut fastframe_ui::MenuUi<'_>, app: &mut App) {
+    if super::widgets::menu_item(
+        ui,
+        &app.palette,
+        Some(Icon::Sparkles),
+        "Liquid Glass & Lyrics",
+    ) {
+        app.actions.push(Action::ShowDialog(Dialog::LiquidGlass));
+    }
+}
+
+/// Native `egui` settings dialog for the experimental Liquid Glass theme,
+/// Spicetify `color.ini`/CSS variable importer, and Advanced Lyrics controls.
+pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
+    let palette = app.palette;
+    let mut changed = false;
+
+    theme::text(
+        ui,
+        "Liquid Glass Theme & Advanced Lyrics",
+        theme::bold(20.0),
+        palette.text,
+    );
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        "Clean-room native GPU shaders and Apple Music-inspired karaoke (zero WebView/Electron).",
+        theme::regular(12.5),
+        palette.secondary,
+    );
+    ui.add_space(12.0);
+
+    egui::ScrollArea::vertical()
+        .max_height(460.0)
+        .show(ui, |ui| {
+            // --- Section 1: Liquid Glass Theme ---
+            section_card(ui, &palette, "Liquid Glass Theme (Experimental)", |ui| {
+                changed |= ui
+                    .checkbox(
+                        &mut app.exp_prefs.liquid_glass.enabled,
+                        "Enable Native Liquid Glass Theme",
+                    )
+                    .changed();
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    theme::text(ui, "Variant:", theme::semibold(13.0), palette.text);
+                    for (v, label) in [
+                        (LiquidGlassVariant::FollowPalette, "Follow Theme"),
+                        (LiquidGlassVariant::Dark, "Dark Glass"),
+                        (LiquidGlassVariant::Light, "Light Glass"),
+                    ] {
+                        let sel = app.exp_prefs.liquid_glass.variant == v;
+                        if ui.selectable_label(sel, label).clicked() {
+                            app.exp_prefs.liquid_glass.variant = v;
+                            changed = true;
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Panel Opacity",
+                    &mut app.exp_prefs.liquid_glass.transparency,
+                    0.35..=0.92,
+                );
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Corner Radius (px)",
+                    &mut app.exp_prefs.liquid_glass.corner_radius,
+                    4.0..=28.0,
+                );
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Frost / Blur Depth",
+                    &mut app.exp_prefs.liquid_glass.blur_strength,
+                    0.0..=1.0,
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.floating_player_bar,
+                            "Floating playback bar",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.animated_background,
+                            "Animated GPU backdrop",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.dynamic_album_colors,
+                            "Dynamic album colors",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.refraction_highlights,
+                            "Refraction & specular highlights",
+                        )
+                        .changed();
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                theme::text(
+                    ui,
+                    "Generic Spicetify Theme Importer (color.ini / CSS variables)",
+                    theme::semibold(13.0),
+                    palette.text,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::pill_button(ui, &palette, "Import color.ini / user.css…", false)
+                        .clicked()
+                    {
+                        app.pick_and_import_spicetify_theme(ui.ctx());
+                    }
+                    if app.exp_prefs.liquid_glass.imported_theme_name.is_some()
+                        && theme::pill_button(ui, &palette, "Clear imported", false).clicked()
+                    {
+                        app.exp_prefs.liquid_glass.imported_theme_name = None;
+                        app.exp_prefs.liquid_glass.imported_palette = None;
+                        app.exp_prefs.liquid_glass.imported_diagnostics.clear();
+                        changed = true;
+                    }
+                });
+                if let Some(name) = &app.exp_prefs.liquid_glass.imported_theme_name {
+                    ui.add_space(4.0);
+                    theme::text(
+                        ui,
+                        format!("Active imported theme: {name}"),
+                        theme::semibold(12.0),
+                        palette.accent,
+                    );
+                }
+                for diag in &app.exp_prefs.liquid_glass.imported_diagnostics {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("• {diag}"))
+                                .font(theme::regular(11.5))
+                                .color(palette.secondary),
+                        )
+                        .wrap(),
+                    );
+                }
+            });
+
+            ui.add_space(10.0);
+
+            // --- Section 2: Advanced Native Lyrics ---
+            section_card(ui, &palette, "Advanced Native Karaoke Lyrics", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.enabled, "Enable Advanced Karaoke Mode")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.cinema_mode, "Cinema mode")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.animated_background, "Animated album backdrop")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.show_media_controls, "Media controls")
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, "CJK/Cyrillic Romanization")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.show_furigana, "Japanese Furigana")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.low_power, "Low-Power Mode (30 FPS)")
+                        .changed();
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    theme::text(ui, "Animation FPS Cap:", theme::semibold(12.5), palette.text);
+                    for &fps in ALLOWED_FPS_CAPS {
+                        let sel = app.exp_prefs.lyrics.fps_cap == fps && !app.exp_prefs.lyrics.low_power;
+                        if ui.selectable_label(sel, format!("{fps} FPS")).clicked() {
+                            app.exp_prefs.lyrics.fps_cap = fps;
+                            app.exp_prefs.lyrics.low_power = false;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Font Scale",
+                    &mut app.exp_prefs.lyrics.font_scale,
+                    0.75..=1.50,
+                );
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Line Spacing",
+                    &mut app.exp_prefs.lyrics.line_spacing,
+                    0.75..=1.60,
+                );
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Inactive Opacity",
+                    &mut app.exp_prefs.lyrics.inactive_opacity,
+                    0.15..=0.75,
+                );
+                changed |= slider_row(
+                    ui,
+                    &palette,
+                    "Inactive Soft Blur",
+                    &mut app.exp_prefs.lyrics.inactive_soft_blur,
+                    0.0..=1.0,
+                );
+            });
+        });
+
+    if changed {
+        app.exp_prefs.lyrics.sanitize();
+        app.exp_prefs.liquid_glass.sanitize();
+        app.save_experimental_prefs();
+    }
+}
+
+fn section_card(ui: &mut Ui, palette: &Palette, title: &str, body: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            theme::text(ui, title, theme::bold(14.5), palette.text);
+            ui.add_space(8.0);
+            body(ui);
+        });
+}
+
+fn slider_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    val: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_sized([150.0, 20.0], egui::Label::new(
+            egui::RichText::new(label).font(theme::regular(12.5)).color(palette.secondary),
+        ));
+        changed = ui.add(egui::Slider::new(val, range)).changed();
+    });
+    changed
+}

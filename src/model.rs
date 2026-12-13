@@ -1135,6 +1135,8 @@ pub enum Dialog {
     #[cfg(feature = "extensions")]
     /// Spicetify-compatible JavaScript extensions manager.
     Extensions,
+    /// Experimental Phase 0.3 Liquid Glass theme & Advanced Lyrics settings.
+    LiquidGlass,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

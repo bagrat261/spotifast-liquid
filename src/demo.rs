@@ -1488,6 +1488,29 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 Page::Show(id) => app.show_pages.get_mut(&id).unwrap().show = Loadable::Loading,
                 _ => {}
             },
+            "liquid-glass-dark" | "liquid-glass-light" | "liquid-glass-dialog" => {
+                app.exp_prefs.liquid_glass.enabled = true;
+                app.exp_prefs.liquid_glass.variant = if surface == "liquid-glass-light" {
+                    crate::experimental_prefs::LiquidGlassVariant::Light
+                } else {
+                    crate::experimental_prefs::LiquidGlassVariant::Dark
+                };
+                app.exp_prefs.liquid_glass.floating_player_bar = true;
+                app.exp_prefs.liquid_glass.animated_background = true;
+                app.exp_prefs.liquid_glass.refraction_highlights = true;
+                let base = if surface == "liquid-glass-light" {
+                    crate::theme::Palette::light()
+                } else {
+                    crate::theme::Palette::dark()
+                };
+                app.palette = crate::ui::liquid_glass::effective_palette_from_base(
+                    &app.exp_prefs.liquid_glass,
+                    base,
+                );
+                if surface == "liquid-glass-dialog" {
+                    app.dialog = Some(Dialog::LiquidGlass);
+                }
+            }
             "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" => {
                 let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
                 let basic = rich.to_basic();
