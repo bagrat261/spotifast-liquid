@@ -10,6 +10,7 @@
 //! communicates asynchronously via bounded/unbounded channels plus Spotifast's
 //! `Waker`.
 
+pub mod cosmos;
 pub mod host;
 pub mod security;
 pub mod storage;
@@ -23,14 +24,15 @@ use std::time::Duration;
 use std::sync::mpsc::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
-use crate::extensions::security::{NetworkPolicy, ResourceLimits};
+use crate::extensions::cosmos::CosmosTransport;
+use crate::extensions::security::{ExtensionMetadata, NetworkPolicy, ResourceLimits};
 
 /// Configuration for booting the extension host.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ExtensionConfig {
     /// Directory containing user `.js` extensions (Spotifast's own config subdir or CLI override).
     pub extensions_dir: PathBuf,
-    /// Path to `<dirs.config>/extensions.json` storing disabled extension IDs.
+    /// Path to `<dirs.config>/extensions.json` storing disabled IDs, safe mode, and permissions.
     pub registry_config_path: PathBuf,
     /// Path to `<dirs.state>/extensions_storage.json` backing `Spicetify.LocalStorage`.
     pub storage_path: PathBuf,
@@ -40,6 +42,23 @@ pub struct ExtensionConfig {
     pub limits: ResourceLimits,
     /// Network & SSRF policy (defaults to `DenyByDefault`).
     pub network_policy: NetworkPolicy,
+    /// CLI/env override forcing Safe Mode (no extension JS executed on startup).
+    pub safe_mode_override: bool,
+    /// Optional custom `CosmosAsync` transport (production `LiveCosmosTransport` if `None`).
+    pub cosmos_transport: Option<Arc<dyn CosmosTransport>>,
+}
+
+impl std::fmt::Debug for ExtensionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtensionConfig")
+            .field("extensions_dir", &self.extensions_dir)
+            .field("registry_config_path", &self.registry_config_path)
+            .field("storage_path", &self.storage_path)
+            .field("locale", &self.locale)
+            .field("safe_mode_override", &self.safe_mode_override)
+            .field("has_custom_cosmos_transport", &self.cosmos_transport.is_some())
+            .finish()
+    }
 }
 
 impl ExtensionConfig {
@@ -55,6 +74,8 @@ impl ExtensionConfig {
             locale: locale.to_string(),
             limits: ResourceLimits::default(),
             network_policy: NetworkPolicy::DenyByDefault,
+            safe_mode_override: false,
+            cosmos_transport: None,
         }
     }
 }
@@ -266,16 +287,20 @@ pub enum ExtensionStatus {
 pub struct ExtensionDescriptor {
     pub id: String,
     pub path: PathBuf,
+    pub metadata: ExtensionMetadata,
     pub enabled: bool,
     pub status: ExtensionStatus,
     pub memory_bytes: usize,
     pub active_timers: usize,
+    pub in_flight_requests: usize,
     pub fault_count: u32,
     pub topbar_count: usize,
     pub playbar_count: usize,
     pub menu_count: usize,
     pub context_menu_count: usize,
     pub shortcut_count: usize,
+    pub granted_permissions: Vec<String>,
+    pub requested_permissions: Vec<String>,
     pub missing_dom_selectors: Vec<String>,
     pub diagnostics: Vec<String>,
     pub console_tail: Vec<String>,
@@ -380,6 +405,17 @@ pub enum ExtensionCommand {
         ext_id: String,
         enabled: bool,
     },
+    SetPermission {
+        ext_id: String,
+        permission: String,
+        granted: bool,
+    },
+    CompleteAsyncRequest {
+        ext_id: String,
+        req_id: u64,
+        ok: bool,
+        payload_json: String,
+    },
     ReloadAll,
     /// Loads an inline script in tests/diagnostics.
     LoadInline {
@@ -453,6 +489,11 @@ pub enum ExtensionUiAction {
         ext_id: String,
         enabled: bool,
     },
+    SetPermission {
+        ext_id: String,
+        permission: String,
+        granted: bool,
+    },
     ReloadAll,
     OpenExtensionsFolder,
 }
@@ -479,10 +520,11 @@ impl ExtensionManager {
         let extensions_dir = config.extensions_dir.clone();
 
         let snap_clone = Arc::clone(&snapshot);
+        let worker_cmd_tx = cmd_tx.clone();
         let worker = std::thread::Builder::new()
             .name("spotifast-ext-host".into())
             .spawn(move || {
-                host::run_host_loop(config, cmd_rx, event_tx, snap_clone, wake);
+                host::run_host_loop(config, worker_cmd_tx, cmd_rx, event_tx, snap_clone, wake);
             })
             .ok();
 

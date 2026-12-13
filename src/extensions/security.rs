@@ -1,9 +1,13 @@
 //! Security policy, resource quotas, path validation, and SSRF guards for the
 //! sandboxed JavaScript extension runtime.
 
-use std::net::IpAddr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Per-extension resource limits enforced on every isolated QuickJS runtime.
 #[derive(Clone, Debug)]
@@ -137,37 +141,246 @@ fn extract_host(authority: &str) -> &str {
     }
 }
 
+/// Capability permissions governing what a sandboxed extension may call via
+/// `Spicetify.CosmosAsync`, `Spicetify.GraphQL`, or playback/library mediators.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ExtensionPermission {
+    SpotifyCatalogRead,
+    SpotifyPlaylistRead,
+    SpotifyPlaylistWrite,
+    SpotifyLibraryRead,
+    SpotifyLibraryWrite,
+    SpotifyPlayerWrite,
+    ExternalHttps(String),
+}
+
+impl ExtensionPermission {
+    pub fn as_key(&self) -> String {
+        match self {
+            Self::SpotifyCatalogRead => "spotify:catalog:read".into(),
+            Self::SpotifyPlaylistRead => "spotify:playlist:read".into(),
+            Self::SpotifyPlaylistWrite => "spotify:playlist:write".into(),
+            Self::SpotifyLibraryRead => "spotify:library:read".into(),
+            Self::SpotifyLibraryWrite => "spotify:library:write".into(),
+            Self::SpotifyPlayerWrite => "spotify:player:write".into(),
+            Self::ExternalHttps(host) => format!("net:https:{}", host.to_ascii_lowercase()),
+        }
+    }
+
+    pub fn parse_key(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        match trimmed.as_str() {
+            "spotify:catalog:read" => Some(Self::SpotifyCatalogRead),
+            "spotify:playlist:read" => Some(Self::SpotifyPlaylistRead),
+            "spotify:playlist:write" => Some(Self::SpotifyPlaylistWrite),
+            "spotify:library:read" => Some(Self::SpotifyLibraryRead),
+            "spotify:library:write" => Some(Self::SpotifyLibraryWrite),
+            "spotify:player:write" => Some(Self::SpotifyPlayerWrite),
+            _ => trimmed
+                .strip_prefix("net:https:")
+                .map(str::trim)
+                .filter(|h| !h.is_empty() && !is_private_or_local_host(h))
+                .map(|h| Self::ExternalHttps(h.to_string())),
+        }
+    }
+
+    /// Safe read-only Spotify metadata permissions enabled by default when an
+    /// extension is enabled by the user. Write scopes and external HTTPS hosts
+    /// always require explicit user approval.
+    pub fn is_default_allowed(&self) -> bool {
+        matches!(
+            self,
+            Self::SpotifyCatalogRead | Self::SpotifyPlaylistRead | Self::SpotifyLibraryRead
+        )
+    }
+
+    pub fn human_label(&self) -> String {
+        match self {
+            Self::SpotifyCatalogRead => "Read Spotify catalog (tracks, albums, artists)".into(),
+            Self::SpotifyPlaylistRead => "Read Spotify playlists".into(),
+            Self::SpotifyPlaylistWrite => "Create and modify Spotify playlists".into(),
+            Self::SpotifyLibraryRead => "Read Liked Songs / library state".into(),
+            Self::SpotifyLibraryWrite => "Save or remove Liked Songs".into(),
+            Self::SpotifyPlayerWrite => "Control playback and queue".into(),
+            Self::ExternalHttps(host) => format!("External HTTPS requests to {host}"),
+        }
+    }
+}
+
+/// Optional JSON manifest (`<stem>.manifest.json`) accompanying a `.js` extension.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExtensionManifestFile {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+}
+
+/// Parsed metadata & SHA-256 provenance for a discovered or pending `.js` extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionMetadata {
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub version: String,
+    pub source_bytes: usize,
+    pub source_sha256: String,
+    pub declared_permissions: Vec<String>,
+}
+
+/// Parses Spicetify comment headers (`// NAME:`, `// AUTHOR:`, `// DESCRIPTION:`,
+/// `// VERSION:`, `// PERMISSIONS:`) plus optional companion `<stem>.manifest.json`.
+pub fn parse_extension_metadata(path: &Path, source: &str) -> ExtensionMetadata {
+    let mut meta = ExtensionMetadata {
+        name: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("extension")
+            .to_string(),
+        source_bytes: source.len(),
+        source_sha256: {
+            let digest = Sha256::digest(source.as_bytes());
+            digest.iter().map(|b| format!("{b:02x}")).collect()
+        },
+        ..Default::default()
+    };
+
+    let mut perms = BTreeSet::new();
+    for line in source.lines().take(40) {
+        let trimmed = line.trim().trim_start_matches("//").trim_start_matches('*').trim();
+        if let Some(v) = trimmed.strip_prefix("NAME:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.name = v.to_string();
+            }
+        } else if let Some(v) = trimmed.strip_prefix("AUTHOR:").or_else(|| trimmed.strip_prefix("AUTHORS:")) {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.author = v.to_string();
+            }
+        } else if let Some(v) = trimmed.strip_prefix("DESCRIPTION:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.description = v.to_string();
+            }
+        } else if let Some(v) = trimmed.strip_prefix("VERSION:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.version = v.to_string();
+            }
+        } else if let Some(v) = trimmed.strip_prefix("PERMISSIONS:") {
+            for token in v.split(',') {
+                if let Some(p) = ExtensionPermission::parse_key(token) {
+                    perms.insert(p.as_key());
+                }
+            }
+        }
+    }
+
+    // Load optional companion `<stem>.manifest.json` next to the `.js` file.
+    let manifest_path = path.with_extension("manifest.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path)
+        && let Ok(mf) = serde_json::from_str::<ExtensionManifestFile>(&raw)
+    {
+        if let Some(n) = mf.name.filter(|s| !s.trim().is_empty()) {
+            meta.name = n;
+        }
+        if let Some(a) = mf.author.filter(|s| !s.trim().is_empty()) {
+            meta.author = a;
+        }
+        if let Some(d) = mf.description.filter(|s| !s.trim().is_empty()) {
+            meta.description = d;
+        }
+        if let Some(v) = mf.version.filter(|s| !s.trim().is_empty()) {
+            meta.version = v;
+        }
+        for p in mf.permissions {
+            if let Some(parsed) = ExtensionPermission::parse_key(&p) {
+                perms.insert(parsed.as_key());
+            }
+        }
+    }
+
+    meta.declared_permissions = perms.into_iter().collect();
+    meta
+}
+
+/// Checks whether a single resolved IP address is globally routable (not private/loopback/link-local/metadata).
+pub fn is_ip_private_or_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                // Carrier-grade NAT 100.64.0.0/10
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+                // 0.0.0.0/8 "this network"
+                || v4.octets()[0] == 0
+                // Benchmark / reserved 198.18.0.0/15 & 240.0.0.0/4
+                || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
+                || v4.octets()[0] >= 240
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                return is_ip_private_or_local(IpAddr::V4(mapped_v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7 or link-local fe80::/10
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Resolves `(host, port)` via system DNS and rejects if ANY returned IP is non-global.
+pub fn resolve_and_validate_ssrf(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    if host.is_empty() || is_private_or_local_host(host) {
+        return Err(format!("SSRF protection blocked private/local host '{host}'"));
+    }
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for '{host}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("DNS resolution returned no addresses for '{host}'"));
+    }
+    for addr in &addrs {
+        if is_ip_private_or_local(addr.ip()) {
+            return Err(format!(
+                "SSRF protection blocked host '{host}' resolving to private/local IP {}",
+                addr.ip()
+            ));
+        }
+    }
+    Ok(addrs)
+}
+
 /// Returns true if `host` refers to localhost, loopback, link-local, or RFC1918 private space.
 pub fn is_private_or_local_host(host: &str) -> bool {
-    let h = host.trim_end_matches('.');
-    if h.eq_ignore_ascii_case("localhost")
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    if h.is_empty()
+        || h.eq_ignore_ascii_case("localhost")
         || h.ends_with(".localhost")
         || h.ends_with(".local")
         || h.ends_with(".internal")
+        || h.ends_with(".home.arpa")
     {
         return true;
     }
     if let Ok(ip) = h.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-                    // Carrier-grade NAT 100.64.0.0/10
-                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    // Unique local fc00::/7 or link-local fe80::/10
-                    || (v6.segments()[0] & 0xfe00) == 0xfc00
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
+        return is_ip_private_or_local(ip);
     }
     false
 }

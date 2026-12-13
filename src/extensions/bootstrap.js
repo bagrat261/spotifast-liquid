@@ -27,6 +27,8 @@
     checkNetwork: global.__sf_check_network,
     historyNavigate: global.__sf_history_navigate,
     countMicrotask: global.__sf_count_microtask,
+    cosmosRequest: global.__sf_cosmos_request,
+    cosmosCancel: global.__sf_cosmos_cancel,
     extId: String(global.__sf_ext_id || "unknown"),
     locale: String(global.__sf_locale || "en"),
   };
@@ -1747,26 +1749,135 @@
     }),
   };
 
-  // 12. Controlled CosmosAsync & GraphQL stubs (never leak tokens; explicit rejection)
-  function cosmosUnavailable(method, url) {
-    host.diag("compat:cosmos-unmediated", `${method} ${url}`);
-    return Promise.reject(new Error(`Spotifast Phase 0.1 does not expose direct CosmosAsync (${method} ${url})`));
+  // 12. Capability-scoped, rate-limited CosmosAsync & mediated GraphQL
+  const pendingCosmos = new Map();
+  let nextCosmosReqId = 1;
+
+  function makeCosmosError(errObj) {
+    const msg = (errObj && errObj.message) ? errObj.message : "CosmosAsync request failed";
+    const err = new Error(msg);
+    err.status = (errObj && errObj.status) || 500;
+    err.code = (errObj && errObj.code) || "cosmos:error";
+    if (errObj && errObj.required_permission) err.requiredPermission = errObj.required_permission;
+    return err;
   }
+
+  function cosmosDispatch(method, url, body, _headers) {
+    const reqId = nextCosmosReqId++;
+    const bodyStr = body === undefined || body === null
+      ? ""
+      : (typeof body === "string" ? body : JSON.stringify(body));
+
+    return new Promise((resolve, reject) => {
+      const immediate = host.cosmosRequest(reqId, String(method || "GET").toUpperCase(), String(url || ""), bodyStr);
+      if (immediate === "__LOCAL_QUEUE__") {
+        resolve({
+          track: Spicetify.Queue.track,
+          next_tracks: Spicetify.Queue.nextTracks,
+          prev_tracks: Spicetify.Queue.prevTracks || [],
+        });
+        return;
+      }
+      if (immediate && immediate.length > 0) {
+        try {
+          reject(makeCosmosError(JSON.parse(immediate)));
+        } catch (_) {
+          reject(new Error(immediate));
+        }
+        return;
+      }
+      const timeoutId = setTimeout(() => {
+        if (pendingCosmos.delete(reqId)) {
+          host.cosmosCancel(reqId);
+          reject(makeCosmosError({ status: 408, code: "cosmos:timeout", message: `CosmosAsync timeout for ${url}` }));
+        }
+      }, 10500);
+      pendingCosmos.set(reqId, { resolve, reject, timeoutId });
+    });
+  }
+
   Spicetify.CosmosAsync = {
-    get: (url) => cosmosUnavailable("GET", url),
-    post: (url) => cosmosUnavailable("POST", url),
-    put: (url) => cosmosUnavailable("PUT", url),
-    del: (url) => cosmosUnavailable("DELETE", url),
-    patch: (url) => cosmosUnavailable("PATCH", url),
-    head: (url) => cosmosUnavailable("HEAD", url),
-    request: (method, url) => cosmosUnavailable(method, url),
-    resolve: (method, url) => cosmosUnavailable(method, url),
-    sub: (url) => cosmosUnavailable("SUB", url),
-    postSub: (url) => cosmosUnavailable("POST_SUB", url),
+    get: (url, headers, body) => cosmosDispatch("GET", url, body, headers),
+    post: (url, body, headers) => cosmosDispatch("POST", url, body, headers),
+    put: (url, body, headers) => cosmosDispatch("PUT", url, body, headers),
+    del: (url, body, headers) => cosmosDispatch("DELETE", url, body, headers),
+    patch: (url) => Promise.reject(makeCosmosError({ status: 405, code: "cosmos:method-not-allowed", message: `PATCH not allowed (${url})` })),
+    head: (url) => Promise.reject(makeCosmosError({ status: 405, code: "cosmos:method-not-allowed", message: `HEAD not allowed (${url})` })),
+    request: (method, url, body, headers) => cosmosDispatch(method, url, body, headers),
+    resolve: (method, url, body, headers) => cosmosDispatch(method, url, body, headers),
+    sub: (url) => {
+      host.diag("compat:unsupported-api", `CosmosAsync.sub(${url})`);
+      return Promise.reject(makeCosmosError({ status: 501, code: "compat:unsupported-api", message: "CosmosAsync.sub is not supported" }));
+    },
+    postSub: (url) => {
+      host.diag("compat:unsupported-api", `CosmosAsync.postSub(${url})`);
+      return Promise.reject(makeCosmosError({ status: 501, code: "compat:unsupported-api", message: "CosmosAsync.postSub is not supported" }));
+    },
   };
+
+  function extractSpotifyId(uri) {
+    const parts = String(uri || "").split(":");
+    return parts.length >= 3 ? parts[parts.length - 1] : String(uri || "");
+  }
+
   Spicetify.GraphQL = {
-    Definitions: {},
-    Request: (def) => cosmosUnavailable("GRAPHQL", String(def && def.name ? def.name : def)),
+    Definitions: Object.freeze({
+      getAlbumNameAndTracks: Object.freeze({ name: "getAlbumNameAndTracks" }),
+      fetchPlaylistContents: Object.freeze({ name: "fetchPlaylistContents" }),
+      getTrack: Object.freeze({ name: "getTrack" }),
+      queryArtistOverview: Object.freeze({ name: "queryArtistOverview" }),
+    }),
+    async Request(def, variables = {}) {
+      const opName = (def && typeof def === "object" && def.name) ? String(def.name) : String(def || "");
+      const uri = variables && variables.uri ? String(variables.uri) : "";
+      const id = extractSpotifyId(uri);
+      const offset = Number(variables.offset) || 0;
+      const limit = Math.min(50, Math.max(1, Number(variables.limit) || 50));
+
+      if (opName === "getAlbumNameAndTracks" && id) {
+        const res = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/albums/${id}/tracks?offset=${offset}&limit=${limit}`);
+        const items = Array.isArray(res && res.items) ? res.items : [];
+        return {
+          data: {
+            albumUnion: {
+              tracksV2: {
+                items: items.map((t) => ({ track: { uri: t.uri, name: t.name, duration: { totalMilliseconds: t.duration_ms || 0 } } })),
+              },
+            },
+          },
+        };
+      }
+      if (opName === "fetchPlaylistContents" && id) {
+        const res = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${id}/tracks?offset=${offset}&limit=${limit}`);
+        const items = Array.isArray(res && res.items) ? res.items : [];
+        return {
+          data: {
+            playlistV2: {
+              content: {
+                items: items
+                  .filter((it) => it && it.track && it.track.uri)
+                  .map((it) => ({ itemV3: { data: { uri: it.track.uri, name: it.track.name } } })),
+              },
+            },
+          },
+        };
+      }
+      if (opName === "getTrack" && id) {
+        const track = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/tracks/${id}`);
+        return { data: { trackUnion: track } };
+      }
+      if (opName === "queryArtistOverview" && id) {
+        const artist = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/artists/${id}`);
+        return { data: { artistUnion: artist } };
+      }
+
+      host.diag("compat:graphql-unsupported-definition", `GraphQL operation '${opName}' is not mapped`);
+      return Promise.reject(makeCosmosError({
+        status: 501,
+        code: "compat:graphql-unsupported-definition",
+        message: `Unsupported GraphQL definition '${opName}' in Spotifast Phase 0.2`,
+      }));
+    },
   };
 
   // 13. Sanitized Spicetify.Config
@@ -1964,6 +2075,31 @@
           cev.target = node;
           if (typeof node.onchange === "function") node.onchange(cev);
           node.dispatchEvent(cev);
+        }
+      },
+      resolveCosmosRequest(reqId, ok, payloadJson) {
+        const pending = pendingCosmos.get(reqId);
+        if (!pending) return;
+        pendingCosmos.delete(reqId);
+        clearTimeout(pending.timeoutId);
+        if (ok) {
+          try {
+            const env = JSON.parse(payloadJson);
+            const rawBody = env && typeof env.body === "string" ? env.body : payloadJson;
+            try {
+              pending.resolve(JSON.parse(rawBody));
+            } catch (_) {
+              pending.resolve(rawBody);
+            }
+          } catch (_) {
+            pending.resolve(payloadJson);
+          }
+        } else {
+          try {
+            pending.reject(makeCosmosError(JSON.parse(payloadJson)));
+          } catch (_) {
+            pending.reject(new Error(String(payloadJson)));
+          }
         }
       },
     }),

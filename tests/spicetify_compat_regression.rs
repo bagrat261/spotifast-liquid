@@ -53,6 +53,8 @@ impl TempWorkspace {
             locale: "en".to_string(),
             limits: ResourceLimits::default(),
             network_policy: NetworkPolicy::DenyByDefault,
+            safe_mode_override: false,
+            cosmos_transport: None,
         }
     }
 }

@@ -2072,6 +2072,15 @@ impl App {
                     ExtensionUiAction::SetEnabled { ext_id, enabled } => {
                         ExtensionCommand::SetExtensionEnabled { ext_id, enabled }
                     }
+                    ExtensionUiAction::SetPermission {
+                        ext_id,
+                        permission,
+                        granted,
+                    } => ExtensionCommand::SetPermission {
+                        ext_id,
+                        permission,
+                        granted,
+                    },
                     ExtensionUiAction::ReloadAll => ExtensionCommand::ReloadAll,
                     ExtensionUiAction::OpenExtensionsFolder => unreachable!(),
                 };

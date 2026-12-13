@@ -2,7 +2,7 @@
 //! isolated `rquickjs::Runtime` + `Context` sandboxes, timers, microtasks,
 //! and bidirectional UI/Player synchronization.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -12,9 +12,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use rquickjs::{CatchResultExt, Context, Function, Object, Runtime};
 use serde::Deserialize;
 
+use crate::extensions::cosmos::{
+    CosmosError, CosmosGatekeeper, CosmosMethod, CosmosTransport, EndpointTarget,
+    LiveCosmosTransport, ValidatedCosmosRequest, classify_cosmos_endpoint,
+};
 use crate::extensions::security::{
-    NetworkDecision, NetworkPolicy, ResourceLimits, discover_extension_files,
-    sanitize_extension_id, validate_network_url,
+    ExtensionMetadata, ExtensionPermission, NetworkDecision, NetworkPolicy, ResourceLimits,
+    discover_extension_files, parse_extension_metadata, sanitize_extension_id,
+    validate_network_url,
 };
 use crate::extensions::storage::{ExtensionRegistryConfig, LocalStorageService};
 use crate::extensions::{
@@ -163,6 +168,13 @@ struct ExtensionSharedState {
     limits: ResourceLimits,
     network_policy: NetworkPolicy,
     storage: LocalStorageService,
+    cmd_tx: Sender<ExtensionCommand>,
+    cosmos_transport: Arc<dyn CosmosTransport>,
+    cosmos_gatekeeper: Arc<CosmosGatekeeper>,
+    granted_permissions: BTreeSet<String>,
+    denied_permissions: BTreeSet<String>,
+    requested_permissions: BTreeSet<String>,
+    in_flight_cancels: HashMap<u64, Arc<AtomicBool>>,
     event_tx: Sender<ExtensionHostEvent>,
     event_sent: Arc<AtomicBool>,
     events_emitted_this_turn: usize,
@@ -230,6 +242,7 @@ struct ExtensionInstance {
     id: String,
     path: PathBuf,
     source_override: Option<String>,
+    metadata: ExtensionMetadata,
     enabled: bool,
     status: ExtensionStatus,
     fault_count: u32,
@@ -241,13 +254,19 @@ struct ExtensionInstance {
 }
 
 impl ExtensionInstance {
+    #[allow(clippy::too_many_arguments)]
     fn new_placeholder(
         id: String,
         path: PathBuf,
         source_override: Option<String>,
         enabled: bool,
+        granted_permissions: BTreeSet<String>,
+        denied_permissions: BTreeSet<String>,
         config: &ExtensionConfig,
         storage: LocalStorageService,
+        cmd_tx: Sender<ExtensionCommand>,
+        cosmos_transport: Arc<dyn CosmosTransport>,
+        cosmos_gatekeeper: Arc<CosmosGatekeeper>,
         event_tx: Sender<ExtensionHostEvent>,
         event_sent: Arc<AtomicBool>,
     ) -> Self {
@@ -256,6 +275,13 @@ impl ExtensionInstance {
             limits: config.limits.clone(),
             network_policy: config.network_policy.clone(),
             storage,
+            cmd_tx,
+            cosmos_transport,
+            cosmos_gatekeeper,
+            granted_permissions,
+            denied_permissions,
+            requested_permissions: BTreeSet::new(),
+            in_flight_cancels: HashMap::new(),
             event_tx,
             event_sent,
             events_emitted_this_turn: 0,
@@ -278,6 +304,7 @@ impl ExtensionInstance {
             id,
             path,
             source_override,
+            metadata: ExtensionMetadata::default(),
             enabled,
             status: if enabled {
                 ExtensionStatus::Running
@@ -297,6 +324,9 @@ impl ExtensionInstance {
         self.context = None;
         self.runtime = None;
         if let Ok(mut s) = self.shared.lock() {
+            for (_, cancel) in s.in_flight_cancels.drain() {
+                cancel.store(true, Ordering::Release);
+            }
             s.timers.clear();
             s.topbar_buttons.clear();
             s.playbar_buttons.clear();
@@ -312,20 +342,31 @@ impl ExtensionInstance {
     fn boot(&mut self, config: &ExtensionConfig, initial_player_json: Option<&str>) {
         self.unload();
         self.fault_count = 0;
+
+        let source_res = match &self.source_override {
+            Some(src) => Ok(src.clone()),
+            None => std::fs::read_to_string(&self.path),
+        };
+        if let Ok(ref src) = source_res {
+            self.metadata = parse_extension_metadata(&self.path, src);
+            if let Ok(mut s) = self.shared.lock() {
+                for p in &self.metadata.declared_permissions {
+                    s.requested_permissions.insert(p.clone());
+                }
+            }
+        }
+
         if !self.enabled {
             self.status = ExtensionStatus::Disabled;
             return;
         }
 
-        let source = match &self.source_override {
-            Some(src) => src.clone(),
-            None => match std::fs::read_to_string(&self.path) {
-                Ok(s) => s,
-                Err(err) => {
-                    self.status = ExtensionStatus::Faulted(format!("read failed: {err}"));
-                    return;
-                }
-            },
+        let source = match source_res {
+            Ok(s) => s,
+            Err(err) => {
+                self.status = ExtensionStatus::Faulted(format!("read failed: {err}"));
+                return;
+            }
         };
 
         let runtime = match Runtime::new() {
@@ -516,36 +557,68 @@ impl ExtensionInstance {
     fn descriptor(&self) -> ExtensionDescriptor {
         let mem = self.memory_bytes();
         let guard = self.shared.lock().ok();
-        let (active_timers, topbar_count, playbar_count, menu_count, context_menu_count, shortcut_count, missing_dom_selectors, diagnostics, console_tail) =
-            if let Some(s) = guard {
-                (
-                    s.timers.len(),
-                    s.topbar_buttons.len(),
-                    s.playbar_buttons.len(),
-                    s.menu_items.len() + s.menu_submenus.len(),
-                    s.context_items.len() + s.context_submenus.len(),
-                    s.shortcuts.len(),
-                    s.missing_dom_selectors.iter().cloned().collect(),
-                    s.diagnostics.iter().cloned().collect(),
-                    s.console_tail.iter().cloned().collect(),
-                )
-            } else {
-                (0, 0, 0, 0, 0, 0, Vec::new(), Vec::new(), Vec::new())
-            };
+        let (
+            active_timers,
+            in_flight_requests,
+            topbar_count,
+            playbar_count,
+            menu_count,
+            context_menu_count,
+            shortcut_count,
+            granted_permissions,
+            requested_permissions,
+            missing_dom_selectors,
+            diagnostics,
+            console_tail,
+        ) = if let Some(s) = guard {
+            (
+                s.timers.len(),
+                s.in_flight_cancels.len(),
+                s.topbar_buttons.len(),
+                s.playbar_buttons.len(),
+                s.menu_items.len() + s.menu_submenus.len(),
+                s.context_items.len() + s.context_submenus.len(),
+                s.shortcuts.len(),
+                s.granted_permissions.iter().cloned().collect(),
+                s.requested_permissions.iter().cloned().collect(),
+                s.missing_dom_selectors.iter().cloned().collect(),
+                s.diagnostics.iter().cloned().collect(),
+                s.console_tail.iter().cloned().collect(),
+            )
+        } else {
+            (
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
 
         ExtensionDescriptor {
             id: self.id.clone(),
             path: self.path.clone(),
+            metadata: self.metadata.clone(),
             enabled: self.enabled,
             status: self.status.clone(),
             memory_bytes: mem,
             active_timers,
+            in_flight_requests,
             fault_count: self.fault_count,
             topbar_count,
             playbar_count,
             menu_count,
             context_menu_count,
             shortcut_count,
+            granted_permissions,
+            requested_permissions,
             missing_dom_selectors,
             diagnostics,
             console_tail,
@@ -962,12 +1035,158 @@ fn install_host_bindings<'js>(
         .set("__sf_history_navigate", f_nav)
         .map_err(|e| e.to_string())?;
 
+    // __sf_cosmos_request(req_id, method, url, body_json) -> immediate status JSON or "" if dispatched async
+    let sh = Arc::clone(&shared);
+    let f_cosmos = Function::new(
+        ctx.clone(),
+        move |req_id: u64, method_str: String, url: String, body_json: String| -> String {
+            let Some(method) = CosmosMethod::parse(&method_str) else {
+                let err = CosmosError::new(
+                    405,
+                    "cosmos:method-not-allowed",
+                    format!("Unsupported CosmosAsync HTTP method '{method_str}'"),
+                );
+                if let Ok(mut s) = sh.lock() {
+                    s.push_diagnostic(&err.code, &err.message);
+                }
+                return serde_json::to_string(&err).unwrap_or_default();
+            };
+
+            let target = classify_cosmos_endpoint(method, &url);
+            match &target {
+                EndpointTarget::Denied {
+                    status,
+                    code,
+                    reason,
+                } => {
+                    let err = CosmosError::new(*status, code.clone(), reason.clone());
+                    if let Ok(mut s) = sh.lock() {
+                        s.push_diagnostic(&err.code, &err.message);
+                    }
+                    return serde_json::to_string(&err).unwrap_or_default();
+                }
+                EndpointTarget::LocalQueueSnapshot => {
+                    return "__LOCAL_QUEUE__".into();
+                }
+                EndpointTarget::SpotifyWebApi {
+                    required_permission, ..
+                }
+                | EndpointTarget::ExternalHttps {
+                    required_permission, ..
+                } => {
+                    let Ok(mut s) = sh.lock() else {
+                        return serde_json::to_string(&CosmosError::new(
+                            500,
+                            "cosmos:lock",
+                            "Host state unavailable",
+                        ))
+                        .unwrap_or_default();
+                    };
+                    let perm_key = required_permission.as_key();
+                    if s.requested_permissions.insert(perm_key.clone()) {
+                        s.ui_dirty = true;
+                    }
+                    let explicitly_denied = s.denied_permissions.contains(&perm_key);
+                    let explicitly_granted = s.granted_permissions.contains(&perm_key);
+                    let permitted = !explicitly_denied
+                        && (explicitly_granted || required_permission.is_default_allowed());
+                    if !permitted {
+                        let err = CosmosError::permission_denied(required_permission, &url);
+                        s.push_diagnostic(&err.code, &err.message);
+                        return serde_json::to_string(&err).unwrap_or_default();
+                    }
+                    if let Err(err) = s.cosmos_gatekeeper.try_acquire(&s.ext_id) {
+                        s.push_diagnostic(&err.code, &err.message);
+                        return serde_json::to_string(&err).unwrap_or_default();
+                    }
+
+                    let granted_external_hosts: BTreeSet<String> = s
+                        .granted_permissions
+                        .iter()
+                        .filter_map(|k| ExtensionPermission::parse_key(k))
+                        .filter_map(|p| match p {
+                            ExtensionPermission::ExternalHttps(h) => Some(h),
+                            _ => None,
+                        })
+                        .collect();
+
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    s.in_flight_cancels.insert(req_id, Arc::clone(&cancel));
+                    let ext_id = s.ext_id.clone();
+                    let cmd_tx = s.cmd_tx.clone();
+                    let transport = Arc::clone(&s.cosmos_transport);
+                    let gatekeeper = Arc::clone(&s.cosmos_gatekeeper);
+                    let sh_bg = Arc::clone(&sh);
+                    drop(s);
+
+                    let validated = ValidatedCosmosRequest {
+                        ext_id: ext_id.clone(),
+                        method,
+                        target,
+                        body_json: (!body_json.is_empty()).then_some(body_json),
+                        granted_external_hosts,
+                    };
+
+                    let _ = std::thread::Builder::new()
+                        .name(format!("spotifast-cosmos-{req_id}"))
+                        .spawn(move || {
+                            let outcome = transport.execute(&validated, &cancel);
+                            gatekeeper.release(&ext_id);
+                            if let Ok(mut s) = sh_bg.lock() {
+                                s.in_flight_cancels.remove(&req_id);
+                                if let Err(ref err) = outcome {
+                                    s.push_diagnostic(&err.code, &err.message);
+                                }
+                            }
+                            let (ok, payload_json) = match outcome {
+                                Ok(resp) => (
+                                    true,
+                                    serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into()),
+                                ),
+                                Err(err) => (
+                                    false,
+                                    serde_json::to_string(&err).unwrap_or_else(|_| "{}".into()),
+                                ),
+                            };
+                            let _ = cmd_tx.send(ExtensionCommand::CompleteAsyncRequest {
+                                ext_id,
+                                req_id,
+                                ok,
+                                payload_json,
+                            });
+                        });
+
+                    String::new()
+                }
+            }
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_cosmos_request", f_cosmos)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_cosmos_cancel(req_id)
+    let sh = Arc::clone(&shared);
+    let f_cosmos_cancel = Function::new(ctx.clone(), move |req_id: u64| {
+        if let Ok(mut s) = sh.lock()
+            && let Some(cancel) = s.in_flight_cancels.remove(&req_id)
+        {
+            cancel.store(true, Ordering::Release);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_cosmos_cancel", f_cosmos_cancel)
+        .map_err(|e| e.to_string())?;
+
     Ok(())
 }
 
 /// Main background loop for `spotifast-ext-host`.
 pub(crate) fn run_host_loop(
     config: ExtensionConfig,
+    cmd_tx: Sender<ExtensionCommand>,
     cmd_rx: Receiver<ExtensionCommand>,
     event_tx: Sender<ExtensionHostEvent>,
     snapshot_slot: Arc<RwLock<Arc<ExtensionUiSnapshot>>>,
@@ -978,6 +1197,13 @@ pub(crate) fn run_host_loop(
         config.limits.max_storage_bytes_per_ext,
         config.limits.max_storage_bytes_total,
     );
+    let cosmos_transport: Arc<dyn CosmosTransport> = config
+        .cosmos_transport
+        .clone()
+        .unwrap_or_else(|| Arc::new(LiveCosmosTransport::new(None)));
+    let cosmos_gatekeeper = Arc::new(CosmosGatekeeper::new(
+        config.limits.max_in_flight_requests_per_ext,
+    ));
     let mut reg_cfg = ExtensionRegistryConfig::load(&config.registry_config_path);
     let event_sent = Arc::new(AtomicBool::new(false));
     let mut extensions: Vec<ExtensionInstance> = Vec::new();
@@ -996,14 +1222,24 @@ pub(crate) fn run_host_loop(
                 .and_then(|n| n.to_str())
                 .unwrap_or("extension.js");
             let id = sanitize_extension_id(file_name);
-            let enabled = !reg.disabled_ids.contains(&id);
+            let enabled = reg.global_enabled
+                && !reg.safe_mode
+                && !config.safe_mode_override
+                && !reg.disabled_ids.contains(&id);
+            let granted = reg.granted_permissions.get(&id).cloned().unwrap_or_default();
+            let denied = reg.denied_permissions.get(&id).cloned().unwrap_or_default();
             let mut inst = ExtensionInstance::new_placeholder(
                 id,
                 path,
                 None,
                 enabled,
+                granted,
+                denied,
                 &config,
                 storage.clone(),
+                cmd_tx.clone(),
+                Arc::clone(&cosmos_transport),
+                Arc::clone(&cosmos_gatekeeper),
                 event_tx.clone(),
                 Arc::clone(&event_sent),
             );
@@ -1039,6 +1275,9 @@ pub(crate) fn run_host_loop(
                     cmd,
                     &config,
                     &storage,
+                    &cmd_tx,
+                    &cosmos_transport,
+                    &cosmos_gatekeeper,
                     &event_tx,
                     &event_sent,
                     &mut reg_cfg,
@@ -1124,6 +1363,9 @@ fn handle_command(
     cmd: ExtensionCommand,
     config: &ExtensionConfig,
     storage: &LocalStorageService,
+    cmd_tx: &Sender<ExtensionCommand>,
+    cosmos_transport: &Arc<dyn CosmosTransport>,
+    cosmos_gatekeeper: &Arc<CosmosGatekeeper>,
     event_tx: &Sender<ExtensionHostEvent>,
     event_sent: &Arc<AtomicBool>,
     reg_cfg: &mut ExtensionRegistryConfig,
@@ -1278,6 +1520,68 @@ fn handle_command(
                 ext.boot(config, latest_player_json.as_deref());
             }
         }
+        ExtensionCommand::SetPermission {
+            ext_id,
+            permission,
+            granted,
+        } => {
+            if let Some(parsed) = ExtensionPermission::parse_key(&permission) {
+                let key = parsed.as_key();
+                if granted {
+                    reg_cfg
+                        .denied_permissions
+                        .entry(ext_id.clone())
+                        .or_default()
+                        .remove(&key);
+                    reg_cfg
+                        .granted_permissions
+                        .entry(ext_id.clone())
+                        .or_default()
+                        .insert(key.clone());
+                } else {
+                    reg_cfg
+                        .granted_permissions
+                        .entry(ext_id.clone())
+                        .or_default()
+                        .remove(&key);
+                    reg_cfg
+                        .denied_permissions
+                        .entry(ext_id.clone())
+                        .or_default()
+                        .insert(key.clone());
+                }
+                reg_cfg.save_atomic(&config.registry_config_path);
+                if let Some(ext) = extensions.iter().find(|e| e.id == ext_id)
+                    && let Ok(mut s) = ext.shared.lock()
+                {
+                    if granted {
+                        s.denied_permissions.remove(&key);
+                        s.granted_permissions.insert(key);
+                    } else {
+                        s.granted_permissions.remove(&key);
+                        s.denied_permissions.insert(key);
+                    }
+                    s.ui_dirty = true;
+                }
+            }
+        }
+        ExtensionCommand::CompleteAsyncRequest {
+            ext_id,
+            req_id,
+            ok,
+            payload_json,
+        } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch(
+                    "resolveCosmosRequest",
+                    (req_id, ok, payload_json),
+                    limit,
+                )
+            {
+                ext.record_fault(err, max_faults);
+            }
+        }
         ExtensionCommand::ReloadAll => {
             *active_modal = None;
             *context_eval = None;
@@ -1286,13 +1590,20 @@ fn handle_command(
         ExtensionCommand::LoadInline { ext_id, source } => {
             let id = sanitize_extension_id(&ext_id);
             extensions.retain(|e| e.id != id);
+            let granted = reg_cfg.granted_permissions.get(&id).cloned().unwrap_or_default();
+            let denied = reg_cfg.denied_permissions.get(&id).cloned().unwrap_or_default();
             let mut inst = ExtensionInstance::new_placeholder(
                 id.clone(),
                 PathBuf::from(format!("<inline:{id}>")),
                 Some(source),
                 true,
+                granted,
+                denied,
                 config,
                 storage.clone(),
+                cmd_tx.clone(),
+                Arc::clone(cosmos_transport),
+                Arc::clone(cosmos_gatekeeper),
                 event_tx.clone(),
                 Arc::clone(event_sent),
             );
@@ -1426,6 +1737,8 @@ mod tests {
                 ..Default::default()
             },
             network_policy: NetworkPolicy::DenyByDefault,
+            safe_mode_override: false,
+            cosmos_transport: None,
         };
         ExtensionManager::start(cfg, None)
     }
@@ -1714,6 +2027,114 @@ mod tests {
         assert!(mgr.drain_events().iter().any(|e| matches!(
             e,
             ExtensionHostEvent::ShowNotification { message, .. } if message == "Reset clicked!"
+        )));
+    }
+
+    #[test]
+    fn cosmos_async_and_graphql_respect_permissions_and_resolve_asynchronously() {
+        let dir = TestTempDir::new("cosmos-async");
+        let mock = crate::extensions::cosmos::MockCosmosTransport::new(false);
+        mock.add_json(
+            crate::extensions::cosmos::CosmosMethod::Get,
+            "/v1/tracks/abc123",
+            r#"{"id":"abc123","name":"Mock Track","uri":"spotify:track:abc123"}"#,
+        );
+        mock.add_json(
+            crate::extensions::cosmos::CosmosMethod::Get,
+            "https://en.wikipedia.org/w/api.php?action=query",
+            r#"{"query":{"pages":{"1":{"extract":"Hello Wiki"}}}}"#,
+        );
+
+        let cfg = ExtensionConfig {
+            extensions_dir: dir.path().join("extensions"),
+            registry_config_path: dir.path().join("extensions.json"),
+            storage_path: dir.path().join("extensions_storage.json"),
+            locale: "en".into(),
+            limits: ResourceLimits::default(),
+            network_policy: NetworkPolicy::DenyByDefault,
+            safe_mode_override: false,
+            cosmos_transport: Some(mock),
+        };
+        let mgr = ExtensionManager::start(cfg, None);
+
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "cosmos-test.js".into(),
+            source: r#"
+                // 1. Default-deny external host before permission is granted
+                Spicetify.CosmosAsync.get("https://en.wikipedia.org/w/api.php?action=query")
+                    .then(() => Spicetify.LocalStorage.set("wiki_denied", "unexpected_ok"))
+                    .catch((e) => Spicetify.LocalStorage.set("wiki_denied", e.code || String(e)));
+
+                // 2. Allowlisted Spotify Web API read
+                Spicetify.CosmosAsync.get("https://api.spotify.com/v1/tracks/abc123")
+                    .then((data) => Spicetify.LocalStorage.set("track_name", data.name))
+                    .catch((e) => Spicetify.LocalStorage.set("track_name", "err:" + e.code));
+
+                // 3. Dev-mode restricted endpoint returns explicit error
+                Spicetify.CosmosAsync.get("https://api.spotify.com/v1/audio-features/abc123")
+                    .then(() => Spicetify.LocalStorage.set("audio_feat", "unexpected_ok"))
+                    .catch((e) => Spicetify.LocalStorage.set("audio_feat", e.code || String(e)));
+
+                // 4. Mediated GraphQL getTrack
+                Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getTrack, { uri: "spotify:track:abc123" })
+                    .then((res) => Spicetify.LocalStorage.set("gql_name", res.data.trackUnion.name))
+                    .catch((e) => Spicetify.LocalStorage.set("gql_name", "err:" + (e.code || e)));
+
+                // 5. Menu item to retry Wikipedia once user grants permission
+                new Spicetify.Menu.Item("Fetch Wiki", false, () => {
+                    Spicetify.CosmosAsync.get("https://en.wikipedia.org/w/api.php?action=query")
+                        .then((d) => Spicetify.showNotification("WIKI:" + d.query.pages["1"].extract))
+                        .catch((e) => Spicetify.showNotification("WIKI_ERR:" + e.code));
+                }).register();
+            "#
+            .into(),
+        });
+
+        // Wait for async mock transport threads to settle
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        let storage = LocalStorageService::open(
+            dir.path().join("extensions_storage.json"),
+            512 * 1024,
+            4 * 1024 * 1024,
+        );
+        assert_eq!(
+            storage.get("cosmos-test.js", "wiki_denied").as_deref(),
+            Some("security:permission-denied")
+        );
+        assert_eq!(
+            storage.get("cosmos-test.js", "track_name").as_deref(),
+            Some("Mock Track")
+        );
+        assert_eq!(
+            storage.get("cosmos-test.js", "audio_feat").as_deref(),
+            Some("compat:spotify-dev-mode-restricted")
+        );
+        assert_eq!(
+            storage.get("cosmos-test.js", "gql_name").as_deref(),
+            Some("Mock Track")
+        );
+
+        // Grant external host permission and trigger menu item
+        mgr.send(ExtensionCommand::SetPermission {
+            ext_id: "cosmos-test.js".into(),
+            permission: ExtensionPermission::ExternalHttps("en.wikipedia.org".into()).as_key(),
+            granted: true,
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+        let snap = mgr.snapshot();
+        let menu_id = snap.menu_items[0].id;
+        mgr.send(ExtensionCommand::TriggerMenu {
+            ext_id: "cosmos-test.js".into(),
+            id: menu_id,
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        assert!(mgr.drain_events().iter().any(|e| matches!(
+            e,
+            ExtensionHostEvent::ShowNotification { message, .. } if message == "WIKI:Hello Wiki"
         )));
     }
 }

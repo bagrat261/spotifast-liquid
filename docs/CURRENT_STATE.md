@@ -45,7 +45,10 @@ All 6 Phase 0.1 milestones are implemented, verified, tagged (`phase-0.1-final`)
 - [x] **Phase 0.2 Milestone 1 — Phase 0.1 Verification & Isolation Hardening**
   - Preserved `f862ace` as tag `phase-0.1-final` and backed up the Phase 0.1 release binary (`spotifast-phase-0.1-demo.exe`) for direct benchmarking.
   - Audited Phase 0.1 (`docs/PHASE_0_1_VERIFICATION.md`) and fixed 4 findings: strict per-extension `LocalStorage` namespace isolation (`namespaces[ext_id][key]`), true zero-wakeup `cmd_rx.recv()` idle blocking, bounded microtask (`4,096`/turn + `25 ms` deadline) & per-turn host event (`128`) caps, and `Object.freeze` hardening on `__spotifast_dispatch__` and `AuthorizationAPI`.
-- [ ] **Phase 0.2 Milestone 2 — Secure `CosmosAsync` & Mediated `GraphQL` Service**
+- [x] **Phase 0.2 Milestone 2 — Secure `CosmosAsync` & Mediated `GraphQL` Service**
+  - Implemented `src/extensions/cosmos.rs` with strict Spotify Web API allowlist (GET/POST/PUT/DELETE where permitted), honest `403 compat:spotify-dev-mode-restricted` handling for deprecated/dev-mode endpoints (`/v1/audio-features`, `/v1/audio-analysis`, `/v1/recommendations`) without fabricating responses, read-only `sp://player/v2/main/queue` snapshot support, hard blocking of internal `spclient.wg.spotify.com`/`wg://`/`accounts.spotify.com`, per-extension & global token-bucket rate limits + concurrency caps, 1 MiB streaming response cap, 10 s timeout & cancellation on unload, and manual HTTP redirect validation with pre-hop DNS & IPv4/IPv6/IPv4-mapped-IPv6 SSRF protection.
+  - Added per-extension permission manifests (`ExtensionPermission`, `parse_extension_metadata` in `src/extensions/security.rs`), asynchronous Promise-based `Spicetify.CosmosAsync` and mediated `Spicetify.GraphQL.{Definitions, Request}` in `src/extensions/bootstrap.js`, and explicit test-only `MockCosmosTransport` fixtures.
+  - Verified 12/12 unit tests (`--lib extensions`) and 7/7 compatibility regression tests (`--test spicetify_compat_regression`) passing with 0 warnings in extension code.
 - [ ] **Phase 0.2 Milestone 3 — Extended Compatibility APIs & Semantic Virtual DOM Bridge**
 - [ ] **Phase 0.2 Milestone 4 — Adaptive Timer Scheduler, Hot Reload, Safe Mode & Manager UI**
 - [ ] **Phase 0.2 Milestone 5 — 29-Extension Unmodified Corpus & Adversarial Security Suite**
