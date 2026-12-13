@@ -15,8 +15,8 @@ To host unmodified Spicetify extensions while preserving Spotifast's native perf
 | Criterion | `rquickjs` v0.15 (QuickJS-NG) | `boa_engine` (Pure Rust) | `deno_core` / `v8` | Wasm-hosted QuickJS (`wasmtime`) |
 |---|---|---|---|---|
 | **Implementation** | C (`quickjs-ng`) via `rquickjs-sys` | 100% Pure Rust (`boa_gc`) | C++ V8 + Chromium GN | Rust Wasm JIT + QuickJS `.wasm` |
-| **Binary Size Overhead** | **~0.8–1.5 MiB** | ~4–7 MiB | **~35–55 MiB** | ~12–20 MiB |
-| **Per-Runtime Idle Heap** | **~250–450 KiB** | ~1–3 MiB | ~15–30 MiB | ~2–4 MiB |
+| **Binary Size Overhead** | **+1.62 MiB measured** (`+1,695,232` bytes) | ~4–7 MiB | **~35–55 MiB** | ~12–20 MiB |
+| **Per-Runtime Idle Heap** | **`~505.6 KiB` measured avg** (`492–572 KiB`) | ~1–3 MiB | ~15–30 MiB | ~2–4 MiB |
 | **Cold Runtime Startup** | **< 2 ms** | ~5–15 ms | ~25–60 ms | ~10–30 ms |
 | **Hard Heap Limit API** | **Yes (`Runtime::set_memory_limit`)** | No built-in hard cap | Isolate heap limit (OOM aborts unless careful) | Linear memory page cap |
 | **Sync Execution Timeout** | **Yes (`Runtime::set_interrupt_handler`)** | Loop/instruction hooks (experimental) | `terminate_execution` (separate thread) | Fuel / epoch interruption |

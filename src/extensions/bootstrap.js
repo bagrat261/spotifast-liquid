@@ -1694,6 +1694,7 @@
       seekTo: (ms) => Spicetify.Player.seek(ms),
       play: (uri, ctx, opts) => Spicetify.Player.playUri(uri && uri.uri ? uri.uri : uri, ctx, opts),
       addToQueue: (tracks) => Spicetify.addToQueue(tracks),
+      insertIntoQueue: (tracks, _opts) => Spicetify.addToQueue(tracks),
       getQueue: () => Promise.resolve({ queued: Spicetify.Queue.nextTracks, nextUp: Spicetify.Queue.nextTracks }),
     },
     PlaybackAPI: {

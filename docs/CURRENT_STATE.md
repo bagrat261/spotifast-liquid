@@ -30,4 +30,12 @@
   - Confirmed zero WebView/browser crates added to `Cargo.toml` in Phase 0.1.
   - Published `docs/WEBVIEW_EVALUATION.md` comparing (A) Pure Native `egui` + QuickJS-NG, (B) Hybrid `egui` + On-Demand Ephemeral Out-of-Process System WebView Helper (`spotifast-webview-host`) for Tier C React Custom Apps, and (C) Full Web-Based Main UI (rejected), citing real host measurements (`1,151.28 MiB` Edge WebView2 `158.0.4370.61` disk footprint vs `39.55 MiB` native Spotifast binary and ~300–500 KiB QuickJS heap/runtime).
   - Published `docs/ARCHITECTURE_RECOMMENDATION.md` defining prioritized Phase 0.2 (mediated token-free `CosmosAsync` proxy, declarative settings/modal bridge, hot-reload watcher, fine-grained queue actions) and gated Phase 0.3 (optional out-of-process WebView helper) milestones.
-- [ ] **Milestone 6 — Unmodified Extension Testing, 0/1/5/10 Scaling Benchmarks & Final Docs**
+- [x] **Milestone 6 — Unmodified Extension Testing, 0/1/5/10 Scaling Benchmarks & Final Docs**
+  - Staged 8 unmodified MIT-licensed Spicetify extensions byte-for-byte in `tests/fixtures/spicetify_extensions/` (`skipOrPlayLikedSongs.js`, `seekSong.js`, `wikify.js`, `songstats.js`, `featureshuffle.js`, `playNext.js`, `queueTime.js`, `volumePercentage.js`) and documented all upstream commits, SHA-256 digests, and MIT notices in `THIRD_PARTY_NOTICES.md`.
+  - Implemented `tests/spicetify_compat_regression.rs` (7/7 passed in `0.07 s`), validating byte-for-byte SHA-256 integrity, end-to-end behavior of all 8 MIT extensions, real-world credential-scraping interception (`[security:credential-access-denied]`), per-extension QuickJS heap (`505.6 KiB` average), and an external smoke test across 4 official `spicetify/cli` extensions.
+  - Built release binary (`41.17 MiB`, `+1.62 MiB` / `+4.09%` vs unmodified `39.55 MiB` baseline) and verified non-demo `--features extensions` release check.
+  - Ran 0 / 1 / 5 / 10 enabled extension scaling benchmarks (`docs/benchmarks/scaling_results.json`, `docs/TESTING_AND_BENCHMARKS.md`): 0 extensions maintains `0.000%` idle CPU and baseline RAM (`113.13 MiB` WS); 10 extensions adds `+14.49 MiB` WS (`+10.21 MiB` Private) and keeps startup at `488.25 ms`.
+  - Completed `docs/EXTENSION_RUNTIME_ARCHITECTURE.md`, `ROADMAP.md`, `README.md`, `AGENTS.md`, `GEMINI.md`, and updated `docs/JS_ENGINE_EVALUATION.md` with exact measured binary and QuickJS heap numbers.
+
+## Phase 0.1 Status: Complete
+All 6 Phase 0.1 milestones are implemented, verified, and committed on `exp/phase-0.1-spicetify-compat` with upstream `main` preserved untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.

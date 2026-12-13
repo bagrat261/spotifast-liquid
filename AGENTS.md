@@ -283,4 +283,11 @@ JavaScript extension compatibility layer without replacing Spotifast's native
   `--extensions-dir` overrides in tests and benchmarks.
 - Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
   milestone.
+- Phase 0.1 status: All 6 milestones complete on `exp/phase-0.1-spicetify-compat`
+  (native `src/extensions/` QuickJS-NG host + `src/ui/extensions.rs` generic
+  `egui` integration + 8 unmodified MIT fixtures in
+  `tests/fixtures/spicetify_extensions/` + `tests/spicetify_compat_regression.rs`
+  + 0/1/5/10 scaling benchmarks in `docs/TESTING_AND_BENCHMARKS.md`). Do not
+  add fields to `src/settings.rs` (checked by
+  `.github/scripts/check-new-settings.py --base main`).
 

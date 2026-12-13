@@ -33,6 +33,15 @@ When building on Windows with the portable `x86_64-pc-windows-gnu` + `llvm-mingw
 
 ```powershell
 . "C:\Users\shama\.gemini\antigravity\scratch\.toolchain\env.ps1"
-cargo test --offline --no-default-features --features extensions,demo
+Remove-Item Env:http_proxy,Env:https_proxy,Env:HTTP_PROXY,Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+cargo test --offline --no-default-features --features extensions,demo --test spicetify_compat_regression
+cargo test --offline --no-default-features --features extensions,demo --lib
 cargo build --offline --release --no-default-features --features extensions,demo
 ```
+
+## Phase 0.1 Completion Snapshot
+
+- **Milestones 1–6**: Complete on `exp/phase-0.1-spicetify-compat` (`main` untouched at `f2c2d40a`).
+- **Key modules**: `src/extensions/{mod,host,security,storage}.rs`, `src/extensions/bootstrap.js`, `src/ui/extensions.rs`.
+- **Regression suite**: `tests/spicetify_compat_regression.rs` (8 unmodified MIT Spicetify fixtures in `tests/fixtures/spicetify_extensions/` + external official `spicetify/cli` smoke test).
+- **Measured footprint**: `+1.62 MiB` release binary delta (`41.17 MiB` vs `39.55 MiB`), `505.6 KiB` avg QuickJS heap per extension, `0.000%` idle CPU at 0 extensions, `+14.49 MiB` WS (`+10.21 MiB` Private) at 10 extensions (`docs/TESTING_AND_BENCHMARKS.md`).

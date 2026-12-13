@@ -1,0 +1,786 @@
+{
+  "generated_utc": "2026-12-13T11:16:03.558185+00:00",
+  "binary_comparison": {
+    "baseline_bytes": 41473024,
+    "baseline_mib": 39.55,
+    "extensions_bytes": 43168256,
+    "extensions_mib": 41.17,
+    "delta_bytes": 1695232,
+    "delta_kib": 1655.5,
+    "delta_percent": 4.09
+  },
+  "quickjs_heap_measurements": {
+    "mit_fixtures_8": {
+      "total_kib": 4045.2,
+      "average_kib": 505.6,
+      "per_extension_kib": {
+        "featureshuffle.js": 507.4,
+        "playNext.js": 507.8,
+        "queueTime.js": 500.6,
+        "seekSong.js": 504.4,
+        "skipOrPlayLikedSongs.js": 509.2,
+        "songstats.js": 510.1,
+        "volumePercentage.js": 499.2,
+        "wikify.js": 506.4
+      }
+    },
+    "external_official_cli_4": {
+      "per_extension_kib": {
+        "autoSkipExplicit.js": 494.9,
+        "autoSkipVideo.js": 492.5,
+        "loopyLoop.js": 572.0,
+        "trashbin.js": 543.4
+      }
+    }
+  },
+  "baseline_unmodified": {
+    "label": "Unmodified Spotifast v0.18.0 Baseline",
+    "timestamp_utc": "2026-12-13T00:06:12.706219+00:00",
+    "host": {
+      "os": "Windows-11-10.0.26300-SP0",
+      "machine": "AMD64",
+      "logical_cpus": 24
+    },
+    "executable": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\baseline-bin\\spotifast-baseline-demo.exe",
+    "binary_size_bytes": 41473024,
+    "binary_size_mib": 39.55,
+    "extra_args": [],
+    "startup": {
+      "trials_ms": [
+        566.34,
+        511.08,
+        1219.01,
+        929.77,
+        548.63
+      ],
+      "median_ms": 566.34,
+      "min_ms": 511.08,
+      "max_ms": 1219.01
+    },
+    "idle": {
+      "demo_show": "playing-next",
+      "sample_count": 10,
+      "working_set_mib": {
+        "samples": [
+          113.45,
+          113.45,
+          113.45,
+          113.45,
+          113.45,
+          113.41,
+          113.41,
+          113.41,
+          113.41,
+          113.41
+        ],
+        "median": 113.43,
+        "max": 113.45
+      },
+      "private_bytes_mib": {
+        "samples": [
+          112.0,
+          112.0,
+          112.0,
+          112.0,
+          112.0,
+          111.79,
+          111.79,
+          111.79,
+          111.79,
+          111.79
+        ],
+        "median": 111.9,
+        "max": 112.0
+      },
+      "cpu_percent_total_system": {
+        "samples": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "median": 0.0,
+        "mean": 0.0,
+        "max": 0.0
+      },
+      "gpu_engine_percent": {
+        "source": "nvidia-smi-system-gpu",
+        "samples": [
+          12.0,
+          20.0,
+          22.0
+        ],
+        "median": 20.0,
+        "max": 22.0,
+        "vram_used_mib_median": 4491.0
+      }
+    },
+    "playback_demo": {
+      "demo_show": "player-bar-spectrum",
+      "sample_count": 10,
+      "working_set_mib": {
+        "samples": [
+          118.46,
+          118.46,
+          118.46,
+          117.61,
+          117.67,
+          117.8,
+          117.82,
+          117.88,
+          117.89,
+          112.61
+        ],
+        "median": 117.85,
+        "max": 118.46
+      },
+      "private_bytes_mib": {
+        "samples": [
+          115.78,
+          115.78,
+          115.78,
+          114.87,
+          114.93,
+          115.07,
+          115.07,
+          115.1,
+          115.1,
+          109.93
+        ],
+        "median": 115.08,
+        "max": 115.78
+      },
+      "cpu_percent_total_system": {
+        "samples": [
+          0.391,
+          0.26,
+          0.13,
+          0.271,
+          0.13,
+          0.13,
+          0.714,
+          0.586,
+          0.586,
+          0.209
+        ],
+        "median": 0.266,
+        "mean": 0.341,
+        "max": 0.714
+      },
+      "gpu_engine_percent": {
+        "source": "nvidia-smi-system-gpu",
+        "samples": [
+          18.0,
+          19.0,
+          22.0
+        ],
+        "median": 19.0,
+        "max": 22.0,
+        "vram_used_mib_median": 4289.0
+      }
+    }
+  },
+  "scaling_runs": {
+    "ext_0": {
+      "label": "ext_0",
+      "timestamp_utc": "2026-12-13T11:14:26.056807+00:00",
+      "host": {
+        "os": "Windows-11-10.0.26300-SP0",
+        "machine": "AMD64",
+        "logical_cpus": 24
+      },
+      "executable": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spotifast\\target\\release\\spotifast.exe",
+      "binary_size_bytes": 43168256,
+      "binary_size_mib": 41.17,
+      "extra_args": [
+        "--extensions-dir",
+        "C:\\Users\\shama\\AppData\\Local\\Temp\\spotifast-scale-bench-deqrdfir\\ext_0"
+      ],
+      "startup": {
+        "trials_ms": [
+          1228.36,
+          432.47,
+          432.19,
+          420.07,
+          428.96
+        ],
+        "median_ms": 432.19,
+        "min_ms": 420.07,
+        "max_ms": 1228.36
+      },
+      "idle": {
+        "demo_show": "playing-next",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            113.99,
+            113.99,
+            113.99,
+            112.98,
+            112.98,
+            113.13,
+            113.13,
+            113.13
+          ],
+          "median": 113.13,
+          "max": 113.99
+        },
+        "private_bytes_mib": {
+          "samples": [
+            114.66,
+            114.66,
+            114.66,
+            113.65,
+            113.65,
+            113.26,
+            113.26,
+            113.26
+          ],
+          "median": 113.65,
+          "max": 114.66
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median": 0.0,
+          "mean": 0.0,
+          "max": 0.0
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            7.0,
+            14.0
+          ],
+          "median": 10.5,
+          "max": 14.0,
+          "vram_used_mib_median": 3463.5
+        }
+      },
+      "playback_demo": {
+        "demo_show": "player-bar-spectrum",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            118.0,
+            118.0,
+            118.01,
+            117.04,
+            117.04,
+            117.32,
+            117.34,
+            117.36
+          ],
+          "median": 117.35,
+          "max": 118.01
+        },
+        "private_bytes_mib": {
+          "samples": [
+            113.97,
+            113.97,
+            113.97,
+            112.96,
+            112.96,
+            113.37,
+            113.37,
+            113.38
+          ],
+          "median": 113.38,
+          "max": 113.97
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.716,
+            0.325,
+            0.325,
+            0.205,
+            0.26,
+            0.456,
+            0.354,
+            0.391
+          ],
+          "median": 0.34,
+          "mean": 0.379,
+          "max": 0.716
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            16.0,
+            15.0
+          ],
+          "median": 15.5,
+          "max": 16.0,
+          "vram_used_mib_median": 3454.5
+        }
+      },
+      "enabled_extensions_count": 0,
+      "enabled_extensions": []
+    },
+    "ext_1": {
+      "label": "ext_1",
+      "timestamp_utc": "2026-12-13T11:14:58.263572+00:00",
+      "host": {
+        "os": "Windows-11-10.0.26300-SP0",
+        "machine": "AMD64",
+        "logical_cpus": 24
+      },
+      "executable": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spotifast\\target\\release\\spotifast.exe",
+      "binary_size_bytes": 43168256,
+      "binary_size_mib": 41.17,
+      "extra_args": [
+        "--extensions-dir",
+        "C:\\Users\\shama\\AppData\\Local\\Temp\\spotifast-scale-bench-deqrdfir\\ext_1"
+      ],
+      "startup": {
+        "trials_ms": [
+          563.28,
+          495.51,
+          515.29,
+          669.76,
+          478.1
+        ],
+        "median_ms": 515.29,
+        "min_ms": 478.1,
+        "max_ms": 669.76
+      },
+      "idle": {
+        "demo_show": "playing-next",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            120.73,
+            120.84,
+            120.84,
+            119.99,
+            119.99,
+            119.99,
+            119.99,
+            119.99
+          ],
+          "median": 119.99,
+          "max": 120.84
+        },
+        "private_bytes_mib": {
+          "samples": [
+            112.96,
+            113.03,
+            113.03,
+            112.18,
+            112.18,
+            112.18,
+            112.18,
+            112.18
+          ],
+          "median": 112.18,
+          "max": 113.03
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.065,
+            0.195,
+            0.651,
+            0.76,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median": 0.033,
+          "mean": 0.209,
+          "max": 0.76
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            13.0,
+            10.0
+          ],
+          "median": 11.5,
+          "max": 13.0,
+          "vram_used_mib_median": 3513.5
+        }
+      },
+      "playback_demo": {
+        "demo_show": "player-bar-spectrum",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            121.05,
+            121.23,
+            121.26,
+            120.33,
+            120.33,
+            120.57,
+            120.64,
+            120.7
+          ],
+          "median": 120.67,
+          "max": 121.26
+        },
+        "private_bytes_mib": {
+          "samples": [
+            115.73,
+            115.86,
+            115.86,
+            114.86,
+            114.86,
+            115.1,
+            115.23,
+            115.24
+          ],
+          "median": 115.23,
+          "max": 115.86
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.26,
+            0.456,
+            0.651,
+            0.587,
+            0.39,
+            0.26,
+            0.398,
+            0.521
+          ],
+          "median": 0.427,
+          "mean": 0.44,
+          "max": 0.651
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            12.0,
+            4.0
+          ],
+          "median": 8.0,
+          "max": 12.0,
+          "vram_used_mib_median": 3474.0
+        }
+      },
+      "enabled_extensions_count": 1,
+      "enabled_extensions": [
+        "skipOrPlayLikedSongs.js"
+      ]
+    },
+    "ext_5": {
+      "label": "ext_5",
+      "timestamp_utc": "2026-12-13T11:15:29.801645+00:00",
+      "host": {
+        "os": "Windows-11-10.0.26300-SP0",
+        "machine": "AMD64",
+        "logical_cpus": 24
+      },
+      "executable": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spotifast\\target\\release\\spotifast.exe",
+      "binary_size_bytes": 43168256,
+      "binary_size_mib": 41.17,
+      "extra_args": [
+        "--extensions-dir",
+        "C:\\Users\\shama\\AppData\\Local\\Temp\\spotifast-scale-bench-deqrdfir\\ext_5"
+      ],
+      "startup": {
+        "trials_ms": [
+          418.81,
+          422.95,
+          424.27,
+          440.39,
+          427.03
+        ],
+        "median_ms": 424.27,
+        "min_ms": 418.81,
+        "max_ms": 440.39
+      },
+      "idle": {
+        "demo_show": "playing-next",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            124.29,
+            124.32,
+            124.32,
+            123.5,
+            123.5,
+            123.5,
+            123.5,
+            123.5
+          ],
+          "median": 123.5,
+          "max": 124.32
+        },
+        "private_bytes_mib": {
+          "samples": [
+            123.77,
+            123.77,
+            123.77,
+            122.95,
+            122.95,
+            122.95,
+            122.95,
+            122.95
+          ],
+          "median": 122.95,
+          "max": 123.77
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.26,
+            0.26,
+            0.651,
+            0.569,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median": 0.13,
+          "mean": 0.217,
+          "max": 0.651
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            4.0,
+            2.0
+          ],
+          "median": 3.0,
+          "max": 4.0,
+          "vram_used_mib_median": 3528.5
+        }
+      },
+      "playback_demo": {
+        "demo_show": "player-bar-spectrum",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            123.82,
+            124.18,
+            125.52,
+            124.92,
+            124.92,
+            125.1,
+            125.1,
+            127.07
+          ],
+          "median": 125.01,
+          "max": 127.07
+        },
+        "private_bytes_mib": {
+          "samples": [
+            119.16,
+            119.43,
+            120.68,
+            120.22,
+            120.22,
+            120.23,
+            120.23,
+            120.3
+          ],
+          "median": 120.22,
+          "max": 120.68
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            0.521,
+            1.627,
+            0.976,
+            0.454,
+            0.716,
+            1.692,
+            1.169,
+            1.172
+          ],
+          "median": 1.073,
+          "mean": 1.041,
+          "max": 1.692
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            10.0,
+            26.0
+          ],
+          "median": 18.0,
+          "max": 26.0,
+          "vram_used_mib_median": 3545.5
+        }
+      },
+      "enabled_extensions_count": 5,
+      "enabled_extensions": [
+        "skipOrPlayLikedSongs.js",
+        "seekSong.js",
+        "wikify.js",
+        "songstats.js",
+        "featureshuffle.js"
+      ]
+    },
+    "ext_10": {
+      "label": "ext_10",
+      "timestamp_utc": "2026-12-13T11:16:02.960441+00:00",
+      "host": {
+        "os": "Windows-11-10.0.26300-SP0",
+        "machine": "AMD64",
+        "logical_cpus": 24
+      },
+      "executable": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spotifast\\target\\release\\spotifast.exe",
+      "binary_size_bytes": 43168256,
+      "binary_size_mib": 41.17,
+      "extra_args": [
+        "--extensions-dir",
+        "C:\\Users\\shama\\AppData\\Local\\Temp\\spotifast-scale-bench-deqrdfir\\ext_10"
+      ],
+      "startup": {
+        "trials_ms": [
+          519.83,
+          488.06,
+          488.25,
+          440.23,
+          694.32
+        ],
+        "median_ms": 488.25,
+        "min_ms": 440.23,
+        "max_ms": 694.32
+      },
+      "idle": {
+        "demo_show": "playing-next",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            128.36,
+            128.39,
+            128.46,
+            127.77,
+            127.83,
+            127.91,
+            127.91,
+            127.93
+          ],
+          "median": 127.92,
+          "max": 128.46
+        },
+        "private_bytes_mib": {
+          "samples": [
+            122.55,
+            122.55,
+            122.62,
+            122.02,
+            122.02,
+            122.1,
+            122.1,
+            122.12
+          ],
+          "median": 122.11,
+          "max": 122.62
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            1.887,
+            1.822,
+            0.586,
+            0.32,
+            0.456,
+            4.165,
+            1.562,
+            0.325
+          ],
+          "median": 1.074,
+          "mean": 1.39,
+          "max": 4.165
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            7.0,
+            12.0
+          ],
+          "median": 9.5,
+          "max": 12.0,
+          "vram_used_mib_median": 3289.0
+        }
+      },
+      "playback_demo": {
+        "demo_show": "player-bar-spectrum",
+        "sample_count": 8,
+        "working_set_mib": {
+          "samples": [
+            127.73,
+            127.77,
+            127.97,
+            127.23,
+            127.36,
+            127.36,
+            127.52,
+            127.52
+          ],
+          "median": 127.52,
+          "max": 127.97
+        },
+        "private_bytes_mib": {
+          "samples": [
+            124.61,
+            124.74,
+            124.87,
+            124.13,
+            124.29,
+            124.29,
+            124.42,
+            124.42
+          ],
+          "median": 124.42,
+          "max": 124.87
+        },
+        "cpu_percent_total_system": {
+          "samples": [
+            1.171,
+            1.367,
+            1.562,
+            0.582,
+            0.781,
+            2.409,
+            1.728,
+            1.562
+          ],
+          "median": 1.465,
+          "mean": 1.395,
+          "max": 2.409
+        },
+        "gpu_engine_percent": {
+          "source": "nvidia-smi-system-gpu",
+          "samples": [
+            18.0,
+            17.0
+          ],
+          "median": 17.5,
+          "max": 18.0,
+          "vram_used_mib_median": 3548.0
+        }
+      },
+      "enabled_extensions_count": 10,
+      "enabled_extensions": [
+        "skipOrPlayLikedSongs.js",
+        "seekSong.js",
+        "wikify.js",
+        "songstats.js",
+        "featureshuffle.js",
+        "playNext.js",
+        "queueTime.js",
+        "volumePercentage.js",
+        "getCanvas.js",
+        "oldSidebar.js"
+      ]
+    }
+  }
+}

@@ -198,6 +198,53 @@ remains the fallback.
 Sonos speakers use the Spotify Connect session for playback control. Enable
 local playback first, then select the speaker in the device picker.
 
+## Experimental Fork — Phase 0.1 Native Spicetify Compatibility
+
+> **Status & Compliance Notice**: This branch (`exp/phase-0.1-spicetify-compat`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`) is an **experimental research prototype** for native Spicetify extension compatibility. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and integration compliance review. It contains zero proprietary Spotify code or assets, zero ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
+
+### What Was Added (Preserving Native Spotifast)
+
+Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, lyrics, equalizer, and Spotify Connect remain intact and unmodified. Behind the optional Cargo feature `extensions` (enabled by default), Phase 0.1 adds:
+
+- **Sandboxed QuickJS-NG Runtime (`src/extensions/`)**: Each enabled `.js` extension runs in its own isolated `rquickjs 0.15` `Runtime` and `Context` on a dedicated background thread (`spotifast-ext-host`) with hard limits (`8 MiB` heap, `512 KiB` stack, `50 ms` sync execution deadline + 3-strike quarantine, `64` timers >= `10 ms`, `2 MiB`/`8 MiB` `LocalStorage` quota, zero filesystem/shell/process globals, hard credential traps `[security:credential-access-denied]`, and deny-by-default SSRF network policy).
+- **Initial Spicetify-Compatible API**: `Spicetify.Player` (modern `.data.item` & legacy `.data.track` + events + transport/volume/seek), `Queue` & `addToQueue`, `URI`, `LocalStorage`, `Menu`, `ContextMenu` / `ContextMenuV2`, `Topbar.Button`, `Playbar.{Button, Widget}`, `PopupModal` (text + generic virtual-DOM form widgets), `showNotification`, `Mousetrap` / `Keyboard`, `Locale`, `SVGIcons`, `Events`, and safe `Platform` subset.
+- **Generic Native `egui` Integration (`src/ui/extensions.rs`)**: Renders extension buttons, Account Menu entries, right-click Context Menu items, `PopupModal` dialogs, global shortcuts, and an interactive **Extensions Manager** (`Account Menu -> Extensions`) with zero layout impact when 0 extensions are enabled.
+
+### CLI Usage (Demo & Extension Testing)
+
+```sh
+# Launch Spotifast in offline demo mode with an isolated extensions directory
+cargo run --no-default-features --features extensions,demo -- --demo --extensions-dir /path/to/extensions
+
+# Disable the extension host completely
+cargo run --no-default-features --features extensions,demo -- --demo --disable-extensions
+
+# Run automated unmodified Spicetify compatibility regression tests
+cargo test --no-default-features --features extensions,demo --test spicetify_compat_regression
+```
+
+### Measured Performance Summary (Windows x86_64 Release Demo)
+
+| Configuration | Binary Size | Startup Median | Idle WS / Priv | Idle CPU | Playback WS / Priv |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unmodified Spotifast `v0.18.0` | `39.55 MiB` | `566.34 ms` | `113.43 / 111.90 MiB` | `0.000%` | `117.85 / 115.08 MiB` |
+| Phase 0.1 (`0` extensions) | `41.17 MiB` (`+1.62 MiB`) | `432.19 ms` | `113.13 / 113.65 MiB` | `0.000%` | `117.35 / 113.38 MiB` |
+| Phase 0.1 (`1` extension) | `41.17 MiB` | `515.29 ms` | `119.99 / 112.18 MiB` | `0.033%` | `120.67 / 115.23 MiB` |
+| Phase 0.1 (`5` extensions) | `41.17 MiB` | `424.27 ms` | `123.50 / 122.95 MiB` | `0.130%` | `125.01 / 120.22 MiB` |
+| Phase 0.1 (`10` extensions) | `41.17 MiB` | `488.25 ms` | `127.92 / 122.11 MiB` | `1.074%` | `127.52 / 124.42 MiB` |
+
+### Phase 0.1 Technical Documentation
+
+- [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) — Milestone progress ledger
+- [`docs/BASELINE_BENCHMARKS.md`](docs/BASELINE_BENCHMARKS.md) — Unmodified `v0.18.0` baseline telemetry
+- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 36-extension dependency audit & compatibility tiers
+- [`docs/JS_ENGINE_EVALUATION.md`](docs/JS_ENGINE_EVALUATION.md) — Embedded JavaScript engine comparison (`rquickjs` vs alternatives)
+- [`docs/EXTENSION_RUNTIME_ARCHITECTURE.md`](docs/EXTENSION_RUNTIME_ARCHITECTURE.md) — Threading, sandboxing, and native `egui` bridge architecture
+- [`docs/WEBVIEW_EVALUATION.md`](docs/WEBVIEW_EVALUATION.md) — Optional on-demand system WebView vs web main UI analysis
+- [`docs/ARCHITECTURE_RECOMMENDATION.md`](docs/ARCHITECTURE_RECOMMENDATION.md) — Phase 0.2 / 0.3 architectural recommendation
+- [`docs/TESTING_AND_BENCHMARKS.md`](docs/TESTING_AND_BENCHMARKS.md) — Unmodified extension results & 0/1/5/10 scaling benchmarks
+- [`ROADMAP.md`](ROADMAP.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) · [`AGENTS.md`](AGENTS.md) · [`GEMINI.md`](GEMINI.md)
+
 ## Acknowledgements
 
 Spotifast uses [librespot](https://github.com/librespot-org/librespot),

@@ -641,7 +641,7 @@ fn render_virtual_widget(
                     ExtensionUiAction::TriggerModalWidget {
                         ext_id: ext_id.to_string(),
                         node_id: *node_id,
-                        kind: "change".into(),
+                        kind: "checkbox".into(),
                         payload_json: serde_json::json!({ "checked": val }).to_string(),
                     },
                 ));
@@ -669,7 +669,7 @@ fn render_virtual_widget(
                     ExtensionUiAction::TriggerModalWidget {
                         ext_id: ext_id.to_string(),
                         node_id: *node_id,
-                        kind: "input".into(),
+                        kind: "value".into(),
                         payload_json: serde_json::json!({ "value": buf }).to_string(),
                     },
                 ));
@@ -692,7 +692,7 @@ fn render_virtual_widget(
                     ExtensionUiAction::TriggerModalWidget {
                         ext_id: ext_id.to_string(),
                         node_id: *node_id,
-                        kind: "change".into(),
+                        kind: "value".into(),
                         payload_json: serde_json::json!({ "value": val.to_string() }).to_string(),
                     },
                 ));
@@ -731,7 +731,7 @@ fn render_virtual_widget(
                     ExtensionUiAction::TriggerModalWidget {
                         ext_id: ext_id.to_string(),
                         node_id: *node_id,
-                        kind: "change".into(),
+                        kind: "value".into(),
                         payload_json: serde_json::json!({ "value": selected }).to_string(),
                     },
                 ));
