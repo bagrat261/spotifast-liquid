@@ -16,6 +16,7 @@ pub mod demo;
 pub mod device_history;
 pub mod emoji;
 pub mod eq;
+pub mod experimental_prefs;
 #[cfg(feature = "extensions")]
 pub mod extensions;
 pub mod history;

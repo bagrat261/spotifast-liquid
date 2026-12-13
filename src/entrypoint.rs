@@ -46,6 +46,34 @@ struct Cli {
     #[arg(long)]
     extensions_safe_mode: bool,
 
+    /// Enable the experimental native Apple Music-inspired Advanced Lyrics mode.
+    #[arg(long)]
+    advanced_lyrics: bool,
+
+    /// Start Advanced Lyrics directly in Cinema mode.
+    #[arg(long)]
+    lyrics_cinema: bool,
+
+    /// Cap Advanced Lyrics animation refresh rate (`30`, `60`, `120`, `144`, or `240`).
+    #[arg(long, value_name = "FPS")]
+    lyrics_fps: Option<u32>,
+
+    /// Enable Low-Power mode (30 FPS motion cap and simplified background shaders).
+    #[arg(long)]
+    low_power: bool,
+
+    /// Enable the experimental native Liquid Glass theme (dark variant unless --liquid-glass-light).
+    #[arg(long)]
+    liquid_glass: bool,
+
+    /// Enable the experimental native Liquid Glass theme in its light variant.
+    #[arg(long)]
+    liquid_glass_light: bool,
+
+    /// Record real UI frame intervals to a JSON file for performance benchmarking.
+    #[arg(long, value_name = "FILE")]
+    bench_frame_times: Option<std::path::PathBuf>,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -615,6 +643,28 @@ pub(crate) fn run() -> eframe::Result<()> {
             app.locale = locale;
         }
     }
+    if cli.advanced_lyrics || cli.lyrics_cinema {
+        app.exp_prefs.lyrics.enabled = true;
+    }
+    if cli.lyrics_cinema {
+        app.exp_prefs.lyrics.cinema_mode = true;
+    }
+    if let Some(fps) = cli.lyrics_fps {
+        app.exp_prefs.lyrics.fps_cap = fps;
+    }
+    if cli.low_power {
+        app.exp_prefs.lyrics.low_power = true;
+    }
+    if cli.liquid_glass || cli.liquid_glass_light {
+        app.exp_prefs.liquid_glass.enabled = true;
+        if cli.liquid_glass_light {
+            app.exp_prefs.liquid_glass.variant = spotifast::experimental_prefs::LiquidGlassVariant::Light;
+        }
+    }
+    app.exp_prefs.lyrics.sanitize();
+    app.exp_prefs.liquid_glass.sanitize();
+    app.frame_time_log_path = cli.bench_frame_times.clone();
+
     #[cfg(feature = "extensions")]
     if !cli.disable_extensions {
         let override_dir = cli
@@ -1586,6 +1636,7 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.app.record_frame_time();
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.ui(|| self.draw(ui));
         self.stalls = stalls;
@@ -1603,6 +1654,7 @@ impl eframe::App for Shell {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let app = &mut *self.app;
+        app.flush_frame_times();
         app.save_state();
         app.flush_files();
     }

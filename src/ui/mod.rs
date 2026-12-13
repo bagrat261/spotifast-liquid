@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+pub mod advanced_lyrics;
 pub mod artist;
 pub mod collection;
 pub(crate) mod devices;
@@ -13,6 +14,7 @@ pub mod home;
 mod keys;
 pub mod library;
 mod line;
+pub mod liquid_shader;
 pub mod login;
 mod lyrics;
 pub mod new_releases;

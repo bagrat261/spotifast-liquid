@@ -1,0 +1,612 @@
+//! Clean-room MIT GPU shader renderer & Liquid Glass surface primitives built on
+//! Spotifast's existing `eframe::egui_glow` + `eframe::glow` OpenGL pipeline.
+//!
+//! Design goals:
+//! - Zero continuous CPU-side Gaussian blur or per-frame texture uploads.
+//! - One compact GPU fragment shader shared by Advanced Lyrics and Liquid Glass.
+//! - Smoothly crossfaded 4-color dynamic album-art color field with organic domain
+//!   warping, frosted depth attenuation, and micro-dithering to eliminate 8-bit banding.
+//! - Automatic graceful fallback to an `egui::Mesh` color field in headless/non-GL tests.
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use eframe::glow::{self, HasContext};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, epaint};
+
+/// Uniform parameters uploaded per-frame to the fluid / liquid-glass GPU shader.
+#[derive(Clone, Copy, Debug)]
+pub struct FluidShaderParams {
+    /// Four smoothly interpolated RGB colors in `[0.0, 1.0]` extracted from album art or palette.
+    pub colors: [[f32; 3]; 4],
+    /// Monotonic animation phase in seconds (frozen when paused/minimized/low-motion).
+    pub time_sec: f32,
+    /// `0.0` = immersive dark karaoke fluid, `1.0` = dark Liquid Glass, `2.0` = light Liquid Glass.
+    pub mode: f32,
+    /// Motion / warp amplitude (`0.0..=1.0`, reduced in low-power mode).
+    pub warp: f32,
+    /// Overall brightness / contrast multiplier so foreground text preserves >= 7:1 contrast.
+    pub brightness: f32,
+    /// Frosted softness / depth attenuation (`0.0..=1.0`).
+    pub frost: f32,
+}
+
+impl Default for FluidShaderParams {
+    fn default() -> Self {
+        Self {
+            colors: [
+                [0.10, 0.22, 0.36],
+                [0.24, 0.14, 0.38],
+                [0.08, 0.34, 0.30],
+                [0.05, 0.07, 0.12],
+            ],
+            time_sec: 0.0,
+            mode: 0.0,
+            warp: 0.75,
+            brightness: 0.72,
+            frost: 0.65,
+        }
+    }
+}
+
+/// Smoothly interpolates four dynamic album-art colors across track changes so
+/// backgrounds transition seamlessly without snapping or flashing.
+#[derive(Clone, Debug)]
+pub struct AlbumColorAnimator {
+    current: [[f32; 3]; 4],
+    target: [[f32; 3]; 4],
+    last_key: String,
+    phase_sec: f32,
+    last_frame_time: Option<f64>,
+}
+
+impl Default for AlbumColorAnimator {
+    fn default() -> Self {
+        let base = FluidShaderParams::default().colors;
+        Self {
+            current: base,
+            target: base,
+            last_key: String::new(),
+            phase_sec: 0.0,
+            last_frame_time: None,
+        }
+    }
+}
+
+impl AlbumColorAnimator {
+    /// Updates target colors from extracted album palette (or theme fallback).
+    pub fn set_target_palette(
+        &mut self,
+        key: &str,
+        extracted_rgb: Option<&[[u8; 3]]>,
+        fallback_accent: Color32,
+        dark: bool,
+    ) {
+        if self.last_key == key && extracted_rgb.is_none() {
+            return;
+        }
+        self.last_key = key.to_string();
+        self.target = derive_four_colors(extracted_rgb, fallback_accent, dark);
+    }
+
+    /// Advances smooth color crossfade and organic animation phase.
+    /// Returns `true` if colors are still converging toward `target`.
+    pub fn step(&mut self, ctx_time: f64, animate_motion: bool, low_power: bool) -> bool {
+        let dt = self
+            .last_frame_time
+            .map(|prev| (ctx_time - prev).clamp(0.0, 0.1) as f32)
+            .unwrap_or(1.0 / 60.0);
+        self.last_frame_time = Some(ctx_time);
+
+        if animate_motion {
+            let speed = if low_power { 0.45 } else { 1.0 };
+            self.phase_sec = (self.phase_sec + dt * speed) % 10_000.0;
+        }
+
+        // Exponential ease toward target colors (~0.75 s settle).
+        let alpha = 1.0 - (-dt * 3.8).exp();
+        let mut max_diff = 0.0f32;
+        for i in 0..4 {
+            for c in 0..3 {
+                let d = self.target[i][c] - self.current[i][c];
+                max_diff = max_diff.max(d.abs());
+                self.current[i][c] += d * alpha;
+            }
+        }
+        if max_diff < 0.002 {
+            self.current = self.target;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn colors(&self) -> [[f32; 3]; 4] {
+        self.current
+    }
+
+    pub fn phase_sec(&self) -> f32 {
+        self.phase_sec
+    }
+}
+
+/// Derives 4 harmonious RGB floats from album-art palette buckets (or theme accent fallback).
+pub fn derive_four_colors(
+    extracted: Option<&[[u8; 3]]>,
+    fallback_accent: Color32,
+    dark: bool,
+) -> [[f32; 3]; 4] {
+    let to_f = |[r, g, b]: [u8; 3]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+    let clamp_tone = |rgb: [f32; 3], min_l: f32, max_l: f32| -> [f32; 3] {
+        let l = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        if l < 0.005 {
+            return [min_l, min_l * 1.05, min_l * 1.15];
+        }
+        let target = l.clamp(min_l, max_l);
+        let scale = target / l;
+        [
+            (rgb[0] * scale).clamp(0.0, 1.0),
+            (rgb[1] * scale).clamp(0.0, 1.0),
+            (rgb[2] * scale).clamp(0.0, 1.0),
+        ]
+    };
+
+    let base_accent = [
+        fallback_accent.r() as f32 / 255.0,
+        fallback_accent.g() as f32 / 255.0,
+        fallback_accent.b() as f32 / 255.0,
+    ];
+
+    let raw = match extracted {
+        Some(cols) if cols.len() >= 3 => [
+            to_f(cols[0]),
+            to_f(cols[1]),
+            to_f(cols[2]),
+            cols.get(3).copied().map(to_f).unwrap_or_else(|| {
+                let c0 = to_f(cols[0]);
+                [c0[0] * 0.45, c0[1] * 0.45, c0[2] * 0.55]
+            }),
+        ],
+        Some(cols) if cols.len() == 2 => {
+            let c0 = to_f(cols[0]);
+            let c1 = to_f(cols[1]);
+            [
+                c0,
+                c1,
+                [(c0[0] + c1[0]) * 0.5, (c0[1] + c1[1]) * 0.5, (c0[2] + c1[2]) * 0.55],
+                [c0[0] * 0.35, c0[1] * 0.35, c0[2] * 0.45],
+            ]
+        }
+        Some(cols) if cols.len() == 1 => {
+            let c0 = to_f(cols[0]);
+            [
+                c0,
+                [c0[2] * 0.85, c0[0] * 0.75, c0[1] * 0.95],
+                [c0[1] * 0.70, c0[2] * 0.90, c0[0] * 0.80],
+                [c0[0] * 0.30, c0[1] * 0.32, c0[2] * 0.42],
+            ]
+        }
+        _ => [
+            base_accent,
+            [base_accent[2] * 0.75 + 0.12, base_accent[0] * 0.55 + 0.08, base_accent[1] * 0.9 + 0.15],
+            [base_accent[1] * 0.65 + 0.06, base_accent[2] * 0.8 + 0.10, base_accent[0] * 0.7 + 0.14],
+            [0.05, 0.07, 0.11],
+        ],
+    };
+
+    if dark {
+        [
+            clamp_tone(raw[0], 0.18, 0.55),
+            clamp_tone(raw[1], 0.14, 0.48),
+            clamp_tone(raw[2], 0.12, 0.44),
+            clamp_tone(raw[3], 0.04, 0.16),
+        ]
+    } else {
+        [
+            clamp_tone(raw[0], 0.62, 0.90),
+            clamp_tone(raw[1], 0.68, 0.92),
+            clamp_tone(raw[2], 0.72, 0.94),
+            clamp_tone(raw[3], 0.82, 0.96),
+        ]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Clean-Room OpenGL Fragment Shader via `eframe::egui_glow::CallbackFn`
+// ---------------------------------------------------------------------------
+
+struct GlFluidProgram {
+    program: glow::Program,
+    vao: Option<glow::VertexArray>,
+    vbo: glow::Buffer,
+    u_time: Option<glow::UniformLocation>,
+    u_mode: Option<glow::UniformLocation>,
+    u_warp: Option<glow::UniformLocation>,
+    u_brightness: Option<glow::UniformLocation>,
+    u_frost: Option<glow::UniformLocation>,
+    u_c0: Option<glow::UniformLocation>,
+    u_c1: Option<glow::UniformLocation>,
+    u_c2: Option<glow::UniformLocation>,
+    u_c3: Option<glow::UniformLocation>,
+}
+
+// Safety: OpenGL handles are only accessed inside the egui_glow paint callback on the GL thread.
+unsafe impl Send for GlFluidProgram {}
+unsafe impl Sync for GlFluidProgram {}
+
+struct GlProgramCache {
+    initialized: bool,
+    program: Option<GlFluidProgram>,
+}
+
+static FLUID_GL: OnceLock<Mutex<GlProgramCache>> = OnceLock::new();
+
+fn gl_cache() -> &'static Mutex<GlProgramCache> {
+    FLUID_GL.get_or_init(|| {
+        Mutex::new(GlProgramCache {
+            initialized: false,
+            program: None,
+        })
+    })
+}
+
+const VERT_SRC_150: &str = r#"#version 150 core
+in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+    v_uv = a_pos * 0.5 + 0.5;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+"#;
+
+const FRAG_SRC_150: &str = r#"#version 150 core
+in vec2 v_uv;
+out vec4 o_color;
+
+uniform float u_time;
+uniform float u_mode;
+uniform float u_warp;
+uniform float u_brightness;
+uniform float u_frost;
+uniform vec3 u_c0;
+uniform vec3 u_c1;
+uniform vec3 u_c2;
+uniform vec3 u_c3;
+
+void main() {
+    vec2 p = v_uv * 2.0 - 1.0;
+    float t = u_time * 0.32;
+
+    // Clean-room multi-harmonic domain warp for fluid organic motion
+    vec2 q = p;
+    q.x += u_warp * 0.28 * sin(p.y * 2.1 + t * 1.15) + u_warp * 0.14 * cos(p.x * 2.7 - t * 0.85);
+    q.y += u_warp * 0.28 * cos(p.x * 1.9 - t * 0.95) + u_warp * 0.14 * sin(p.y * 2.5 + t * 1.05);
+
+    vec2 r = q;
+    r.x += u_warp * 0.20 * sin(q.y * 3.1 - t * 0.72 + 1.4);
+    r.y += u_warp * 0.20 * cos(q.x * 2.8 + t * 0.64 - 0.9);
+
+    // Four softly orbiting radial lobes anchored to album palette colors
+    vec2 p0 = vec2(sin(t * 0.73) * 0.55, cos(t * 0.51) * 0.45);
+    vec2 p1 = vec2(cos(t * 0.61 + 2.1) * 0.60, sin(t * 0.47 + 1.2) * 0.50);
+    vec2 p2 = vec2(sin(t * 0.43 + 4.0) * 0.50, cos(t * 0.67 + 2.8) * 0.55);
+
+    float soft = mix(0.65, 1.35, u_frost);
+    float w0 = exp(-dot(r - p0, r - p0) / (soft * 0.95));
+    float w1 = exp(-dot(r - p1, r - p1) / (soft * 1.05));
+    float w2 = exp(-dot(r - p2, r - p2) / (soft * 1.15));
+    float w3 = 0.42;
+
+    float wsum = max(w0 + w1 + w2 + w3, 0.001);
+    vec3 col = (u_c0 * w0 + u_c1 * w1 + u_c2 * w2 + u_c3 * w3) / wsum;
+
+    // Gentle Liquid Glass caustic sheen in glass modes (mode >= 0.5)
+    if (u_mode >= 0.5) {
+        float sheen = smoothstep(0.25, 0.95, 0.5 + 0.5 * sin(r.x * 2.4 - r.y * 1.9 + t * 0.9));
+        if (u_mode >= 1.5) {
+            // Light Liquid Glass variant: airy luminous silk
+            col = mix(col, vec3(0.96, 0.97, 0.99), 0.36 + 0.14 * sheen);
+        } else {
+            // Dark Liquid Glass variant: deep obsidian with subtle refractive highlight
+            col = col * (0.72 + 0.18 * sheen);
+        }
+    } else {
+        // Immersive karaoke backdrop: subtle bottom vignette so controls & lyrics pop
+        float vignette = mix(1.0, 0.62, clamp(1.0 - v_uv.y, 0.0, 1.0));
+        col *= vignette;
+    }
+
+    col *= u_brightness;
+
+    // Triangular subtle micro-dither to prevent 8-bit gradient banding
+    float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    col = clamp(col + grain / 255.0, 0.0, 1.0);
+
+    o_color = vec4(col, 1.0);
+}
+"#;
+
+unsafe fn compile_fluid_program(gl: &glow::Context) -> Option<GlFluidProgram> {
+    unsafe {
+        let program = gl.create_program().ok()?;
+        let vs = gl.create_shader(glow::VERTEX_SHADER).ok()?;
+        gl.shader_source(vs, VERT_SRC_150);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            log::warn!(
+                "fluid vertex shader compile failed: {}",
+                gl.get_shader_info_log(vs)
+            );
+            gl.delete_shader(vs);
+            gl.delete_program(program);
+            return None;
+        }
+
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER).ok()?;
+        gl.shader_source(fs, FRAG_SRC_150);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            log::warn!(
+                "fluid fragment shader compile failed: {}",
+                gl.get_shader_info_log(fs)
+            );
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            gl.delete_program(program);
+            return None;
+        }
+
+        gl.attach_shader(program, vs);
+        gl.attach_shader(program, fs);
+        gl.link_program(program);
+        gl.detach_shader(program, vs);
+        gl.detach_shader(program, fs);
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+
+        if !gl.get_program_link_status(program) {
+            log::warn!(
+                "fluid shader link failed: {}",
+                gl.get_program_info_log(program)
+            );
+            gl.delete_program(program);
+            return None;
+        }
+
+        let quad: [f32; 12] = [
+            -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0,
+        ];
+        let quad_bytes: &[u8] = std::slice::from_raw_parts(
+            quad.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&quad),
+        );
+
+        let vao = gl.create_vertex_array().ok();
+        if let Some(v) = vao {
+            gl.bind_vertex_array(Some(v));
+        }
+        let vbo = gl.create_buffer().ok()?;
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, quad_bytes, glow::STATIC_DRAW);
+
+        if let Some(loc) = gl.get_attrib_location(program, "a_pos") {
+            gl.enable_vertex_attrib_array(loc);
+            gl.vertex_attrib_pointer_f32(loc, 2, glow::FLOAT, false, 8, 0);
+        }
+
+        gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        if vao.is_some() {
+            gl.bind_vertex_array(None);
+        }
+
+        Some(GlFluidProgram {
+            u_time: gl.get_uniform_location(program, "u_time"),
+            u_mode: gl.get_uniform_location(program, "u_mode"),
+            u_warp: gl.get_uniform_location(program, "u_warp"),
+            u_brightness: gl.get_uniform_location(program, "u_brightness"),
+            u_frost: gl.get_uniform_location(program, "u_frost"),
+            u_c0: gl.get_uniform_location(program, "u_c0"),
+            u_c1: gl.get_uniform_location(program, "u_c1"),
+            u_c2: gl.get_uniform_location(program, "u_c2"),
+            u_c3: gl.get_uniform_location(program, "u_c3"),
+            program,
+            vao,
+            vbo,
+        })
+    }
+}
+
+/// Paints the fluid album-art / Liquid Glass GPU shader across `rect`.
+/// Also lays down a fast zero-cost fallback `egui::Mesh` gradient underneath so
+/// headless software tests (where `egui_glow` callbacks are not invoked) still
+/// render rich, accurate multi-color backgrounds!
+pub fn paint_fluid_backdrop(painter: &Painter, rect: Rect, params: FluidShaderParams) {
+    // 1. Software / headless fallback mesh (overdrawn cleanly by the GPU shader when GL is active).
+    paint_fallback_gradient_mesh(painter, rect, params);
+
+    // 2. GPU fragment shader callback (runs on OpenGL thread via `eframe::egui_glow`).
+    let cb = eframe::egui_glow::CallbackFn::new(move |_info, glow_painter| {
+        let gl = glow_painter.gl();
+        let Ok(mut guard) = gl_cache().lock() else {
+            return;
+        };
+        if !guard.initialized {
+            guard.initialized = true;
+            guard.program = unsafe { compile_fluid_program(gl) };
+        }
+        let Some(prog) = guard.program.as_ref() else {
+            return;
+        };
+        unsafe {
+            gl.use_program(Some(prog.program));
+            if let Some(loc) = prog.u_time.as_ref() {
+                gl.uniform_1_f32(Some(loc), params.time_sec);
+            }
+            if let Some(loc) = prog.u_mode.as_ref() {
+                gl.uniform_1_f32(Some(loc), params.mode);
+            }
+            if let Some(loc) = prog.u_warp.as_ref() {
+                gl.uniform_1_f32(Some(loc), params.warp);
+            }
+            if let Some(loc) = prog.u_brightness.as_ref() {
+                gl.uniform_1_f32(Some(loc), params.brightness);
+            }
+            if let Some(loc) = prog.u_frost.as_ref() {
+                gl.uniform_1_f32(Some(loc), params.frost);
+            }
+            for (loc, c) in [
+                (&prog.u_c0, params.colors[0]),
+                (&prog.u_c1, params.colors[1]),
+                (&prog.u_c2, params.colors[2]),
+                (&prog.u_c3, params.colors[3]),
+            ] {
+                if let Some(u) = loc.as_ref() {
+                    gl.uniform_3_f32(Some(u), c[0], c[1], c[2]);
+                }
+            }
+
+            if let Some(vao) = prog.vao {
+                gl.bind_vertex_array(Some(vao));
+            } else {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(prog.vbo));
+                if let Some(loc) = gl.get_attrib_location(prog.program, "a_pos") {
+                    gl.enable_vertex_attrib_array(loc);
+                    gl.vertex_attrib_pointer_f32(loc, 2, glow::FLOAT, false, 8, 0);
+                }
+            }
+            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            if prog.vao.is_some() {
+                gl.bind_vertex_array(None);
+            }
+            gl.use_program(None);
+        }
+    });
+
+    painter.add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(cb),
+    });
+}
+
+fn rgb_f32_to_color(c: [f32; 3], brightness: f32) -> Color32 {
+    Color32::from_rgb(
+        (c[0] * brightness * 255.0).clamp(0.0, 255.0) as u8,
+        (c[1] * brightness * 255.0).clamp(0.0, 255.0) as u8,
+        (c[2] * brightness * 255.0).clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn paint_fallback_gradient_mesh(painter: &Painter, rect: Rect, params: FluidShaderParams) {
+    let mut mesh = epaint::Mesh::default();
+    let tl = rgb_f32_to_color(params.colors[0], params.brightness);
+    let tr = rgb_f32_to_color(params.colors[1], params.brightness);
+    let br = rgb_f32_to_color(params.colors[2], params.brightness);
+    let bl = rgb_f32_to_color(params.colors[3], params.brightness);
+    let center_rgb = [
+        (params.colors[0][0] + params.colors[1][0] + params.colors[2][0] + params.colors[3][0]) * 0.25,
+        (params.colors[0][1] + params.colors[1][1] + params.colors[2][1] + params.colors[3][1]) * 0.25,
+        (params.colors[0][2] + params.colors[1][2] + params.colors[2][2] + params.colors[3][2]) * 0.25,
+    ];
+    let c = rgb_f32_to_color(center_rgb, params.brightness * 1.05);
+
+    let uv = egui::pos2(0.0, 0.0);
+    mesh.vertices.push(epaint::Vertex { pos: rect.left_top(), uv, color: tl });
+    mesh.vertices.push(epaint::Vertex { pos: rect.right_top(), uv, color: tr });
+    mesh.vertices.push(epaint::Vertex { pos: rect.right_bottom(), uv, color: br });
+    mesh.vertices.push(epaint::Vertex { pos: rect.left_bottom(), uv, color: bl });
+    mesh.vertices.push(epaint::Vertex { pos: rect.center(), uv, color: c });
+
+    mesh.add_triangle(0, 1, 4);
+    mesh.add_triangle(1, 2, 4);
+    mesh.add_triangle(2, 3, 4);
+    mesh.add_triangle(3, 0, 4);
+    painter.add(Shape::mesh(mesh));
+}
+
+// ---------------------------------------------------------------------------
+// Liquid Glass Surface Chrome (Translucent Fill + Specular Rim + Soft Shadow)
+// ---------------------------------------------------------------------------
+
+/// Paints a translucent Liquid Glass surface with optional Fresnel-style specular
+/// top-edge highlight, inner refractive rim, and soft ambient shadow.
+pub fn paint_glass_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    transparency: f32,
+    refraction_highlights: bool,
+    tint_accent: Option<Color32>,
+) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 32.0) as u8);
+    let fill_alpha = (transparency.clamp(0.25, 0.95) * 255.0).round() as u8;
+
+    // 1. Soft elevated ambient drop shadow
+    painter.add(
+        epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: if dark {
+                Color32::from_black_alpha(110)
+            } else {
+                Color32::from_black_alpha(38)
+            },
+        }
+        .as_shape(rect, cr),
+    );
+
+    // 2. Frosted translucent base fill
+    let base = if dark {
+        Color32::from_rgba_unmultiplied(18, 22, 30, fill_alpha)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 250, 254, fill_alpha)
+    };
+    painter.rect_filled(rect, cr, base);
+
+    // 3. Subtle chromatic album-art glass tint veil
+    if let Some(accent) = tint_accent {
+        let tint_alpha = if dark { 20 } else { 14 };
+        painter.rect_filled(
+            rect,
+            cr,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), tint_alpha),
+        );
+    }
+
+    if refraction_highlights {
+        // 4. Outer crisp glass edge stroke
+        let border = if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 44)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+        };
+        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+
+        // 5. Inner specular top catchlight simulating curved glass refraction
+        let inset = rect.shrink(1.0);
+        if inset.width() > radius * 2.0 && inset.height() > 6.0 {
+            let y = inset.top() + 0.75;
+            let x0 = inset.left() + radius.min(inset.width() * 0.25);
+            let x1 = inset.right() - radius.min(inset.width() * 0.25);
+            let spec = if dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 92)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 230)
+            };
+            painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.25, spec));
+        }
+
+        // 6. Subtle bottom refractive bounce edge
+        if inset.width() > radius * 2.0 && inset.height() > 8.0 {
+            let y = inset.bottom() - 0.75;
+            let x0 = inset.left() + radius.min(inset.width() * 0.25);
+            let x1 = inset.right() - radius.min(inset.width() * 0.25);
+            let bounce = if dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+            };
+            painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.0, bounce));
+        }
+    }
+}

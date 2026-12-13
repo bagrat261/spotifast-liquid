@@ -123,6 +123,10 @@ fn scaled(galley: std::sync::Arc<egui::Galley>, scale: f32) -> std::sync::Arc<eg
 }
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
+    if app.exp_prefs.lyrics.enabled {
+        super::advanced_lyrics::side_panel(app, ui);
+        return;
+    }
     let palette = app.palette;
     let fit = super::yielding_panel(
         ui,
@@ -181,6 +185,10 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 .clicked()
                 {
                     app.actions.push(Action::SetLyricsFullscreen(true));
+                }
+                if theme::pill_button(ui, &palette, "Karaoke", false).clicked() {
+                    app.exp_prefs.lyrics.enabled = true;
+                    app.save_experimental_prefs();
                 }
                 let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
                 if loaded
@@ -416,6 +424,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
+    if app.exp_prefs.lyrics.enabled {
+        super::advanced_lyrics::fullscreen(app, ui);
+        return;
+    }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
@@ -782,6 +794,15 @@ fn cover_opens_immersive(app: &mut App, ui: &egui::Ui, cover: Rect, art: bool) {
     let _ = (app, ui, cover, art);
 }
 
+#[cfg(feature = "milkdrop")]
+pub(super) fn milkdrop_backdrop_for_advanced(app: &mut App, ui: &mut egui::Ui, rect: Rect) -> bool {
+    milkdrop_backdrop(app, ui, rect)
+}
+
+pub(super) fn classic_background_for_advanced(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
+    background(app, ui, rect);
+}
+
 fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     theme::apply_local(ui, &theme::Palette::dark());
     #[cfg(feature = "milkdrop")]
@@ -892,6 +913,10 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             .clicked()
             {
                 app.actions.push(Action::SetLyricsFullscreen(false));
+            }
+            if theme::pill_button(ui, &palette, "Karaoke", false).clicked() {
+                app.exp_prefs.lyrics.enabled = true;
+                app.save_experimental_prefs();
             }
             let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
             if loaded

@@ -1488,6 +1488,27 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 Page::Show(id) => app.show_pages.get_mut(&id).unwrap().show = Loadable::Loading,
                 _ => {}
             },
+            "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" => {
+                let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
+                let basic = rich.to_basic();
+                app.lyrics_uri = app.now_playing().map(|now| now.uri);
+                app.lyrics = Loadable::Loaded(Some(basic));
+                app.synced_lyrics = Loadable::Loaded(Some(rich));
+                app.lyrics_following = true;
+                app.exp_prefs.lyrics.enabled = true;
+                app.exp_prefs.lyrics.cinema_mode = surface == "advanced-lyrics-cinema";
+                if surface == "advanced-lyrics-sidebar" {
+                    app.show_lyrics_panel = true;
+                    app.exp_prefs.lyrics.sidebar_expanded = true;
+                } else {
+                    app.lyrics_fullscreen = Some(false);
+                }
+                // Place playback squarely inside a word-synced syllable line so screenshots show mid-word sweep!
+                if let Some(remote) = &mut app.remote {
+                    remote.state.progress_ms = Some(16_950);
+                    remote.state.is_playing = true;
+                }
+            }
             "lyrics-follow"
             | "lyrics-empty"
             | "lyrics-loading"

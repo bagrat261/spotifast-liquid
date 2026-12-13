@@ -779,6 +779,22 @@ pub struct App {
     pub lyrics_clock: crate::lyrics_engine::PlaybackClock,
     /// Per-track user timing offset adjustment (ms, persisted in `lyrics_overrides/`).
     pub lyrics_user_offset_ms: i32,
+    /// Experimental Phase 0.3 advanced lyrics & Liquid Glass UI preferences.
+    pub exp_prefs: crate::experimental_prefs::ExperimentalUiPrefs,
+    /// Smoothly crossfading 4-color dynamic album-art animator for GPU shaders.
+    pub album_colors: crate::ui::liquid_shader::AlbumColorAnimator,
+    /// Spring scrolling state for the sidebar karaoke panel.
+    pub lyrics_spring_sidebar: crate::ui::advanced_lyrics::SpringScrollState,
+    /// Spring scrolling state for fullscreen/cinema karaoke mode.
+    pub lyrics_spring_fullscreen: crate::ui::advanced_lyrics::SpringScrollState,
+    /// Off-UI-thread receiver for user-imported `.ttml`/`.elrc`/`.lrc` files.
+    pending_lyrics_import: Option<
+        std::sync::mpsc::Receiver<(String, Result<crate::lyrics_engine::SyncedLyrics, String>)>,
+    >,
+    /// Optional benchmark frame-time recorder path (`--bench-frame-times`).
+    pub frame_time_log_path: Option<std::path::PathBuf>,
+    frame_times_ms: Vec<f64>,
+    last_frame_instant: Option<Instant>,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
     pub lyrics_following: bool,
@@ -1342,6 +1358,7 @@ impl App {
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
+        let exp_prefs = crate::experimental_prefs::ExperimentalUiPrefs::load(&dirs.config);
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
             storage_usage: crate::storage::Usage::default(),
@@ -1550,6 +1567,14 @@ impl App {
             synced_lyrics: Loadable::NotLoaded,
             lyrics_clock: crate::lyrics_engine::PlaybackClock::default(),
             lyrics_user_offset_ms: 0,
+            exp_prefs,
+            album_colors: crate::ui::liquid_shader::AlbumColorAnimator::default(),
+            lyrics_spring_sidebar: crate::ui::advanced_lyrics::SpringScrollState::default(),
+            lyrics_spring_fullscreen: crate::ui::advanced_lyrics::SpringScrollState::default(),
+            pending_lyrics_import: None,
+            frame_time_log_path: None,
+            frame_times_ms: Vec::new(),
+            last_frame_instant: None,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -3447,6 +3472,142 @@ impl App {
         let now = self.now_playing()?;
         let url = now.art_small.or(now.art_url)?;
         self.art_palettes.get(&url).map(Vec::as_slice)
+    }
+
+    /// Returns extracted RGB colors for the currently playing cover (triggering an
+    /// asynchronous palette fetch if not yet cached), used by Advanced Lyrics and
+    /// Liquid Glass dynamic backgrounds.
+    pub fn playing_art_colors(&mut self) -> Option<Vec<[u8; 3]>> {
+        let now = self.now_playing()?;
+        let url = now.art_small.or(now.art_url)?;
+        if let Some(cols) = self.art_palettes.get(&url) {
+            return Some(cols.clone());
+        }
+        let _ = self.tint_for(Some(&url));
+        None
+    }
+
+    /// Saves `exp_prefs` atomically off the UI thread so the UI never blocks on disk I/O.
+    pub fn save_experimental_prefs(&self) {
+        let prefs = self.exp_prefs.clone();
+        let config_dir = self.dirs.config.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = prefs.save_atomic(&config_dir) {
+                log::warn!("failed to save experimental_ui.json: {err}");
+            }
+        });
+    }
+
+    pub fn adjust_lyrics_offset(&mut self, delta_ms: i32) {
+        let next = self.lyrics_user_offset_ms.saturating_add(delta_ms);
+        self.set_lyrics_offset(next);
+    }
+
+    pub fn set_lyrics_offset(&mut self, offset_ms: i32) {
+        self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
+        let Some(uri) = self.lyrics_uri.clone() else {
+            return;
+        };
+        let overrides_dir = self.dirs.state.join("lyrics_overrides");
+        let off = self.lyrics_user_offset_ms;
+        std::thread::spawn(move || {
+            let store = crate::lyrics_engine::UserLyricsStore::new(overrides_dir);
+            let mut ov = store.load(&uri).unwrap_or_default();
+            ov.offset_ms = off;
+            let _ = store.save(&uri, &ov);
+        });
+    }
+
+    /// Opens a native file dialog off the UI thread to import a local `.ttml`, `.elrc`,
+    /// `.lrc`, or `.txt` file for the currently playing track.
+    pub fn pick_and_import_lyrics_file(&mut self, ctx: &egui::Context) {
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        let uri = now.uri.clone();
+        let overrides_dir = self.dirs.state.join("lyrics_overrides");
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_lyrics_import = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Import Synchronized Lyrics")
+                .add_filter("Lyrics", &["ttml", "elrc", "lrc", "xml", "txt"])
+                .pick_file();
+            if let Some(path) = picked {
+                let store = crate::lyrics_engine::UserLyricsStore::new(overrides_dir);
+                let res = store.import_from_file(&uri, &path);
+                let _ = tx.send((uri, res));
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
+    fn poll_experimental_tasks(&mut self) {
+        if let Some(rx) = &self.pending_lyrics_import {
+            match rx.try_recv() {
+                Ok((uri, Ok(imported))) => {
+                    self.pending_lyrics_import = None;
+                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                        let basic = imported.to_basic();
+                        self.lyrics = Loadable::Loaded(Some(basic));
+                        self.synced_lyrics = Loadable::Loaded(Some(imported));
+                        self.lyrics_following = true;
+                        self.lyrics_line_shown = None;
+                    }
+                    self.toast("Imported lyrics for current track");
+                }
+                Ok((_, Err(err))) => {
+                    self.pending_lyrics_import = None;
+                    self.toast_error(format!("Lyrics import failed: {err}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_lyrics_import = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    /// Records frame-to-frame draw intervals when `--bench-frame-times` is active.
+    pub fn record_frame_time(&mut self) {
+        if self.frame_time_log_path.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(prev) = self.last_frame_instant {
+            let ms = now.duration_since(prev).as_secs_f64() * 1000.0;
+            if self.frame_times_ms.len() < 4096 {
+                self.frame_times_ms.push(ms);
+            }
+            if self.frame_times_ms.len() % 60 == 0 {
+                self.flush_frame_times();
+            }
+        }
+        self.last_frame_instant = Some(now);
+    }
+
+    /// Writes collected frame-time telemetry JSON atomically for benchmarking.
+    pub fn flush_frame_times(&self) {
+        let Some(path) = &self.frame_time_log_path else {
+            return;
+        };
+        if self.frame_times_ms.is_empty() {
+            return;
+        }
+        let mut sorted = self.frame_times_ms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let median = sorted[sorted.len() / 2];
+        let p95 = sorted[((sorted.len() as f64 * 0.95).floor() as usize).min(sorted.len() - 1)];
+        let payload = serde_json::json!({
+            "samples": self.frame_times_ms.len(),
+            "median_frame_ms": (median * 1000.0).round() / 1000.0,
+            "p95_frame_ms": (p95 * 1000.0).round() / 1000.0,
+            "effective_fps_median": if median > 0.0 { (1000.0 / median * 10.0).round() / 10.0 } else { 0.0 },
+        });
+        if let Ok(json) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(path, json);
+        }
     }
 
     pub fn tint_for(&mut self, url: Option<&str>) -> Option<Color32> {
@@ -5456,6 +5617,7 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.poll_custom_themes(ctx);
+        self.poll_experimental_tasks();
         self.retry_soloist_when_due(ctx);
         self.apply_soloist_prefs_when_due(ctx);
         if self.queued_play.is_some() && self.soloist_waiting() && !self.soloist_recovering() {
