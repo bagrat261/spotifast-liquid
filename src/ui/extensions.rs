@@ -10,7 +10,8 @@ use fastframe_ui::MenuUi;
 
 use crate::app::App;
 use crate::extensions::{
-    ExtensionStatus, ExtensionUiAction, UiModalState, VirtualFormWidget,
+    ExtensionStatus, ExtensionUiAction, UiModalState, UiSettingFieldKind, UiSettingsSection,
+    VirtualFormWidget,
 };
 use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon};
@@ -150,6 +151,163 @@ pub fn playbar_buttons(app: &mut App, ui: &mut Ui) {
                     id: btn.id,
                 }));
         }
+    }
+}
+
+/// Renders subtle semantic status text projected from `.main-nowPlayingBar-volumeBar`
+/// (e.g. `volumePercentage.js`). Allocates zero layout space when `None`.
+pub fn playbar_status_text(app: &App, ui: &mut Ui) {
+    let Some(manager) = &app.extensions else {
+        return;
+    };
+    let snap = manager.snapshot();
+    let Some(text) = snap.playbar_status_text.as_deref() else {
+        return;
+    };
+    ui.label(
+        RichText::new(text)
+            .font(theme::medium(11.5))
+            .color(app.palette.secondary),
+    );
+}
+
+/// Renders a subtle semantic badge projected from `#queue-panel` / `--queue-remaining`
+/// (e.g. `QueueTime.js`). Allocates zero layout space when `None`.
+pub fn queue_header_badge(app: &App, ui: &mut Ui) {
+    let Some(manager) = &app.extensions else {
+        return;
+    };
+    let snap = manager.snapshot();
+    let Some(badge) = snap.queue_header_badge.as_deref() else {
+        return;
+    };
+    ui.label(
+        RichText::new(badge)
+            .font(theme::regular(12.0))
+            .color(app.palette.secondary),
+    );
+}
+
+/// Renders declarative `Spicetify.SettingsSection` controls for an extension inside `Dialog::Extensions`.
+pub fn render_settings_sections(
+    app: &mut App,
+    ui: &mut Ui,
+    sections: &[UiSettingsSection],
+    ext_id: &str,
+) {
+    let palette = app.palette;
+    for sec in sections.iter().filter(|s| s.ext_id == ext_id) {
+        egui::CollapsingHeader::new(
+            RichText::new(format!("Settings: {}", sec.name))
+                .font(theme::medium(12.0))
+                .color(palette.text),
+        )
+        .id_salt(("ext-settings-sec", ext_id, &sec.settings_id))
+        .show(ui, |ui| {
+            for field in &sec.fields {
+                ui.horizontal(|ui| {
+                    match &field.kind {
+                        UiSettingFieldKind::Button { button_text } => {
+                            ui.label(
+                                RichText::new(&field.description)
+                                    .font(theme::regular(12.0))
+                                    .color(palette.secondary),
+                            );
+                            if ui.button(button_text).clicked() {
+                                app.actions.push(Action::Extension(
+                                    ExtensionUiAction::UpdateSettingField {
+                                        ext_id: ext_id.to_string(),
+                                        settings_id: sec.settings_id.clone(),
+                                        field_id: field.id.clone(),
+                                        value_json: "true".into(),
+                                    },
+                                ));
+                            }
+                        }
+                        UiSettingFieldKind::Toggle { value } => {
+                            let mut v = *value;
+                            if ui.checkbox(&mut v, &field.description).changed() {
+                                app.actions.push(Action::Extension(
+                                    ExtensionUiAction::UpdateSettingField {
+                                        ext_id: ext_id.to_string(),
+                                        settings_id: sec.settings_id.clone(),
+                                        field_id: field.id.clone(),
+                                        value_json: serde_json::json!(v).to_string(),
+                                    },
+                                ));
+                            }
+                        }
+                        UiSettingFieldKind::Input { value, placeholder } => {
+                            ui.label(
+                                RichText::new(&field.description)
+                                    .font(theme::regular(12.0))
+                                    .color(palette.secondary),
+                            );
+                            let buf_id = egui::Id::unique((
+                                "spicetify-setting-input",
+                                ext_id,
+                                &sec.settings_id,
+                                &field.id,
+                            ));
+                            let mut buf = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<String>(buf_id))
+                                .unwrap_or_else(|| value.clone());
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut buf).hint_text(placeholder))
+                                .changed()
+                            {
+                                ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf.clone()));
+                                app.actions.push(Action::Extension(
+                                    ExtensionUiAction::UpdateSettingField {
+                                        ext_id: ext_id.to_string(),
+                                        settings_id: sec.settings_id.clone(),
+                                        field_id: field.id.clone(),
+                                        value_json: serde_json::json!(buf).to_string(),
+                                    },
+                                ));
+                            }
+                        }
+                        UiSettingFieldKind::Dropdown { value, options } => {
+                            ui.label(
+                                RichText::new(&field.description)
+                                    .font(theme::regular(12.0))
+                                    .color(palette.secondary),
+                            );
+                            let mut selected = value.clone();
+                            let mut changed = false;
+                            egui::ComboBox::from_id_salt((
+                                "spicetify-setting-drop",
+                                ext_id,
+                                &sec.settings_id,
+                                &field.id,
+                            ))
+                            .selected_text(&selected)
+                            .show_ui(ui, |ui| {
+                                for opt in options {
+                                    if ui
+                                        .selectable_value(&mut selected, opt.clone(), opt)
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            if changed {
+                                app.actions.push(Action::Extension(
+                                    ExtensionUiAction::UpdateSettingField {
+                                        ext_id: ext_id.to_string(),
+                                        settings_id: sec.settings_id.clone(),
+                                        field_id: field.id.clone(),
+                                        value_json: serde_json::json!(selected).to_string(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -467,6 +625,26 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                                 );
                             }
 
+                            if !ext.missing_apis.is_empty() {
+                                let preview: Vec<&str> = ext
+                                    .missing_apis
+                                    .iter()
+                                    .take(4)
+                                    .map(String::as_str)
+                                    .collect();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Unsupported APIs ({}): {}",
+                                        ext.missing_apis.len(),
+                                        preview.join(", ")
+                                    ))
+                                    .font(theme::regular(11.0))
+                                    .color(palette.warning),
+                                );
+                            }
+
+                            render_settings_sections(app, ui, &snap.settings_sections, &ext.id);
+
                             if !ext.missing_dom_selectors.is_empty() {
                                 let preview: Vec<&str> = ext
                                     .missing_dom_selectors
@@ -652,6 +830,7 @@ fn render_virtual_widget(
             label,
             value,
             placeholder,
+            multiline,
         } => {
             if !label.is_empty() {
                 ui.label(RichText::new(label).font(theme::medium(12.5)).color(text_color));
@@ -661,7 +840,13 @@ fn render_virtual_widget(
                 .ctx()
                 .data(|d| d.get_temp::<String>(buf_id))
                 .unwrap_or_else(|| value.clone());
-            let edit = egui::TextEdit::singleline(&mut buf).hint_text(placeholder);
+            let edit = if *multiline {
+                egui::TextEdit::multiline(&mut buf)
+                    .desired_rows(4)
+                    .hint_text(placeholder)
+            } else {
+                egui::TextEdit::singleline(&mut buf).hint_text(placeholder)
+            };
             let resp = ui.add(edit);
             if resp.changed() {
                 ui.ctx().data_mut(|d| d.insert_temp(buf_id, buf.clone()));
@@ -736,6 +921,29 @@ fn render_virtual_widget(
                     },
                 ));
             }
+        }
+        VirtualFormWidget::Table { node_id, rows } => {
+            egui::Grid::new(("spicetify-modal-table", ext_id, *node_id))
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for (row_idx, row) in rows.iter().enumerate() {
+                        for (col_idx, cell) in row.iter().enumerate() {
+                            let color = if row_idx == 0 || col_idx == 0 {
+                                text_color
+                            } else {
+                                secondary_color
+                            };
+                            let font = if row_idx == 0 {
+                                theme::semibold(12.5)
+                            } else {
+                                theme::regular(12.5)
+                            };
+                            ui.label(RichText::new(cell).font(font).color(color));
+                        }
+                        ui.end_row();
+                    }
+                });
         }
     }
 }

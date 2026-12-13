@@ -1149,7 +1149,10 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     }
     stream_badge(app, ui, now, transport_right);
     #[cfg(feature = "extensions")]
-    super::extensions::playbar_buttons(app, ui);
+    {
+        super::extensions::playbar_status_text(app, ui);
+        super::extensions::playbar_buttons(app, ui);
+    }
 }
 
 fn stream_badge(app: &App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {

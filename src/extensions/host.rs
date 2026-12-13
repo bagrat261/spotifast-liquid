@@ -25,8 +25,8 @@ use crate::extensions::storage::{ExtensionRegistryConfig, LocalStorageService};
 use crate::extensions::{
     ContextMenuEvalCache, ExtensionCommand, ExtensionConfig, ExtensionDescriptor,
     ExtensionHostEvent, ExtensionStatus, ExtensionUiSnapshot, UiContextMenuItem,
-    UiContextMenuSubMenu, UiMenuItem, UiMenuSubMenu, UiModalState, UiPlaybarButton, UiTopbarButton,
-    VirtualFormWidget,
+    UiContextMenuSubMenu, UiMenuItem, UiMenuSubMenu, UiModalState, UiPlaybarButton,
+    UiSettingField, UiSettingsSection, UiTopbarButton, VirtualFormWidget,
 };
 
 const BOOTSTRAP_JS: &str = include_str!("bootstrap.js");
@@ -53,7 +53,21 @@ struct JsUiPayload {
     #[serde(default)]
     context_submenus: Vec<JsContextSubMenu>,
     #[serde(default)]
+    settings_sections: Vec<JsSettingsSection>,
+    #[serde(default)]
     shortcuts: Vec<String>,
+    #[serde(default)]
+    playbar_status_text: Option<String>,
+    #[serde(default)]
+    queue_header_badge: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct JsSettingsSection {
+    settings_id: String,
+    name: String,
+    #[serde(default)]
+    fields: Vec<UiSettingField>,
 }
 
 #[derive(Deserialize)]
@@ -187,8 +201,12 @@ struct ExtensionSharedState {
     menu_submenus: Vec<UiMenuSubMenu>,
     context_items: Vec<UiContextMenuItem>,
     context_submenus: Vec<UiContextMenuSubMenu>,
+    settings_sections: Vec<UiSettingsSection>,
     shortcuts: Vec<String>,
+    playbar_status_text: Option<String>,
+    queue_header_badge: Option<String>,
     modal_update: Option<Option<UiModalState>>,
+    missing_apis: BTreeSet<String>,
     missing_dom_selectors: BTreeSet<String>,
     diagnostics: VecDeque<String>,
     console_tail: VecDeque<String>,
@@ -206,6 +224,12 @@ impl ExtensionSharedState {
     fn push_diagnostic(&mut self, category: &str, detail: &str) {
         if category == "missing_dom_selector" {
             if self.missing_dom_selectors.len() < 64 && self.missing_dom_selectors.insert(detail.to_string()) {
+                self.ui_dirty = true;
+            }
+            return;
+        }
+        if category == "missing_api" {
+            if self.missing_apis.len() < 32 && self.missing_apis.insert(detail.to_string()) {
                 self.ui_dirty = true;
             }
             return;
@@ -294,8 +318,12 @@ impl ExtensionInstance {
             menu_submenus: Vec::new(),
             context_items: Vec::new(),
             context_submenus: Vec::new(),
+            settings_sections: Vec::new(),
             shortcuts: Vec::new(),
+            playbar_status_text: None,
+            queue_header_badge: None,
             modal_update: None,
+            missing_apis: BTreeSet::new(),
             missing_dom_selectors: BTreeSet::new(),
             diagnostics: VecDeque::new(),
             console_tail: VecDeque::new(),
@@ -334,7 +362,10 @@ impl ExtensionInstance {
             s.menu_submenus.clear();
             s.context_items.clear();
             s.context_submenus.clear();
+            s.settings_sections.clear();
             s.shortcuts.clear();
+            s.playbar_status_text = None;
+            s.queue_header_badge = None;
             s.ui_dirty = true;
         }
     }
@@ -567,6 +598,7 @@ impl ExtensionInstance {
             shortcut_count,
             granted_permissions,
             requested_permissions,
+            missing_apis,
             missing_dom_selectors,
             diagnostics,
             console_tail,
@@ -581,6 +613,7 @@ impl ExtensionInstance {
                 s.shortcuts.len(),
                 s.granted_permissions.iter().cloned().collect(),
                 s.requested_permissions.iter().cloned().collect(),
+                s.missing_apis.iter().cloned().collect(),
                 s.missing_dom_selectors.iter().cloned().collect(),
                 s.diagnostics.iter().cloned().collect(),
                 s.console_tail.iter().cloned().collect(),
@@ -594,6 +627,7 @@ impl ExtensionInstance {
                 0,
                 0,
                 0,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -619,6 +653,7 @@ impl ExtensionInstance {
             shortcut_count,
             granted_permissions,
             requested_permissions,
+            missing_apis,
             missing_dom_selectors,
             diagnostics,
             console_tail,
@@ -822,6 +857,13 @@ fn install_host_bindings<'js>(
             "add_to_queue" if !cmd.uris.is_empty() => {
                 Some(ExtensionHostEvent::AddToQueue(cmd.uris))
             }
+            "play_next" if !cmd.uris.is_empty() => {
+                Some(ExtensionHostEvent::PlayNext(cmd.uris))
+            }
+            "clear_queue" => Some(ExtensionHostEvent::ClearQueue),
+            "remove_from_queue" if !cmd.uris.is_empty() => {
+                Some(ExtensionHostEvent::RemoveFromQueue(cmd.uris))
+            }
             _ => None,
         };
         if let Some(ev) = ev {
@@ -965,7 +1007,25 @@ fn install_host_bindings<'js>(
                     .collect(),
             })
             .collect();
+        s.settings_sections = payload
+            .settings_sections
+            .into_iter()
+            .map(|sec| UiSettingsSection {
+                ext_id: ext_id.clone(),
+                settings_id: sec.settings_id,
+                name: sec.name,
+                fields: sec.fields,
+            })
+            .collect();
         s.shortcuts = payload.shortcuts;
+        s.playbar_status_text = payload
+            .playbar_status_text
+            .map(|t| t.trim().chars().take(40).collect::<String>())
+            .filter(|t| !t.is_empty());
+        s.queue_header_badge = payload
+            .queue_header_badge
+            .map(|t| t.trim().chars().take(48).collect::<String>())
+            .filter(|t| !t.is_empty());
         s.ui_dirty = true;
     })
     .map_err(|e| e.to_string())?;
@@ -1027,7 +1087,12 @@ fn install_host_bindings<'js>(
     let sh = Arc::clone(&shared);
     let f_nav = Function::new(ctx.clone(), move |path: String| {
         if let Ok(mut s) = sh.lock() {
-            s.emit_host_event(ExtensionHostEvent::Navigate(path));
+            let ev = match path.as_str() {
+                "__back__" => ExtensionHostEvent::NavigateHistory(-1),
+                "__forward__" => ExtensionHostEvent::NavigateHistory(1),
+                _ => ExtensionHostEvent::Navigate(path),
+            };
+            s.emit_host_event(ev);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -1502,10 +1567,39 @@ fn handle_command(
         }
         ExtensionCommand::CloseModal => {
             *active_modal = None;
-            for ext in extensions.iter() {
+            for ext in extensions.iter_mut() {
+                if matches!(ext.status, ExtensionStatus::Running) {
+                    let _ = ext.call_dispatch("closeModal", (), limit);
+                }
                 if let Ok(mut s) = ext.shared.lock() {
                     s.ui_dirty = true;
                 }
+            }
+        }
+        ExtensionCommand::SemanticDomClick(selector) => {
+            for ext in extensions.iter_mut() {
+                if matches!(ext.status, ExtensionStatus::Running)
+                    && let Err(err) = ext.call_dispatch("semanticDomClick", (selector.clone(),), limit)
+                {
+                    ext.record_fault(err, max_faults);
+                }
+            }
+        }
+        ExtensionCommand::UpdateSettingField {
+            ext_id,
+            settings_id,
+            field_id,
+            value_json,
+        } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch(
+                    "updateSettingField",
+                    (settings_id, field_id, value_json),
+                    limit,
+                )
+            {
+                ext.record_fault(err, max_faults);
             }
         }
         ExtensionCommand::SetExtensionEnabled { ext_id, enabled } => {
@@ -1645,7 +1739,10 @@ fn publish_snapshot(
     let mut menu_submenus = Vec::new();
     let mut context_items = Vec::new();
     let mut context_submenus = Vec::new();
+    let mut settings_sections = Vec::new();
     let mut shortcuts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut playbar_status_text: Option<String> = None;
+    let mut queue_header_badge: Option<String> = None;
     let mut descriptors = Vec::with_capacity(extensions.len());
 
     for ext in extensions {
@@ -1661,6 +1758,13 @@ fn publish_snapshot(
                 menu_submenus.extend(s.menu_submenus.clone());
                 context_items.extend(s.context_items.clone());
                 context_submenus.extend(s.context_submenus.clone());
+                settings_sections.extend(s.settings_sections.clone());
+                if playbar_status_text.is_none() && s.playbar_status_text.is_some() {
+                    playbar_status_text = s.playbar_status_text.clone();
+                }
+                if queue_header_badge.is_none() && s.queue_header_badge.is_some() {
+                    queue_header_badge = s.queue_header_badge.clone();
+                }
                 for combo in &s.shortcuts {
                     shortcuts
                         .entry(combo.clone())
@@ -1682,7 +1786,10 @@ fn publish_snapshot(
         menu_submenus,
         context_items,
         context_submenus,
+        settings_sections,
         shortcuts,
+        playbar_status_text,
+        queue_header_badge,
         active_modal: active_modal.clone(),
         context_eval: context_eval.clone(),
     });
@@ -1771,6 +1878,7 @@ mod tests {
             shuffle: true,
             repeat: 0,
             next_tracks: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -2136,5 +2244,129 @@ mod tests {
             e,
             ExtensionHostEvent::ShowNotification { message, .. } if message == "WIKI:Hello Wiki"
         )));
+    }
+
+    #[test]
+    fn settings_section_semantic_vdom_mutation_observer_and_missing_api_proxy_work() {
+        let dir = TestTempDir::new("vdom-settings");
+        let mgr = test_manager(dir.path());
+        let mut p = sample_player("spotify:track:t1", "Song One", false, true);
+        p.liked_uris = vec!["spotify:track:t1".into(), "spotify:track:t2".into()];
+        p.current_page_path = "/queue".into();
+        p.theme_colors.insert("--spice-accent".into(), "#1ed760".into());
+        mgr.send(ExtensionCommand::SyncPlayerState(p));
+
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "vdom-test.js".into(),
+            source: r##"
+                // 1. SettingsSection
+                const sec = new Spicetify.SettingsSection("My Ext", "my-ext");
+                sec.addToggle("auto", "Auto skip", true, (v) => {
+                    Spicetify.LocalStorage.set("auto_cb", String(v));
+                });
+                sec.addInput("tag", "Tag", "init", (v) => {
+                    Spicetify.LocalStorage.set("tag_cb", v);
+                });
+                sec.pushSettings();
+
+                // 2. Semantic skip-back anchor click
+                const skipBtn = document.querySelector('[data-testid="control-button-skip-back"]');
+                skipBtn.addEventListener("click", () => {
+                    Spicetify.LocalStorage.set("skip_back_clicked", "yes");
+                });
+
+                // 3. Semantic volume bar projection + MutationObserver
+                const volBar = document.querySelector(".main-nowPlayingBar-volumeBar");
+                let observed = 0;
+                const obs = new MutationObserver((recs) => {
+                    observed += recs.length;
+                    Spicetify.LocalStorage.set("obs_count", String(observed));
+                });
+                obs.observe(volBar, { childList: true, subtree: true });
+                const badge = document.createElement("span");
+                badge.textContent = "75%";
+                volBar.appendChild(badge);
+
+                // 4. Queue remaining CSS variable projection
+                document.documentElement.style.setProperty("--queue-remaining", '"12m left"');
+
+                // 5. PopupModal with textarea + table + mounted DOM lookup
+                const modalDiv = document.createElement("div");
+                modalDiv.innerHTML = '<textarea id="note-box">hello</textarea><table><tr><th>Key</th><th>Val</th></tr><tr><td>BPM</td><td>124</td></tr></table><button id="save-btn">Save</button>';
+                modalDiv.querySelector("#save-btn").onclick = () => {
+                    const box = document.getElementById("note-box");
+                    Spicetify.LocalStorage.set("saved_note", box ? box.value : "missing");
+                };
+                Spicetify.PopupModal.display({ title: "Note & Stats", content: modalDiv });
+
+                // 6. Missing API diagnostic proxy + styleSheets palette + LibraryAPI.contains
+                const _missing = Spicetify.React;
+                const accent = document.styleSheets[0].cssRules[0].style.getPropertyValue("--spice-accent");
+                Spicetify.LocalStorage.set("accent_hex", accent);
+                Spicetify.Platform.LibraryAPI.contains("spotify:track:t2", "spotify:track:t9")
+                    .then((res) => Spicetify.LocalStorage.set("lib_contains", JSON.stringify(res)));
+            "##
+            .into(),
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        let snap = mgr.snapshot();
+        assert_eq!(snap.settings_sections.len(), 1);
+        assert_eq!(snap.settings_sections[0].name, "My Ext");
+        assert_eq!(snap.playbar_status_text.as_deref(), Some("75%"));
+        assert_eq!(snap.queue_header_badge.as_deref(), Some("12m left"));
+
+        let ext_desc = snap.extensions.iter().find(|e| e.id == "vdom-test.js").unwrap();
+        assert!(
+            ext_desc.missing_apis.iter().any(|a| a == "Spicetify.React"),
+            "missing_apis should record Spicetify.React, got {:?}",
+            ext_desc.missing_apis
+        );
+
+        let modal = snap.active_modal.as_ref().expect("modal active");
+        assert!(modal.widgets.iter().any(|w| matches!(w, VirtualFormWidget::TextInput { multiline: true, .. })));
+        assert!(modal.widgets.iter().any(|w| matches!(w, VirtualFormWidget::Table { rows, .. } if rows.len() == 2)));
+        let textarea_id = modal.widgets.iter().find_map(|w| match w {
+            VirtualFormWidget::TextInput { node_id, multiline: true, .. } => Some(*node_id),
+            _ => None,
+        }).unwrap();
+        let save_id = modal.widgets.iter().find_map(|w| match w {
+            VirtualFormWidget::Button { node_id, label, .. } if label == "Save" => Some(*node_id),
+            _ => None,
+        }).unwrap();
+
+        // Edit textarea, click Save, trigger SettingsSection toggle, and trigger semantic skip-back click
+        mgr.send(ExtensionCommand::TriggerModalWidget {
+            ext_id: "vdom-test.js".into(),
+            node_id: textarea_id,
+            kind: "value".into(),
+            payload_json: r#"{"value":"updated note"}"#.into(),
+        });
+        mgr.send(ExtensionCommand::TriggerModalWidget {
+            ext_id: "vdom-test.js".into(),
+            node_id: save_id,
+            kind: "click".into(),
+            payload_json: "{}".into(),
+        });
+        mgr.send(ExtensionCommand::UpdateSettingField {
+            ext_id: "vdom-test.js".into(),
+            settings_id: "my-ext".into(),
+            field_id: "auto".into(),
+            value_json: "false".into(),
+        });
+        mgr.send(ExtensionCommand::SemanticDomClick("control-button-skip-back".into()));
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        let storage = LocalStorageService::open(
+            dir.path().join("extensions_storage.json"),
+            512 * 1024,
+            4 * 1024 * 1024,
+        );
+        assert_eq!(storage.get("vdom-test.js", "saved_note").as_deref(), Some("updated note"));
+        assert_eq!(storage.get("vdom-test.js", "auto_cb").as_deref(), Some("false"));
+        assert_eq!(storage.get("vdom-test.js", "skip_back_clicked").as_deref(), Some("yes"));
+        assert_eq!(storage.get("vdom-test.js", "obs_count").as_deref(), Some("1"));
+        assert_eq!(storage.get("vdom-test.js", "accent_hex").as_deref(), Some("#1ed760"));
+        assert_eq!(storage.get("vdom-test.js", "lib_contains").as_deref(), Some("[true,false]"));
     }
 }

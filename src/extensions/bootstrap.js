@@ -352,57 +352,402 @@
   };
 
   // ---------------------------------------------------------------------------
-  // Generic Virtual DOM & Diagnostic Shim (supports PopupModal form trees +
-  // graceful feature-detection without pretending to be Spotify's Chromium DOM)
+  // Semantic Virtual DOM Bridge (Phase 0.2 — zero WebView / zero Chromium)
+  // Provides safe HTML fragment parsing, CSS selector matching, bounded
+  // MutationObserver, PopupModal form/table projection, and semantic native
+  // UI anchors (transport buttons, volume status, queue badge, theme palette).
   // ---------------------------------------------------------------------------
   let nextVirtualNodeId = 1;
   const virtualNodesById = new Map();
+  const activeObservers = new Set();
+  let semanticUiSyncQueued = false;
+
+  function scheduleSemanticUiSync() {
+    if (semanticUiSyncQueued) return;
+    semanticUiSyncQueued = true;
+    global.queueMicrotask(() => {
+      semanticUiSyncQueued = false;
+      try {
+        pushUiSnapshot();
+      } catch (_) {}
+    });
+  }
+
+  function notifyObservers(target, type, detail = {}) {
+    if (activeObservers.size === 0) return;
+    for (const obs of activeObservers) {
+      obs._enqueue(target, type, detail);
+    }
+  }
 
   class ClassList {
     constructor(el) { this._el = el; this._set = new Set(); }
     _syncFromString(str) {
       this._set = new Set(String(str || "").split(/\s+/).filter(Boolean));
     }
-    add(...names) { for (const n of names) if (n) this._set.add(String(n)); }
-    remove(...names) { for (const n of names) this._set.delete(String(n)); }
+    add(...names) {
+      let changed = false;
+      for (const n of names) {
+        if (n && !this._set.has(String(n))) {
+          this._set.add(String(n));
+          changed = true;
+        }
+      }
+      if (changed) notifyObservers(this._el, "attributes", { attributeName: "class" });
+    }
+    remove(...names) {
+      let changed = false;
+      for (const n of names) {
+        if (this._set.delete(String(n))) changed = true;
+      }
+      if (changed) notifyObservers(this._el, "attributes", { attributeName: "class" });
+    }
     contains(name) { return this._set.has(String(name)); }
     toggle(name, force) {
       const k = String(name);
       const shouldAdd = force !== undefined ? Boolean(force) : !this._set.has(k);
       if (shouldAdd) this._set.add(k); else this._set.delete(k);
+      notifyObservers(this._el, "attributes", { attributeName: "class" });
       return shouldAdd;
+    }
+    replace(oldToken, newToken) {
+      if (!this._set.has(String(oldToken))) return false;
+      this._set.delete(String(oldToken));
+      this._set.add(String(newToken));
+      notifyObservers(this._el, "attributes", { attributeName: "class" });
+      return true;
     }
     toString() { return Array.from(this._set).join(" "); }
     [Symbol.iterator]() { return this._set[Symbol.iterator](); }
   }
 
-  function stripHtml(html) {
-    return String(html || "")
-      .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
-      .replace(/<[^>]+>/g, "")
+  function decodeEntities(str) {
+    return String(str || "")
       .replace(/&nbsp;/g, " ")
       .replace(/&amp;/g, "&")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
       .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  }
+
+  function stripHtml(html) {
+    return decodeEntities(
+      String(html || "")
+        .replace(/<style[\s\S]*?<\/style>/gi, "")
+        .replace(/<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+        .replace(/<[^>]+>/g, "")
+    )
       .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
 
-  function matchSimpleSelector(el, sel) {
-    const s = sel.trim();
+  function createStyleObject(ownerEl) {
+    const vars = new Map();
+    const props = {};
+    const api = {
+      setProperty(name, value) {
+        const k = String(name || "").trim();
+        const v = String(value ?? "").trim();
+        if (k.startsWith("--")) {
+          vars.set(k, v);
+          if (ownerEl === virtualDocEl || (ownerEl && ownerEl.tagName === "HTML")) {
+            scheduleSemanticUiSync();
+          }
+        } else {
+          props[k] = v;
+        }
+        if (ownerEl) notifyObservers(ownerEl, "attributes", { attributeName: "style" });
+      },
+      getPropertyValue(name) {
+        const k = String(name || "").trim();
+        if (k.startsWith("--")) return vars.get(k) || "";
+        return props[k] || "";
+      },
+      removeProperty(name) {
+        const k = String(name || "").trim();
+        const old = k.startsWith("--") ? (vars.get(k) || "") : (props[k] || "");
+        if (k.startsWith("--")) {
+          vars.delete(k);
+          if (ownerEl === virtualDocEl || (ownerEl && ownerEl.tagName === "HTML")) {
+            scheduleSemanticUiSync();
+          }
+        } else {
+          delete props[k];
+        }
+        return old;
+      },
+      _vars: vars,
+      get cssText() {
+        const parts = [];
+        for (const [k, v] of vars.entries()) parts.push(`${k}: ${v};`);
+        for (const [k, v] of Object.entries(props)) parts.push(`${k}: ${v};`);
+        return parts.join(" ");
+      },
+      set cssText(text) {
+        vars.clear();
+        for (const k of Object.keys(props)) delete props[k];
+        for (const decl of String(text || "").split(";")) {
+          const idx = decl.indexOf(":");
+          if (idx > 0) api.setProperty(decl.slice(0, idx), decl.slice(idx + 1));
+        }
+      },
+    };
+    return new Proxy(api, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop === "string") return props[prop] || "";
+        return undefined;
+      },
+      set(target, prop, value) {
+        if (prop === "cssText") {
+          target.cssText = value;
+          return true;
+        }
+        if (typeof prop === "string") {
+          props[prop] = String(value ?? "");
+          if (ownerEl) notifyObservers(ownerEl, "attributes", { attributeName: "style" });
+        }
+        return true;
+      },
+    });
+  }
+
+  function matchCompoundSelector(el, compound) {
+    if (!el || !el.tagName || el.tagName.startsWith("#")) return false;
+    let s = compound.trim();
     if (!s) return false;
-    if (s.startsWith("#")) return el.id === s.slice(1);
-    const parts = s.split(".");
-    const tagPart = parts[0];
-    if (tagPart && el.tagName.toLowerCase() !== tagPart.toLowerCase()) return false;
-    for (let i = 1; i < parts.length; i++) {
-      if (!el.classList.contains(parts[i])) return false;
+    if (s === "*") return true;
+
+    // Handle :not(...) pseudo-classes
+    const notRe = /:not\(([^)]+)\)/g;
+    let nm;
+    while ((nm = notRe.exec(s)) !== null) {
+      if (matchCompoundSelector(el, nm[1])) return false;
+    }
+    s = s.replace(/:not\([^)]+\)/g, "").replace(/:[a-zA-Z-]+(\([^)]*\))?/g, "");
+
+    // Handle attribute selectors [attr], [attr="val"], [attr^="val"], [attr*="val"], [attr$="val"]
+    const attrRe = /\[\s*([a-zA-Z0-9_:-]+)\s*(?:([*^$|~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\s*\]/g;
+    let am;
+    while ((am = attrRe.exec(s)) !== null) {
+      const attrName = am[1].toLowerCase();
+      const op = am[2];
+      const expected = am[3] ?? am[4] ?? (am[5] ? am[5].trim() : undefined);
+      const actual = el.getAttribute ? el.getAttribute(attrName) : null;
+      if (!op) {
+        if (actual === null) return false;
+      } else {
+        if (actual === null) return false;
+        if (op === "=" && actual !== expected) return false;
+        if (op === "^=" && !actual.startsWith(expected)) return false;
+        if (op === "*=" && !actual.includes(expected)) return false;
+        if (op === "$=" && !actual.endsWith(expected)) return false;
+        if (op === "~=" && !actual.split(/\s+/).includes(expected)) return false;
+        if (op === "|=" && actual !== expected && !actual.startsWith(expected + "-")) return false;
+      }
+    }
+    s = s.replace(attrRe, "");
+
+    // Remaining tokens: optional tag, #id, .class1.class2
+    const tokenRe = /([#.]?)([a-zA-Z0-9_-]+)/g;
+    let tm;
+    let matchedAny = false;
+    while ((tm = tokenRe.exec(s)) !== null) {
+      matchedAny = true;
+      const prefix = tm[1];
+      const ident = tm[2];
+      if (prefix === "#") {
+        if (el.id !== ident) return false;
+      } else if (prefix === ".") {
+        if (!el.classList || !el.classList.contains(ident)) return false;
+      } else {
+        if (el.tagName.toLowerCase() !== ident.toLowerCase()) return false;
+      }
+    }
+    return matchedAny || compound.includes("[") || compound.includes(":not");
+  }
+
+  function tokenizeSelector(sel) {
+    // Split selector chain into tokens preserving ">" vs descendant " " outside [...] and (...)
+    const tokens = [];
+    let cur = "";
+    let bracketDepth = 0;
+    let parenDepth = 0;
+    let quote = null;
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === "[") {
+        bracketDepth++;
+        cur += ch;
+      } else if (ch === "]") {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+        cur += ch;
+      } else if (ch === "(") {
+        parenDepth++;
+        cur += ch;
+      } else if (ch === ")") {
+        parenDepth = Math.max(0, parenDepth - 1);
+        cur += ch;
+      } else if (bracketDepth === 0 && parenDepth === 0 && ch === ">") {
+        if (cur.trim()) tokens.push(cur.trim());
+        tokens.push(">");
+        cur = "";
+      } else if (bracketDepth === 0 && parenDepth === 0 && /\s/.test(ch)) {
+        if (cur.trim()) {
+          tokens.push(cur.trim());
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) tokens.push(cur.trim());
+    return tokens;
+  }
+
+  function matchSingleSelector(el, sel) {
+    const tokens = tokenizeSelector(sel);
+    if (tokens.length === 0) return false;
+    // Walk right-to-left
+    let idx = tokens.length - 1;
+    if (!matchCompoundSelector(el, tokens[idx])) return false;
+    idx--;
+    let curEl = el;
+    while (idx >= 0) {
+      let directChild = false;
+      if (tokens[idx] === ">") {
+        directChild = true;
+        idx--;
+      }
+      if (idx < 0) return false;
+      const targetToken = tokens[idx];
+      idx--;
+      if (directChild) {
+        curEl = curEl.parentNode;
+        if (!curEl || !matchCompoundSelector(curEl, targetToken)) return false;
+      } else {
+        let p = curEl.parentNode;
+        let found = null;
+        while (p) {
+          if (matchCompoundSelector(p, targetToken)) {
+            found = p;
+            break;
+          }
+          p = p.parentNode;
+        }
+        if (!found) return false;
+        curEl = found;
+      }
     }
     return true;
+  }
+
+  function splitSelectorList(sel) {
+    const parts = [];
+    let cur = "";
+    let depth = 0;
+    let quote = null;
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (quote) {
+        cur += ch;
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === "[" || ch === "(") {
+        depth++;
+        cur += ch;
+      } else if (ch === "]" || ch === ")") {
+        depth = Math.max(0, depth - 1);
+        cur += ch;
+      } else if (ch === "," && depth === 0) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+  }
+
+  function matchSelector(el, sel) {
+    const list = splitSelectorList(String(sel || ""));
+    for (const s of list) {
+      if (matchSingleSelector(el, s)) return true;
+    }
+    return false;
+  }
+
+  const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+  function parseHtmlInto(parent, html) {
+    const src = String(html || "");
+    const stack = [parent];
+    const tokenRe = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^>"']*(?:"[^"]*"|'[^']*')?)*)\s*(\/?)>|([^<]+)/g;
+    let m;
+    let nodeCount = 0;
+    while ((m = tokenRe.exec(src)) !== null && nodeCount < 256) {
+      const cur = stack[stack.length - 1];
+      if (m[1]) {
+        // Closing tag
+        const closeTag = m[1].toUpperCase();
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].tagName === closeTag) {
+            stack.length = i;
+            break;
+          }
+        }
+      } else if (m[2]) {
+        // Opening tag
+        const tagLower = m[2].toLowerCase();
+        const attrsStr = m[3] || "";
+        const selfClosing = m[4] === "/" || VOID_TAGS.has(tagLower);
+        const el = new VirtualElement(tagLower);
+        applyAttrs(el, attrsStr);
+        cur._appendRaw(el);
+        nodeCount++;
+        if (!selfClosing) {
+          stack.push(el);
+        }
+      } else if (m[5]) {
+        const text = decodeEntities(m[5]);
+        if (text.trim().length > 0) {
+          if (cur.tagName === "TEXTAREA") {
+            cur.value += text;
+          } else if (cur.children.length === 0) {
+            cur._text = (cur._text ? cur._text + " " : "") + text.trim();
+          } else {
+            const tn = new VirtualElement("#text");
+            tn._text = text.trim();
+            cur._appendRaw(tn);
+          }
+        }
+      }
+    }
+  }
+
+  function isUnderAnchor(node, anchor) {
+    let cur = node;
+    while (cur) {
+      if (cur === anchor) return true;
+      cur = cur.parentNode;
+    }
+    return false;
   }
 
   class VirtualElement extends EventTarget {
@@ -412,9 +757,10 @@
       virtualNodesById.set(this._vid, this);
       this.tagName = String(tagName || "DIV").toUpperCase();
       this.nodeName = this.tagName;
+      this.nodeType = this.tagName === "#TEXT" ? 3 : 1;
       this.id = "";
       this.classList = new ClassList(this);
-      this.style = {};
+      this.style = createStyleObject(this);
       this.dataset = {};
       this.attributes = new Map();
       this.children = [];
@@ -429,18 +775,52 @@
       this.min = "";
       this.max = "";
       this.step = "";
+      this.href = "";
+      this.src = "";
+      this.title = "";
       this.onclick = null;
       this.onchange = null;
       this.oninput = null;
+      this.onkeydown = null;
     }
     get parentElement() { return this.parentNode; }
-    get className() { return this.classList.toString(); }
-    set className(val) { this.classList._syncFromString(val); }
-    get textContent() {
-      if (this._text) return this._text;
-      return this.children.map((c) => c.textContent).join(" ").trim();
+    get childNodes() { return this.children; }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
+    get firstElementChild() { return this.children.find((c) => c.nodeType === 1) || null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
     }
-    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    get className() { return this.classList.toString(); }
+    set className(val) {
+      this.classList._syncFromString(val);
+      this.attributes.set("class", this.classList.toString());
+      notifyObservers(this, "attributes", { attributeName: "class" });
+    }
+    get textContent() {
+      if (this.tagName === "TEXTAREA") return this.value;
+      if (this.children.length === 0) return this._text;
+      const parts = [];
+      if (this._text) parts.push(this._text);
+      for (const c of this.children) {
+        const ct = c.textContent;
+        if (ct) parts.push(ct);
+      }
+      return parts.join(" ").trim();
+    }
+    set textContent(v) {
+      const str = String(v ?? "");
+      if (this.tagName === "TEXTAREA") {
+        this.value = str;
+      } else {
+        this._text = str;
+        this.children = [];
+      }
+      notifyObservers(this, "characterData");
+      this._maybeSyncSemanticAnchor();
+    }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
     get innerHTML() { return this._rawHtml || this.textContent; }
@@ -448,36 +828,27 @@
       this._rawHtml = String(html ?? "");
       this.children = [];
       this._text = "";
-      // Parse lightweight interactive HTML fragments (<label>, <button>, <input>, <select>, <option>, <p>, <h2>)
-      const tagRe = /<(label|button|input|select|option|p|h[1-6]|div|span)\b([^>]*)>([\s\S]*?)<\/\1>|<(input)\b([^>]*)\/?>/gi;
-      let match;
-      let foundChild = false;
-      while ((match = tagRe.exec(this._rawHtml)) !== null) {
-        const tag = (match[1] || match[4] || "").toLowerCase();
-        const attrsStr = match[2] || match[5] || "";
-        const inner = match[3] || "";
-        if (!tag || tag === "div" && !attrsStr && !inner.trim()) continue;
-        // For outer wrapper <div> containing <button>/<input>/<label>, recurse into inner
-        if (tag === "div" && /<(label|button|input|select|p|h[1-6])\b/i.test(inner)) {
-          const childDiv = new VirtualElement("div");
-          applyAttrs(childDiv, attrsStr);
-          childDiv.innerHTML = inner;
-          this.appendChild(childDiv);
-          foundChild = true;
-          continue;
-        }
-        const child = new VirtualElement(tag);
-        applyAttrs(child, attrsStr);
-        if (tag === "select") {
-          child.innerHTML = inner;
-        } else if (inner) {
-          child._text = stripHtml(inner);
-        }
-        this.appendChild(child);
-        foundChild = true;
+      if (this.tagName === "STYLE") {
+        this._text = this._rawHtml;
+      } else if (this._rawHtml.includes("<")) {
+        parseHtmlInto(this, this._rawHtml);
+      } else {
+        this._text = decodeEntities(this._rawHtml);
       }
-      if (!foundChild) {
-        this._text = stripHtml(this._rawHtml);
+      notifyObservers(this, "childList");
+      this._maybeSyncSemanticAnchor();
+    }
+    _appendRaw(child) {
+      child.parentNode = this;
+      this.children.push(child);
+    }
+    _maybeSyncSemanticAnchor() {
+      if (
+        (typeof semanticVolumeBar !== "undefined" && isUnderAnchor(this, semanticVolumeBar)) ||
+        (typeof semanticExtraControls !== "undefined" && isUnderAnchor(this, semanticExtraControls)) ||
+        (typeof semanticQueuePanel !== "undefined" && isUnderAnchor(this, semanticQueuePanel))
+      ) {
+        scheduleSemanticUiSync();
       }
     }
     setAttribute(name, value) {
@@ -485,49 +856,106 @@
       const v = String(value);
       this.attributes.set(k, v);
       if (k === "id") this.id = v;
-      else if (k === "class") this.className = v;
+      else if (k === "class") this.classList._syncFromString(v);
       else if (k === "type") this.type = v;
       else if (k === "value") this.value = v;
       else if (k === "placeholder") this.placeholder = v;
       else if (k === "min") this.min = v;
       else if (k === "max") this.max = v;
       else if (k === "step") this.step = v;
+      else if (k === "href") this.href = v;
+      else if (k === "src") this.src = v;
+      else if (k === "title") this.title = v;
+      else if (k === "style") this.style.cssText = v;
       else if (k === "checked") this.checked = v !== "false";
       else if (k === "disabled") this.disabled = v !== "false";
+      else if (k === "hidden") this.hidden = v !== "false";
+      else if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[camel] = v;
+      }
+      notifyObservers(this, "attributes", { attributeName: k });
     }
     getAttribute(name) {
-      const v = this.attributes.get(String(name).toLowerCase());
+      const k = String(name).toLowerCase();
+      if (k === "id") return this.id || null;
+      if (k === "class") return this.classList.toString() || null;
+      const v = this.attributes.get(k);
       return v === undefined ? null : v;
     }
-    removeAttribute(name) { this.attributes.delete(String(name).toLowerCase()); }
+    hasAttribute(name) { return this.getAttribute(name) !== null; }
+    removeAttribute(name) {
+      const k = String(name).toLowerCase();
+      this.attributes.delete(k);
+      if (k === "disabled") this.disabled = false;
+      if (k === "hidden") this.hidden = false;
+      if (k === "checked") this.checked = false;
+      notifyObservers(this, "attributes", { attributeName: k });
+    }
     appendChild(child) {
       if (child && typeof child === "object") {
+        if (child.tagName === "#FRAGMENT") {
+          for (const fc of child.children.slice()) this.appendChild(fc);
+          return child;
+        }
         if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
         child.parentNode = this;
         this.children.push(child);
+        notifyObservers(this, "childList", { addedNodes: [child] });
+        this._maybeSyncSemanticAnchor();
       } else if (child !== undefined && child !== null) {
         const span = new VirtualElement("span");
-        span.textContent = String(child);
+        span._text = String(child);
         span.parentNode = this;
         this.children.push(span);
+        notifyObservers(this, "childList", { addedNodes: [span] });
+        this._maybeSyncSemanticAnchor();
       }
       return child;
+    }
+    insertBefore(newNode, refNode) {
+      if (!newNode || typeof newNode !== "object") return newNode;
+      if (newNode.parentNode && newNode.parentNode.removeChild) newNode.parentNode.removeChild(newNode);
+      const idx = refNode ? this.children.indexOf(refNode) : -1;
+      newNode.parentNode = this;
+      if (idx >= 0) this.children.splice(idx, 0, newNode);
+      else this.children.push(newNode);
+      notifyObservers(this, "childList", { addedNodes: [newNode] });
+      this._maybeSyncSemanticAnchor();
+      return newNode;
+    }
+    insertAdjacentElement(pos, el) {
+      if (pos === "beforeend") return this.appendChild(el);
+      if (pos === "afterbegin") { this.prepend(el); return el; }
+      if (pos === "beforebegin" && this.parentNode) return this.parentNode.insertBefore(el, this);
+      if (pos === "afterend" && this.parentNode) return this.parentNode.insertBefore(el, this.nextSibling);
+      return el;
+    }
+    insertAdjacentHTML(pos, html) {
+      const frag = new VirtualElement("#fragment");
+      parseHtmlInto(frag, html);
+      for (const c of frag.children.slice()) this.insertAdjacentElement(pos, c);
     }
     append(...nodes) { for (const n of nodes) this.appendChild(n); }
     prepend(...nodes) {
       for (let i = nodes.length - 1; i >= 0; i--) {
         const n = nodes[i];
         if (n && typeof n === "object") {
+          if (n.parentNode && n.parentNode.removeChild) n.parentNode.removeChild(n);
           n.parentNode = this;
           this.children.unshift(n);
         }
       }
+      notifyObservers(this, "childList");
+      this._maybeSyncSemanticAnchor();
     }
     removeChild(child) {
       const idx = this.children.indexOf(child);
       if (idx >= 0) {
         this.children.splice(idx, 1);
         child.parentNode = null;
+        notifyObservers(this, "childList", { removedNodes: [child] });
+        this._maybeSyncSemanticAnchor();
       }
       return child;
     }
@@ -535,6 +963,15 @@
     contains(other) {
       if (other === this) return true;
       return this.children.some((c) => c.contains && c.contains(other));
+    }
+    matches(sel) { return matchSelector(this, sel); }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matchSelector(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
     }
     querySelector(sel) {
       const all = this.querySelectorAll(sel);
@@ -544,16 +981,22 @@
       const out = [];
       const walk = (node) => {
         for (const c of node.children) {
-          if (matchSimpleSelector(c, sel)) out.push(c);
+          if (matchSelector(c, sel)) out.push(c);
           walk(c);
         }
       };
       walk(this);
       return out;
     }
+    getElementById(id) { return this.querySelector(`#${id}`); }
+    getElementsByClassName(cls) { return this.querySelectorAll(`.${cls}`); }
+    getElementsByTagName(tag) { return this.querySelectorAll(String(tag)); }
+    getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
+    focus() {}
+    blur() {}
     click() {
       if (this.disabled) return;
-      const ev = new Event("click");
+      const ev = new Event("click", { bubbles: true, cancelable: true });
       ev.target = this;
       if (typeof this.onclick === "function") this.onclick(ev);
       this.dispatchEvent(ev);
@@ -561,30 +1004,92 @@
   }
 
   function applyAttrs(el, attrsStr) {
-    const attrRe = /([a-zA-Z0-9_-]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+    const attrRe = /([a-zA-Z0-9_:-]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
     let m;
     while ((m = attrRe.exec(attrsStr)) !== null) {
       const key = m[1];
       const val = m[2] ?? m[3] ?? m[4] ?? "true";
-      el.setAttribute(key, val);
+      el.setAttribute(key, decodeEntities(val));
     }
   }
 
   function serializeVirtualTree(root) {
     const widgets = [];
     const visit = (node) => {
-      if (!node || node.hidden) return;
+      if (!node || node.hidden || node.style.display === "none") return;
       const tag = node.tagName;
-      if (tag === "STYLE" || tag === "SCRIPT") return;
+      if (tag === "STYLE" || tag === "SCRIPT" || tag === "SVG") return;
+
+      // Pair `.setting-row` (<label> + <button class="switch|reset">) used by trashbin.js etc.
+      if (node.classList && node.classList.contains("setting-row")) {
+        const labelEl = node.querySelector("label");
+        const labelText = labelEl ? labelEl.textContent.trim() : "";
+        const sw = node.querySelector("button.switch");
+        if (sw) {
+          widgets.push({
+            kind: "checkbox",
+            node_id: sw._vid,
+            label: labelText || sw.textContent.trim() || "Toggle",
+            checked: !sw.classList.contains("disabled"),
+            disabled: Boolean(sw.disabled),
+          });
+          return;
+        }
+        const btn = node.querySelector("button");
+        if (btn) {
+          if (labelText) widgets.push({ kind: "paragraph", node_id: labelEl._vid, text: labelText });
+          widgets.push({
+            kind: "button",
+            node_id: btn._vid,
+            label: btn.textContent.trim() || "Action",
+            disabled: Boolean(btn.disabled),
+          });
+          return;
+        }
+      }
+
+      // Tabular grids: <table> or `.stats-table` (e.g. songstats.js)
+      if (tag === "TABLE" || (node.classList && node.classList.contains("stats-table"))) {
+        const rows = [];
+        const rowEls = tag === "TABLE" ? node.querySelectorAll("tr") : node.querySelectorAll(".stats-row");
+        for (const r of rowEls) {
+          const cellEls = tag === "TABLE"
+            ? r.children.filter((c) => c.tagName === "TD" || c.tagName === "TH")
+            : r.querySelectorAll(".stats-cell");
+          const cells = cellEls.length > 0
+            ? cellEls.map((c) => c.textContent.trim())
+            : r.children.map((c) => c.textContent.trim()).filter(Boolean);
+          if (cells.length > 0) rows.push(cells);
+        }
+        if (rows.length > 0) {
+          widgets.push({ kind: "table", node_id: node._vid, rows });
+          return;
+        }
+      }
+
       if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4") {
         const t = node.textContent.trim();
         if (t) widgets.push({ kind: "heading", node_id: node._vid, text: t });
         return;
       }
       if (tag === "P" || tag === "LABEL") {
-        const t = node.textContent.trim();
+        const hasInteractive = node.children.some((c) =>
+          ["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(c.tagName)
+        );
+        const t = node._text ? node._text.trim() : (!hasInteractive ? node.textContent.trim() : "");
         if (t) widgets.push({ kind: "paragraph", node_id: node._vid, text: t });
         for (const c of node.children) visit(c);
+        return;
+      }
+      if (tag === "TEXTAREA") {
+        widgets.push({
+          kind: "text_input",
+          node_id: node._vid,
+          label: node.placeholder || node.id || "",
+          value: String(node.value ?? ""),
+          placeholder: String(node.placeholder ?? ""),
+          multiline: true,
+        });
         return;
       }
       if (tag === "BUTTON") {
@@ -634,6 +1139,7 @@
             label: node.placeholder || node.id || "",
             value: String(node.value ?? ""),
             placeholder: String(node.placeholder ?? ""),
+            multiline: false,
           });
         }
         return;
@@ -652,6 +1158,9 @@
         return;
       }
       if (node.children.length > 0) {
+        if (node._text && node._text.trim()) {
+          widgets.push({ kind: "paragraph", node_id: node._vid, text: node._text.trim() });
+        }
         for (const c of node.children) visit(c);
       } else {
         const t = node.textContent.trim();
@@ -662,51 +1171,223 @@
     return widgets;
   }
 
+  // Root virtual tree + semantic native UI anchors
   const virtualHead = new VirtualElement("head");
   const virtualBody = new VirtualElement("body");
   const virtualDocEl = new VirtualElement("html");
-  virtualDocEl.appendChild(virtualHead);
-  virtualDocEl.appendChild(virtualBody);
+  virtualDocEl._appendRaw(virtualHead);
+  virtualDocEl._appendRaw(virtualBody);
+
+  // Semantic transport anchors (click events dispatched from native App actions)
+  const semanticTransport = new VirtualElement("div");
+  semanticTransport.classList._syncFromString("player-controls__buttons");
+  const semanticSkipBack = new VirtualElement("button");
+  semanticSkipBack.setAttribute("data-testid", "control-button-skip-back");
+  semanticSkipBack.classList._syncFromString("main-skipBackButton-button");
+  const semanticPlayPause = new VirtualElement("button");
+  semanticPlayPause.setAttribute("data-testid", "control-button-playpause");
+  semanticPlayPause.classList._syncFromString("main-playPauseButton-button");
+  const semanticSkipForward = new VirtualElement("button");
+  semanticSkipForward.setAttribute("data-testid", "control-button-skip-forward");
+  semanticSkipForward.classList._syncFromString("main-skipForwardButton-button");
+  semanticTransport._appendRaw(semanticSkipBack);
+  semanticTransport._appendRaw(semanticPlayPause);
+  semanticTransport._appendRaw(semanticSkipForward);
+  virtualBody._appendRaw(semanticTransport);
+
+  // Semantic volume bar & extra controls anchors (volumePercentage.js -> native playbar status)
+  const semanticExtraControls = new VirtualElement("div");
+  semanticExtraControls.classList._syncFromString("main-nowPlayingBar-extraControls");
+  const semanticVolumeBar = new VirtualElement("div");
+  semanticVolumeBar.classList._syncFromString("main-nowPlayingBar-volumeBar volume-bar");
+  semanticExtraControls._appendRaw(semanticVolumeBar);
+  virtualBody._appendRaw(semanticExtraControls);
+
+  // Semantic queue panel anchor (QueueTime.js -> native queue header badge)
+  const semanticQueuePanel = new VirtualElement("div");
+  semanticQueuePanel.id = "queue-panel";
+  semanticQueuePanel.classList._syncFromString("main-queue-queue");
+  const semanticQueueHeading = new VirtualElement("h1");
+  semanticQueuePanel._appendRaw(semanticQueueHeading);
+  virtualBody._appendRaw(semanticQueuePanel);
+
+  // Active PopupModal mount slot so `document.getElementById` inside modal callbacks resolves
+  const activeModalSlot = new VirtualElement("div");
+  activeModalSlot.id = "spotifast-active-modal";
+  virtualBody._appendRaw(activeModalSlot);
+
+  // Reflected theme CSS variables for `document.styleSheets` (formatColors.js)
+  const themeStyleVars = new Map([
+    ["--spice-text", "#f2f4f6"],
+    ["--spice-subtext", "#a9b1bc"],
+    ["--spice-main", "#0f1114"],
+    ["--spice-sidebar", "#15181c"],
+    ["--spice-player", "#15181c"],
+    ["--spice-card", "#1d2127"],
+    ["--spice-shadow", "#000000"],
+    ["--spice-selected-row", "#262b33"],
+    ["--spice-button", "#1ed760"],
+    ["--spice-button-active", "#3ce87a"],
+    ["--spice-button-disabled", "#6e7784"],
+    ["--spice-tab-active", "#2f353f"],
+    ["--spice-notification", "#1d2127"],
+    ["--spice-notification-error", "#f5717f"],
+    ["--spice-misc", "#2a3038"],
+  ]);
+
+  const themeRootStyle = {
+    getPropertyValue: (name) => themeStyleVars.get(String(name || "").trim()) || "",
+    get cssText() {
+      return Array.from(themeStyleVars.entries()).map(([k, v]) => `${k}: ${v};`).join(" ");
+    },
+    get length() { return themeStyleVars.size; },
+    item(i) { return Array.from(themeStyleVars.keys())[i] || ""; },
+    [Symbol.iterator]() { return themeStyleVars.keys(); },
+  };
+  const themeStyleSheet = {
+    href: "https://xpui.app.spotify.com/colors.css",
+    cssRules: [{ selectorText: ":root", style: themeRootStyle }],
+  };
+
+  function computePlaybarStatusText() {
+    const collect = (anchor) => {
+      const parts = [];
+      for (const c of anchor.children) {
+        if (c === semanticVolumeBar) continue;
+        const t = c.textContent.trim();
+        if (t) parts.push(t);
+      }
+      return parts.join(" ").trim();
+    };
+    const volText = collect(semanticVolumeBar);
+    if (volText) return volText.slice(0, 40);
+    const extraText = collect(semanticExtraControls);
+    return extraText ? extraText.slice(0, 40) : null;
+  }
+
+  function computeQueueHeaderBadge() {
+    const cssVar = virtualDocEl.style.getPropertyValue("--queue-remaining")
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    if (cssVar) return cssVar.slice(0, 48);
+    const parts = [];
+    for (const c of semanticQueuePanel.children) {
+      if (c === semanticQueueHeading) {
+        const ht = c.textContent.trim();
+        if (ht) parts.push(ht);
+      } else {
+        const t = c.textContent.trim();
+        if (t) parts.push(t);
+      }
+    }
+    const joined = parts.join(" ").trim();
+    return joined ? joined.slice(0, 48) : null;
+  }
 
   global.HTMLElement = VirtualElement;
   global.Element = VirtualElement;
   global.Node = VirtualElement;
+
+  // Bounded MutationObserver operating on the semantic virtual DOM
   global.MutationObserver = class MutationObserver {
-    constructor(_cb) {
-      host.diag("unsupported_api", "MutationObserver (no-op in native egui host)");
+    constructor(cb) {
+      this._cb = typeof cb === "function" ? cb : () => {};
+      this._targets = [];
+      this._records = [];
+      this._scheduled = false;
     }
-    observe() {}
-    disconnect() {}
-    takeRecords() { return []; }
+    observe(target, options = {}) {
+      if (!target || typeof target !== "object") return;
+      if (activeObservers.size >= 64 && !activeObservers.has(this)) {
+        host.diag("observer_limit", "Maximum MutationObserver limit (64) reached");
+        return;
+      }
+      this._targets.push({ target, options });
+      activeObservers.add(this);
+    }
+    disconnect() {
+      this._targets = [];
+      this._records = [];
+      activeObservers.delete(this);
+    }
+    takeRecords() {
+      const out = this._records.slice();
+      this._records.length = 0;
+      return out;
+    }
+    _enqueue(node, type, detail) {
+      let matched = false;
+      for (const { target, options } of this._targets) {
+        if (type === "childList" && !options.childList) continue;
+        if (type === "attributes" && !options.attributes) continue;
+        if (type === "characterData" && !options.characterData) continue;
+        if (node === target || (options.subtree && target.contains && target.contains(node))) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return;
+      if (this._records.length < 32) {
+        this._records.push({
+          type,
+          target: node,
+          addedNodes: detail.addedNodes || [],
+          removedNodes: detail.removedNodes || [],
+          attributeName: detail.attributeName || null,
+        });
+      }
+      if (!this._scheduled) {
+        this._scheduled = true;
+        global.queueMicrotask(() => {
+          this._scheduled = false;
+          const recs = this.takeRecords();
+          if (recs.length > 0) {
+            try { this._cb(recs, this); } catch (e) { console.error("MutationObserver error:", e); }
+          }
+        });
+      }
+    }
   };
+
+  global.getComputedStyle = function (el) {
+    if (el === virtualDocEl || el === virtualBody) return themeRootStyle;
+    return el && el.style ? el.style : createStyleObject(null);
+  };
+
   global.document = {
     head: virtualHead,
     body: virtualBody,
     documentElement: virtualDocEl,
     readyState: "complete",
+    styleSheets: [themeStyleSheet],
     createElement(tag) {
       const el = new VirtualElement(tag);
       if (String(tag).toLowerCase() === "style") {
-        host.diag("dom_css_ignored", "Extension created <style> element (CSS not applied to native egui UI)");
+        host.diag("dom_css_ignored", "Extension created <style> element (arbitrary CSS not applied to native egui UI)");
       }
       return el;
     },
     createTextNode(text) {
       const el = new VirtualElement("#text");
-      el.textContent = String(text ?? "");
+      el._text = String(text ?? "");
       return el;
     },
     createDocumentFragment() { return new VirtualElement("#fragment"); },
     querySelector(sel) {
-      const found = virtualBody.querySelector(sel) || virtualHead.querySelector(sel);
+      const s = String(sel || "");
+      if (s === ":root" || s === "html") return virtualDocEl;
+      if (s === "body") return virtualBody;
+      if (s === "head") return virtualHead;
+      const found = virtualBody.querySelector(s) || virtualHead.querySelector(s);
       if (found) return found;
-      host.diag("missing_dom_selector", String(sel));
+      host.diag("missing_dom_selector", s);
       return null;
     },
     querySelectorAll(sel) {
-      const found = [...virtualBody.querySelectorAll(sel), ...virtualHead.querySelectorAll(sel)];
+      const s = String(sel || "");
+      const found = [...virtualBody.querySelectorAll(s), ...virtualHead.querySelectorAll(s)];
       if (found.length) return found;
-      host.diag("missing_dom_selector", String(sel));
+      host.diag("missing_dom_selector", s);
       return [];
     },
     getElementById(id) {
@@ -714,6 +1395,9 @@
     },
     getElementsByClassName(cls) {
       return this.querySelectorAll(`.${cls}`);
+    },
+    getElementsByTagName(tag) {
+      return this.querySelectorAll(String(tag));
     },
     addEventListener: global.addEventListener,
     removeEventListener: global.removeEventListener,
@@ -1110,7 +1794,11 @@
         sendPlayer("add_to_queue", { uris });
         return Promise.resolve();
       },
-      removeFromQueue(_tracks) {
+      removeFromQueue(tracks) {
+        const uris = (Array.isArray(tracks) ? tracks : [tracks])
+          .map((t) => (typeof t === "string" ? t : t && t.uri))
+          .filter(Boolean);
+        if (uris.length > 0) sendPlayer("remove_from_queue", { uris });
         return Promise.resolve();
       },
     },
@@ -1228,11 +1916,12 @@
     track: null,
     nextTracks: [],
     prevTracks: [],
+    queueRevision: "0",
   };
   Spicetify.addToQueue = (tracks) => playerOrigin._queue.addToQueue(tracks);
   Spicetify.removeFromQueue = (tracks) => playerOrigin._queue.removeFromQueue(tracks);
 
-  // 8. UI Registration Registries (Topbar, Playbar, Menu, ContextMenu, Shortcuts)
+  // 8. UI Registration Registries (Topbar, Playbar, Menu, ContextMenu, SettingsSection, Shortcuts)
   let nextItemId = 1;
   const topbarButtons = new Map();
   const playbarButtons = new Map();
@@ -1240,6 +1929,7 @@
   const menuSubMenus = new Map();
   const contextItems = new Map();
   const contextSubMenus = new Map();
+  const settingsSections = new Map();
   const shortcuts = new Map();
 
   const CANONICAL_URIS = [
@@ -1330,7 +2020,16 @@
             uri_types: c._uriTypes,
           })),
         })),
+      settings_sections: Array.from(settingsSections.values())
+        .filter((s) => s._pushed)
+        .map((s) => ({
+          settings_id: s.settingsId,
+          name: s.name,
+          fields: s._serializeFields(),
+        })),
       shortcuts: Array.from(shortcuts.keys()),
+      playbar_status_text: computePlaybarStatusText(),
+      queue_header_badge: computeQueueHeaderBadge(),
     };
     host.syncUi(JSON.stringify(payload));
   }
@@ -1563,19 +2262,35 @@
     },
   };
 
-  // 9. Notifications & PopupModal
+  // 9. Notifications, PopupModal & SettingsSection (`spcr-settings` compatible)
   Spicetify.showNotification = function (message, isError = false, msTimeout = 3000) {
     const clean = stripHtml(String(message ?? ""));
     host.showNotification(clean, Boolean(isError), Number(msTimeout) || 3000);
   };
 
+  function unmountActiveModal() {
+    while (activeModalSlot.children.length > 0) {
+      activeModalSlot.removeChild(activeModalSlot.children[0]);
+    }
+  }
+
   Spicetify.PopupModal = {
     display({ title = "", content = "", isLarge = false } = {}) {
+      unmountActiveModal();
       let bodyText = "";
       let widgets = [];
       if (typeof content === "string") {
-        bodyText = stripHtml(content);
+        if (content.includes("<")) {
+          const wrapper = new VirtualElement("div");
+          wrapper.innerHTML = content;
+          activeModalSlot._appendRaw(wrapper);
+          widgets = serializeVirtualTree(wrapper);
+          if (widgets.length === 0) bodyText = stripHtml(content);
+        } else {
+          bodyText = stripHtml(content);
+        }
       } else if (content instanceof VirtualElement) {
+        activeModalSlot._appendRaw(content);
         widgets = serializeVirtualTree(content);
         if (widgets.length === 0) bodyText = content.textContent.trim();
       } else if (content && typeof content === "object") {
@@ -1589,8 +2304,156 @@
         widgets,
       }));
     },
-    hide() { host.modalHide(); },
+    hide() {
+      unmountActiveModal();
+      host.modalHide();
+    },
   };
+
+  class SettingsSection {
+    constructor(name, settingsId, initialFields = {}) {
+      this.name = String(name || "Settings");
+      this.settingsId = String(settingsId || `settings-${nextItemId++}`);
+      this.settingsFields = { ...initialFields };
+      this._fieldOrder = Object.keys(this.settingsFields);
+      this._pushed = false;
+      settingsSections.set(this.settingsId, this);
+    }
+    _storageKey(nameId) {
+      return `${this.settingsId}.${nameId}`;
+    }
+    _registerField(nameId, def) {
+      this.settingsFields[nameId] = def;
+      if (!this._fieldOrder.includes(nameId)) this._fieldOrder.push(nameId);
+      if (this._pushed) pushUiSnapshot();
+    }
+    addButton(nameId, description, value, onClick, events) {
+      this._registerField(nameId, {
+        type: "button",
+        description: String(description || nameId),
+        value: String(value || "Run"),
+        onClick,
+        events,
+      });
+    }
+    addInput(nameId, description, defaultValue, onChange, events) {
+      const stored = this.getFieldValue(nameId);
+      if (stored === undefined) this.setFieldValue(nameId, String(defaultValue ?? ""));
+      this._registerField(nameId, {
+        type: "input",
+        description: String(description || nameId),
+        defaultValue: String(defaultValue ?? ""),
+        placeholder: (events && events.placeholder) ? String(events.placeholder) : "",
+        onChange,
+        events,
+      });
+    }
+    addToggle(nameId, description, defaultValue, onChange, events) {
+      const stored = this.getFieldValue(nameId);
+      if (stored === undefined) this.setFieldValue(nameId, Boolean(defaultValue));
+      this._registerField(nameId, {
+        type: "toggle",
+        description: String(description || nameId),
+        defaultValue: Boolean(defaultValue),
+        onChange,
+        events,
+      });
+    }
+    addDropDown(nameId, description, options, defaultIndex = 0, onSelect, events) {
+      const opts = Array.isArray(options) ? options.map(String) : [];
+      const fallback = opts[Number(defaultIndex) || 0] ?? opts[0] ?? "";
+      const stored = this.getFieldValue(nameId);
+      if (stored === undefined) this.setFieldValue(nameId, fallback);
+      this._registerField(nameId, {
+        type: "dropdown",
+        description: String(description || nameId),
+        options: opts,
+        defaultValue: fallback,
+        onSelect,
+        events,
+      });
+    }
+    addHidden(nameId, defaultValue) {
+      if (this.getFieldValue(nameId) === undefined) this.setFieldValue(nameId, defaultValue);
+      this._registerField(nameId, { type: "hidden", defaultValue });
+    }
+    getFieldValue(nameId) {
+      const raw = Spicetify.LocalStorage.get(this._storageKey(nameId));
+      if (raw === null || raw === undefined) return undefined;
+      try {
+        return JSON.parse(raw);
+      } catch (_) {
+        return raw;
+      }
+    }
+    setFieldValue(nameId, newValue) {
+      Spicetify.LocalStorage.set(this._storageKey(nameId), JSON.stringify(newValue));
+      if (this._pushed) pushUiSnapshot();
+    }
+    pushSettings() {
+      this._pushed = true;
+      pushUiSnapshot();
+      return Promise.resolve();
+    }
+    rerender() {
+      if (this._pushed) pushUiSnapshot();
+    }
+    _serializeFields() {
+      const out = [];
+      for (const id of this._fieldOrder) {
+        const f = this.settingsFields[id];
+        if (!f || f.type === "hidden") continue;
+        if (f.type === "button") {
+          out.push({ id, description: f.description, kind: "button", button_text: f.value });
+        } else if (f.type === "toggle") {
+          const val = this.getFieldValue(id);
+          out.push({ id, description: f.description, kind: "toggle", value: Boolean(val !== undefined ? val : f.defaultValue) });
+        } else if (f.type === "input") {
+          const val = this.getFieldValue(id);
+          out.push({
+            id,
+            description: f.description,
+            kind: "input",
+            value: String(val !== undefined ? val : f.defaultValue),
+            placeholder: f.placeholder || "",
+          });
+        } else if (f.type === "dropdown") {
+          const val = this.getFieldValue(id);
+          out.push({
+            id,
+            description: f.description,
+            kind: "dropdown",
+            value: String(val !== undefined ? val : f.defaultValue),
+            options: f.options || [],
+          });
+        }
+      }
+      return out;
+    }
+    _applyUpdate(fieldId, valueJson) {
+      const f = this.settingsFields[fieldId];
+      if (!f) return;
+      let val;
+      try { val = JSON.parse(valueJson); } catch (_) { val = valueJson; }
+      if (f.type === "button") {
+        if (typeof f.onClick === "function") f.onClick();
+        else if (f.events && typeof f.events.onClick === "function") f.events.onClick();
+      } else if (f.type === "toggle") {
+        const b = Boolean(val);
+        this.setFieldValue(fieldId, b);
+        if (typeof f.onChange === "function") f.onChange(b);
+      } else if (f.type === "input") {
+        const s = String(val ?? "");
+        this.setFieldValue(fieldId, s);
+        if (typeof f.onChange === "function") f.onChange(s);
+      } else if (f.type === "dropdown") {
+        const s = String(val ?? "");
+        this.setFieldValue(fieldId, s);
+        if (typeof f.onSelect === "function") f.onSelect(s);
+      }
+    }
+  }
+  Spicetify.SettingsSection = SettingsSection;
 
   // 10. Keyboard & Mousetrap shortcuts
   const KEYS = {
@@ -1651,6 +2514,13 @@
   // 11. Spicetify.Platform (safe subset + hard credential security traps)
   const historyListeners = new Set();
   const currentLocation = { pathname: "/", search: "", hash: "", state: null };
+  const playbackEvents = new EventTarget();
+  playbackEvents.addListener = (t, cb) => playbackEvents.addEventListener(t, cb);
+  playbackEvents.removeListener = (t, cb) => playbackEvents.removeEventListener(t, cb);
+  const libraryEvents = new EventTarget();
+  libraryEvents.addListener = (t, cb) => libraryEvents.addEventListener(t, cb);
+  libraryEvents.removeListener = (t, cb) => libraryEvents.removeEventListener(t, cb);
+  const likedUrisSet = new Set();
 
   function denyCredential(apiName) {
     host.diag("security:credential-access-denied", `Blocked access to ${apiName}`);
@@ -1669,7 +2539,7 @@
     },
   });
 
-  Spicetify.Platform = {
+  const platformTarget = {
     PlatformData: {
       os_name: "windows",
       client_version_triple: "0.18.0-spotifast",
@@ -1693,6 +2563,12 @@
         for (const cb of historyListeners) {
           try { cb(currentLocation); } catch (_) {}
         }
+        const appEv = new Event("appchange");
+        appEv.data = { path: p, isDefault: p === "/", container: virtualBody };
+        Spicetify.Player.dispatchEvent(appEv);
+      },
+      replace(path) {
+        this.push(path);
       },
       goBack() { host.historyNavigate("__back__"); },
       goForward() { host.historyNavigate("__forward__"); },
@@ -1707,28 +2583,87 @@
       seekTo: (ms) => Spicetify.Player.seek(ms),
       play: (uri, ctx, opts) => Spicetify.Player.playUri(uri && uri.uri ? uri.uri : uri, ctx, opts),
       addToQueue: (tracks) => Spicetify.addToQueue(tracks),
-      insertIntoQueue: (tracks, _opts) => Spicetify.addToQueue(tracks),
+      insertIntoQueue(tracks, _opts) {
+        const uris = (Array.isArray(tracks) ? tracks : [tracks])
+          .map((t) => (typeof t === "string" ? t : t && t.uri))
+          .filter(Boolean);
+        if (uris.length > 0) sendPlayer("play_next", { uris });
+        return Promise.resolve();
+      },
+      removeFromQueue: (tracks) => Spicetify.removeFromQueue(tracks),
+      clearQueue() {
+        sendPlayer("clear_queue");
+        return Promise.resolve();
+      },
       getQueue: () => Promise.resolve({ queued: Spicetify.Queue.nextTracks, nextUp: Spicetify.Queue.nextTracks }),
     },
     PlaybackAPI: {
+      _events: playbackEvents,
+      getEvents: () => playbackEvents,
       get _volume() { return currentVolume; },
       setVolume: (v) => { Spicetify.Player.setVolume(v); return Promise.resolve(); },
       raiseVolume: () => { Spicetify.Player.increaseVolume(); return Promise.resolve(); },
       lowerVolume: () => { Spicetify.Player.decreaseVolume(); return Promise.resolve(); },
     },
     LibraryAPI: {
+      getEvents: () => libraryEvents,
       add({ uris = [] } = {}) {
-        for (const u of uris) sendPlayer("set_heart", { saved: true, uri: String(u) });
+        for (const u of uris) {
+          likedUrisSet.add(String(u));
+          sendPlayer("set_heart", { saved: true, uri: String(u) });
+        }
+        libraryEvents.dispatchEvent(new CustomEvent("update", { detail: { uris } }));
         return Promise.resolve();
       },
       remove({ uris = [] } = {}) {
-        for (const u of uris) sendPlayer("set_heart", { saved: false, uri: String(u) });
+        for (const u of uris) {
+          likedUrisSet.delete(String(u));
+          sendPlayer("set_heart", { saved: false, uri: String(u) });
+        }
+        libraryEvents.dispatchEvent(new CustomEvent("update", { detail: { uris } }));
         return Promise.resolve();
       },
       contains(...uris) {
         const currentUri = playerState.item ? playerState.item.uri : "";
-        const liked = Spicetify.Player.getHeart();
-        return Promise.resolve(uris.map((u) => (u === currentUri ? liked : false)));
+        const currentLiked = Spicetify.Player.getHeart();
+        return Promise.resolve(uris.map((u) => {
+          const s = String(u);
+          if (s === currentUri) return currentLiked || likedUrisSet.has(s);
+          return likedUrisSet.has(s);
+        }));
+      },
+    },
+    PlaylistAPI: {
+      async getMetadata(uri) {
+        const id = extractSpotifyId(uri);
+        return Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${id}`);
+      },
+      async getContents(uri, opts = {}) {
+        const id = extractSpotifyId(uri);
+        const offset = Number(opts.offset) || 0;
+        const limit = Math.min(100, Math.max(1, Number(opts.limit) || 100));
+        return Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${id}/tracks?offset=${offset}&limit=${limit}`);
+      },
+      async add(uri, tracks, opts = {}) {
+        const id = extractSpotifyId(uri);
+        const uris = (Array.isArray(tracks) ? tracks : [tracks])
+          .map((t) => (typeof t === "string" ? t : t && t.uri))
+          .filter(Boolean);
+        return Spicetify.CosmosAsync.post(`https://api.spotify.com/v1/playlists/${id}/tracks`, { uris, ...opts });
+      },
+      async remove(uri, tracks) {
+        const id = extractSpotifyId(uri);
+        const items = (Array.isArray(tracks) ? tracks : [tracks])
+          .map((t) => ({ uri: typeof t === "string" ? t : (t && t.uri) }))
+          .filter((x) => x.uri);
+        return Spicetify.CosmosAsync.del(`https://api.spotify.com/v1/playlists/${id}/tracks`, { tracks: items });
+      },
+      async createPlaylist(name, opts = {}) {
+        return Spicetify.CosmosAsync.post("https://api.spotify.com/v1/me/playlists", {
+          name: String(name || "New Playlist"),
+          public: Boolean(opts.public),
+          description: String(opts.description || ""),
+        });
       },
     },
     AuthorizationAPI: Object.freeze({
@@ -1748,6 +2683,20 @@
       },
     }),
   };
+
+  const IGNORED_PROXY_PROPS = new Set([
+    "then", "toJSON", "valueOf", "toString", "constructor", "prototype", "__proto__",
+    "__esModule", "default", "inspect", "length",
+  ]);
+  Spicetify.Platform = new Proxy(platformTarget, {
+    get(target, prop, receiver) {
+      if (prop in target || typeof prop === "symbol" || IGNORED_PROXY_PROPS.has(String(prop))) {
+        return Reflect.get(target, prop, receiver);
+      }
+      host.diag("missing_api", `Spicetify.Platform.${String(prop)}`);
+      return undefined;
+    },
+  });
 
   // 12. Capability-scoped, rate-limited CosmosAsync & mediated GraphQL
   const pendingCosmos = new Map();
@@ -1880,7 +2829,7 @@
     },
   };
 
-  // 13. Sanitized Spicetify.Config
+  // 13. Sanitized Spicetify.Config & Diagnostic Missing-API Proxy
   Spicetify.Config = {
     version: "0.18.0-spotifast",
     current_theme: "Spotifast Native",
@@ -1888,6 +2837,19 @@
     extensions: [host.extId],
     custom_apps: [],
   };
+
+  // Expose Spicetify through a diagnostic proxy so unknown API accesses
+  // (e.g. Spicetify.React, Spicetify.ReactDOM, Spicetify.Snackbar) are surfaced
+  // cleanly in Extensions Manager without breaking feature-detection checks.
+  global.Spicetify = new Proxy(Spicetify, {
+    get(target, prop, receiver) {
+      if (prop in target || typeof prop === "symbol" || IGNORED_PROXY_PROPS.has(String(prop))) {
+        return Reflect.get(target, prop, receiver);
+      }
+      host.diag("missing_api", `Spicetify.${String(prop)}`);
+      return undefined;
+    },
+  });
 
   // ---------------------------------------------------------------------------
   // Internal Dispatch Hooks (invoked exclusively by Rust host via private symbol)
@@ -1908,15 +2870,55 @@
         const prevUri = playerState.item ? playerState.item.uri : null;
         const prevPaused = playerState.isPaused;
         const prevProgress = playerState.positionAsOfTimestamp;
+        const prevVolume = currentVolume;
+        const prevMuted = currentMuted;
+        const prevPage = currentLocation.pathname;
 
         currentVolume = typeof snap.volume === "number" ? snap.volume : currentVolume;
         currentMuted = Boolean(snap.muted);
+
+        if (snap.theme_colors && typeof snap.theme_colors === "object") {
+          for (const [k, v] of Object.entries(snap.theme_colors)) {
+            if (typeof v === "string" && v) themeStyleVars.set(k, v);
+          }
+        }
+
+        if (Array.isArray(snap.liked_uris)) {
+          let changed = snap.liked_uris.length !== likedUrisSet.size;
+          if (!changed) {
+            for (const u of snap.liked_uris) {
+              if (!likedUrisSet.has(u)) { changed = true; break; }
+            }
+          }
+          if (changed) {
+            likedUrisSet.clear();
+            for (const u of snap.liked_uris) likedUrisSet.add(u);
+            libraryEvents.dispatchEvent(new CustomEvent("update", { detail: { uris: snap.liked_uris } }));
+          }
+        }
 
         let item = null;
         if (snap.track) {
           const t = snap.track;
           const artists = Array.isArray(t.artists) ? t.artists : [];
           const primaryArtist = artists[0] || { name: "", uri: "" };
+          const metadata = {
+            title: t.name || "",
+            artist_name: artists.map((a) => a.name).join(", "),
+            artist_uri: primaryArtist.uri || "",
+            album_title: t.album_name || "",
+            album_uri: t.album_uri || "",
+            duration: String(t.duration_ms || 0),
+            image_url: t.image_url || "",
+            is_explicit: t.is_explicit ? "true" : "false",
+            "collection.in_collection": t.is_liked ? "true" : "false",
+            context_uri: snap.context_uri || "",
+            media_type: t.is_video ? "video" : "audio",
+          };
+          for (let i = 1; i < artists.length; i++) {
+            metadata[`artist_uri:${i}`] = artists[i].uri || "";
+            metadata[`artist_name:${i}`] = artists[i].name || "";
+          }
           item = {
             type: t.kind || "track",
             uri: t.uri || "",
@@ -1936,21 +2938,21 @@
             is19PlusOnly: false,
             provider: "spotifast",
             images: t.image_url ? [{ url: t.image_url, label: "standard" }] : [],
-            metadata: {
-              title: t.name || "",
-              artist_name: artists.map((a) => a.name).join(", "),
-              artist_uri: primaryArtist.uri || "",
-              album_title: t.album_name || "",
-              album_uri: t.album_uri || "",
-              duration: String(t.duration_ms || 0),
-              image_url: t.image_url || "",
-              is_explicit: t.is_explicit ? "true" : "false",
-              "collection.in_collection": t.is_liked ? "true" : "false",
-              context_uri: snap.context_uri || "",
-              media_type: t.is_video ? "video" : "audio",
-            },
+            metadata,
           };
         }
+
+        const mapQueueEntry = (nt) => ({
+          contextTrack: {
+            uri: nt.uri || "",
+            uid: nt.uid || nt.uri || "",
+            metadata: {
+              title: nt.name || "",
+              artist_name: (nt.artists || []).map((a) => a.name).join(", "),
+              duration: String(nt.duration_ms || 0),
+            },
+          },
+        });
 
         playerState = {
           ...playerState,
@@ -1973,22 +2975,32 @@
         // Sync Spicetify.Queue snapshot
         Spicetify.Queue.track = item ? { contextTrack: item } : null;
         Spicetify.Queue.nextTracks = Array.isArray(snap.next_tracks)
-          ? snap.next_tracks.map((nt) => ({
-              contextTrack: {
-                uri: nt.uri || "",
-                uid: nt.uid || nt.uri || "",
-                metadata: {
-                  title: nt.name || "",
-                  artist_name: (nt.artists || []).map((a) => a.name).join(", "),
-                  duration: String(nt.duration_ms || 0),
-                },
-              },
-            }))
+          ? snap.next_tracks.map(mapQueueEntry)
           : [];
+        Spicetify.Queue.prevTracks = Array.isArray(snap.prev_tracks)
+          ? snap.prev_tracks.map(mapQueueEntry)
+          : [];
+        Spicetify.Queue.queueRevision = String((Number(Spicetify.Queue.queueRevision) || 0) + 1);
 
         const updateEv = new Event("update");
         updateEv.data = playerState;
         originEvents.dispatchEvent(updateEv);
+
+        if (Math.abs(currentVolume - prevVolume) > 0.001 || currentMuted !== prevMuted) {
+          const volEv = new Event("volume");
+          volEv.data = { volume: currentMuted ? 0 : currentVolume, muted: currentMuted };
+          playbackEvents.dispatchEvent(volEv);
+        }
+
+        if (typeof snap.current_page_path === "string" && snap.current_page_path && snap.current_page_path !== prevPage) {
+          currentLocation.pathname = snap.current_page_path;
+          for (const cb of historyListeners) {
+            try { cb(currentLocation); } catch (_) {}
+          }
+          const appEv = new Event("appchange");
+          appEv.data = { path: snap.current_page_path, isDefault: snap.current_page_path === "/", container: virtualBody };
+          Spicetify.Player.dispatchEvent(appEv);
+        }
 
         const nextUri = item ? item.uri : null;
         if (nextUri !== prevUri && nextUri) {
@@ -2023,20 +3035,27 @@
         const uris = JSON.parse(urisJson);
         const ctx = contextUri || undefined;
         const visibleIds = [];
+        let uiMutated = false;
         for (const item of contextItems.values()) {
           if (!item._registered && !item._inSubmenu) continue;
+          const beforeName = item._name;
+          const beforeDisabled = item._disabled;
           try {
             if (item._shouldAdd(uris, undefined, ctx)) visibleIds.push(item._id);
           } catch (e) {
             console.error(`ContextMenu shouldAdd error on '${item._name}':`, e);
           }
+          if (item._name !== beforeName || item._disabled !== beforeDisabled) uiMutated = true;
         }
         for (const sub of contextSubMenus.values()) {
           if (!sub._registered) continue;
+          const beforeName = sub._name;
           try {
             if (sub._shouldAdd(uris, undefined, ctx)) visibleIds.push(sub._id);
           } catch (_) {}
+          if (sub._name !== beforeName) uiMutated = true;
         }
+        if (uiMutated) pushUiSnapshot();
         return JSON.stringify(visibleIds);
       },
       triggerContextMenu(id, urisJson, contextUri) {
@@ -2076,6 +3095,21 @@
           if (typeof node.onchange === "function") node.onchange(cev);
           node.dispatchEvent(cev);
         }
+      },
+      closeModal() {
+        unmountActiveModal();
+      },
+      semanticDomClick(targetKey) {
+        let el = null;
+        if (targetKey === "control-button-skip-back") el = semanticSkipBack;
+        else if (targetKey === "control-button-playpause") el = semanticPlayPause;
+        else if (targetKey === "control-button-skip-forward") el = semanticSkipForward;
+        else el = virtualBody.querySelector(String(targetKey || ""));
+        if (el && typeof el.click === "function") el.click();
+      },
+      updateSettingField(settingsId, fieldId, valueJson) {
+        const sec = settingsSections.get(String(settingsId || ""));
+        if (sec) sec._applyUpdate(String(fieldId || ""), valueJson);
       },
       resolveCosmosRequest(reqId, ok, payloadJson) {
         const pending = pendingCosmos.get(reqId);

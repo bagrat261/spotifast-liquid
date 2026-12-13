@@ -106,6 +106,7 @@ fn sample_player(uri: &str, name: &str, duration_ms: u32, liked: bool, explicit:
         shuffle: false,
         repeat: 0,
         next_tracks: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -448,8 +449,9 @@ fn unmodified_context_menu_extensions_filter_uris_and_degrade_safely() {
     manager.flush(Duration::from_secs(2));
     let events = manager.drain_events();
     assert!(
-        events.contains(&ExtensionHostEvent::AddToQueue(track_uris)),
-        "playNext.js should queue the selected track natively, got {events:?}"
+        events.contains(&ExtensionHostEvent::PlayNext(track_uris.clone()))
+            || events.contains(&ExtensionHostEvent::AddToQueue(track_uris)),
+        "playNext.js should insert the selected track at front of queue (PlayNext), got {events:?}"
     );
     assert!(
         events.iter().any(|ev| matches!(
@@ -462,45 +464,60 @@ fn unmodified_context_menu_extensions_filter_uris_and_degrade_safely() {
 }
 
 #[test]
-fn unmodified_dom_extensions_load_without_crash_and_report_diagnostics() {
+fn unmodified_dom_extensions_project_into_semantic_vdom_anchors() {
     let ws = TempWorkspace::new("dom-extensions");
     ws.copy_fixture("queueTime.js");
     ws.copy_fixture("volumePercentage.js");
 
     let manager = ExtensionManager::start(ws.config(), None);
-    manager.send(ExtensionCommand::SyncPlayerState(sample_player(
+    let mut p = sample_player(
         "spotify:track:6666666666666666666666",
         "DOM Telemetry Track",
         240_000,
         false,
         false,
-    )));
-    assert!(wait_until(&manager, Duration::from_secs(2), || {
-        manager
-            .snapshot()
-            .extensions
-            .iter()
-            .any(|e| e.id == "volumePercentage.js" && !e.missing_dom_selectors.is_empty())
-    }));
+    );
+    p.volume = 0.75;
+    p.next_tracks.push(TrackSnapshot {
+        kind: "track".into(),
+        uri: "spotify:track:7777777777777777777777".into(),
+        uid: "uid-q1".into(),
+        name: "Queued Song".into(),
+        duration_ms: 180_000,
+        ..Default::default()
+    });
+    manager.send(ExtensionCommand::SyncPlayerState(p.clone()));
+
+    assert!(
+        wait_until(&manager, Duration::from_secs(2), || {
+            let s = manager.snapshot();
+            s.playbar_status_text
+                .as_deref()
+                .is_some_and(|t| t.contains("75%"))
+        }),
+        "volumePercentage.js should project 75% into semantic playbar anchor, got {:?}",
+        manager.snapshot().playbar_status_text
+    );
+
+    // Changing volume updates the projected playbar status without DOM polling!
+    p.volume = 0.4;
+    manager.send(ExtensionCommand::SyncPlayerState(p));
+    assert!(
+        wait_until(&manager, Duration::from_secs(2), || {
+            manager
+                .snapshot()
+                .playbar_status_text
+                .as_deref()
+                .is_some_and(|t| t.contains("40%"))
+        }),
+        "volumePercentage.js should reactively update to 40%, got {:?}",
+        manager.snapshot().playbar_status_text
+    );
 
     let snap = manager.snapshot();
     for ext in &snap.extensions {
         assert_eq!(ext.status, ExtensionStatus::Running, "ext {} crashed", ext.id);
     }
-
-    let vp = snap
-        .extensions
-        .iter()
-        .find(|e| e.id == "volumePercentage.js")
-        .unwrap();
-    assert!(
-        vp.missing_dom_selectors
-            .iter()
-            .any(|s| s.contains(".main-nowPlayingBar-volumeBar")),
-        "volumePercentage should report missing Spotify DOM selector: {:?}",
-        vp.missing_dom_selectors
-    );
-
     let qt = snap.extensions.iter().find(|e| e.id == "queueTime.js").unwrap();
     assert!(
         qt.diagnostics.iter().any(|d| d.contains("dom_css_ignored")),

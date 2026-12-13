@@ -1855,6 +1855,52 @@ impl App {
             }
         };
 
+        let current_page_path = match self.page() {
+            Page::Home => "/".into(),
+            Page::TopSongs => "/top-songs".into(),
+            Page::NewReleases => "/new-releases".into(),
+            Page::Search => "/search".into(),
+            Page::LikedSongs => "/collection/tracks".into(),
+            Page::Albums => "/collection/albums".into(),
+            Page::Artists => "/collection/artists".into(),
+            Page::Podcasts => "/collection/podcasts".into(),
+            Page::Episodes => "/collection/episodes".into(),
+            Page::Playlist(id) => format!("/playlist/{id}"),
+            Page::Album(id) => format!("/album/{id}"),
+            Page::Artist(id) => format!("/artist/{id}"),
+            Page::Show(id) => format!("/show/{id}"),
+            Page::Radio(seed) => format!("/station/{seed}"),
+            Page::Queue => "/queue".into(),
+            Page::Settings => "/settings".into(),
+        };
+
+        let mut liked_uris: Vec<String> = self
+            .saved
+            .iter()
+            .filter_map(|(uri, saved)| if *saved { Some(uri.clone()) } else { None })
+            .take(500)
+            .collect();
+        liked_uris.sort();
+
+        let hex = |c: egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+        let p = self.palette;
+        let mut theme_colors = std::collections::BTreeMap::new();
+        theme_colors.insert("--spice-text".into(), hex(p.text));
+        theme_colors.insert("--spice-subtext".into(), hex(p.secondary));
+        theme_colors.insert("--spice-main".into(), hex(p.window));
+        theme_colors.insert("--spice-sidebar".into(), hex(p.panel));
+        theme_colors.insert("--spice-player".into(), hex(p.panel));
+        theme_colors.insert("--spice-card".into(), hex(p.surface));
+        theme_colors.insert("--spice-shadow".into(), hex(p.shadow));
+        theme_colors.insert("--spice-selected-row".into(), hex(p.surface_hover));
+        theme_colors.insert("--spice-button".into(), hex(p.accent));
+        theme_colors.insert("--spice-button-active".into(), hex(p.accent_hover));
+        theme_colors.insert("--spice-button-disabled".into(), hex(p.dim));
+        theme_colors.insert("--spice-tab-active".into(), hex(p.surface_active));
+        theme_colors.insert("--spice-notification".into(), hex(p.overlay));
+        theme_colors.insert("--spice-notification-error".into(), hex(p.danger));
+        theme_colors.insert("--spice-misc".into(), hex(p.outline));
+
         PlayerSnapshot {
             track,
             context_uri: self
@@ -1870,6 +1916,10 @@ impl App {
             shuffle,
             repeat,
             next_tracks,
+            prev_tracks: Vec::new(),
+            liked_uris,
+            current_page_path,
+            theme_colors,
         }
     }
 
@@ -1948,8 +1998,64 @@ impl App {
                         });
                     }
                 }
+                ExtensionHostEvent::PlayNext(uris) => {
+                    if !uris.is_empty() {
+                        if self.queue_locally_reorderable() {
+                            let items: Vec<PlayableItem> = uris
+                                .into_iter()
+                                .map(|uri| {
+                                    let id = uri.rsplit(':').next().map(str::to_string);
+                                    PlayableItem::Track(crate::api::models::Track {
+                                        id,
+                                        uri,
+                                        ..Default::default()
+                                    })
+                                })
+                                .collect();
+                            self.actions.push(Action::PlayNext { items });
+                        } else {
+                            self.actions.push(Action::QueueMany {
+                                songs: uris.into_iter().map(|u| (u.clone(), u)).collect(),
+                            });
+                        }
+                    }
+                }
+                ExtensionHostEvent::ClearQueue => {
+                    if self.queue_locally_reorderable() && !self.manual_queue.is_empty() {
+                        let rows: Vec<(usize, String)> = self
+                            .manual_queue
+                            .iter()
+                            .enumerate()
+                            .map(|(i, u)| (i, u.clone()))
+                            .collect();
+                        self.actions.push(Action::RemoveFromQueue { rows });
+                    }
+                }
+                ExtensionHostEvent::RemoveFromQueue(uris) => {
+                    if self.queue_locally_reorderable() && !uris.is_empty() {
+                        let set: std::collections::HashSet<&str> =
+                            uris.iter().map(String::as_str).collect();
+                        let rows: Vec<(usize, String)> = self
+                            .manual_queue
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, u)| set.contains(u.as_str()))
+                            .map(|(i, u)| (i, u.clone()))
+                            .collect();
+                        if !rows.is_empty() {
+                            self.actions.push(Action::RemoveFromQueue { rows });
+                        }
+                    }
+                }
                 ExtensionHostEvent::CopyToClipboard(text) => {
                     self.actions.push(Action::CopyText(text));
+                }
+                ExtensionHostEvent::NavigateHistory(delta) => {
+                    if delta < 0 {
+                        self.actions.push(Action::Back);
+                    } else if delta > 0 {
+                        self.actions.push(Action::Forward);
+                    }
                 }
                 ExtensionHostEvent::Navigate(path) => {
                     let trimmed = path.trim();
@@ -1966,6 +2072,8 @@ impl App {
                     } else if let Some(id) = trimmed.strip_prefix("/track/") {
                         self.actions
                             .push(Action::OpenLink(format!("spotify:track:{id}")));
+                    } else if trimmed == "/search" || trimmed.starts_with("/search/") {
+                        self.actions.push(Action::Open(Page::Search));
                     } else if trimmed == "/collection/tracks" {
                         self.actions.push(Action::Open(Page::LikedSongs));
                     } else if trimmed == "/queue" {
@@ -2000,7 +2108,10 @@ impl App {
                     || prev.repeat != snap.repeat
                     || prev.muted != snap.muted
                     || (prev.volume - snap.volume).abs() > 0.005
-                    || prev.next_tracks.len() != snap.next_tracks.len();
+                    || prev.next_tracks.len() != snap.next_tracks.len()
+                    || prev.current_page_path != snap.current_page_path
+                    || prev.liked_uris.len() != snap.liked_uris.len()
+                    || prev.theme_colors != snap.theme_colors;
                 let progress_due =
                     !snap.is_paused && prev.position_ms != snap.position_ms && at.elapsed() >= Duration::from_millis(400);
                 state_changed || progress_due
@@ -2069,6 +2180,17 @@ impl App {
                         payload_json,
                     },
                     ExtensionUiAction::CloseModal => ExtensionCommand::CloseModal,
+                    ExtensionUiAction::UpdateSettingField {
+                        ext_id,
+                        settings_id,
+                        field_id,
+                        value_json,
+                    } => ExtensionCommand::UpdateSettingField {
+                        ext_id,
+                        settings_id,
+                        field_id,
+                        value_json,
+                    },
                     ExtensionUiAction::SetEnabled { ext_id, enabled } => {
                         ExtensionCommand::SetExtensionEnabled { ext_id, enabled }
                     }
@@ -13930,6 +14052,12 @@ impl App {
                 }
             }
             Action::Previous => {
+                #[cfg(feature = "extensions")]
+                if let Some(manager) = &self.extensions {
+                    manager.send(crate::extensions::ExtensionCommand::SemanticDomClick(
+                        "control-button-skip-back".into(),
+                    ));
+                }
                 self.resume_load = None;
                 // Next names its expected destination so the row moves before
                 // the engine does. Previous has no forward queue row to name;

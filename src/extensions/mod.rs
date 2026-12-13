@@ -118,6 +118,14 @@ pub struct PlayerSnapshot {
     /// 0 = Off, 1 = Context, 2 = Track
     pub repeat: u8,
     pub next_tracks: Vec<TrackSnapshot>,
+    #[serde(default)]
+    pub prev_tracks: Vec<TrackSnapshot>,
+    #[serde(default)]
+    pub liked_uris: Vec<String>,
+    #[serde(default)]
+    pub current_page_path: String,
+    #[serde(default)]
+    pub theme_colors: BTreeMap<String, String>,
 }
 
 /// UI button registered via `Spicetify.Topbar.Button`.
@@ -231,6 +239,8 @@ pub enum VirtualFormWidget {
         value: String,
         #[serde(default)]
         placeholder: String,
+        #[serde(default)]
+        multiline: bool,
     },
     Slider {
         node_id: u64,
@@ -254,6 +264,50 @@ pub enum VirtualFormWidget {
         #[serde(default)]
         options: Vec<VirtualSelectOption>,
     },
+    Table {
+        node_id: u64,
+        #[serde(default)]
+        rows: Vec<Vec<String>>,
+    },
+}
+
+/// Declarative setting field registered via `Spicetify.SettingsSection` (`spcr-settings`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UiSettingFieldKind {
+    Button {
+        button_text: String,
+    },
+    Toggle {
+        value: bool,
+    },
+    Input {
+        value: String,
+        #[serde(default)]
+        placeholder: String,
+    },
+    Dropdown {
+        value: String,
+        options: Vec<String>,
+    },
+}
+
+/// One field inside an extension's `Spicetify.SettingsSection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSettingField {
+    pub id: String,
+    pub description: String,
+    #[serde(flatten)]
+    pub kind: UiSettingFieldKind,
+}
+
+/// Declarative settings panel registered by an extension via `Spicetify.SettingsSection`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSettingsSection {
+    pub ext_id: String,
+    pub settings_id: String,
+    pub name: String,
+    pub fields: Vec<UiSettingField>,
 }
 
 fn default_slider_max() -> f64 {
@@ -301,6 +355,7 @@ pub struct ExtensionDescriptor {
     pub shortcut_count: usize,
     pub granted_permissions: Vec<String>,
     pub requested_permissions: Vec<String>,
+    pub missing_apis: Vec<String>,
     pub missing_dom_selectors: Vec<String>,
     pub diagnostics: Vec<String>,
     pub console_tail: Vec<String>,
@@ -327,7 +382,10 @@ pub struct ExtensionUiSnapshot {
     pub menu_submenus: Vec<UiMenuSubMenu>,
     pub context_items: Vec<UiContextMenuItem>,
     pub context_submenus: Vec<UiContextMenuSubMenu>,
+    pub settings_sections: Vec<UiSettingsSection>,
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    pub playbar_status_text: Option<String>,
+    pub queue_header_badge: Option<String>,
     pub active_modal: Option<UiModalState>,
     pub context_eval: Option<ContextMenuEvalCache>,
 }
@@ -401,6 +459,13 @@ pub enum ExtensionCommand {
         payload_json: String,
     },
     CloseModal,
+    SemanticDomClick(String),
+    UpdateSettingField {
+        ext_id: String,
+        settings_id: String,
+        field_id: String,
+        value_json: String,
+    },
     SetExtensionEnabled {
         ext_id: String,
         enabled: bool,
@@ -442,8 +507,12 @@ pub enum ExtensionHostEvent {
     SetHeart { saved: bool, uri: String },
     PlayUri(String),
     AddToQueue(Vec<String>),
+    PlayNext(Vec<String>),
+    ClearQueue,
+    RemoveFromQueue(Vec<String>),
     CopyToClipboard(String),
     Navigate(String),
+    NavigateHistory(i8),
     ShowNotification {
         ext_id: String,
         message: String,
@@ -485,6 +554,12 @@ pub enum ExtensionUiAction {
         payload_json: String,
     },
     CloseModal,
+    UpdateSettingField {
+        ext_id: String,
+        settings_id: String,
+        field_id: String,
+        value_json: String,
+    },
     SetEnabled {
         ext_id: String,
         enabled: bool,

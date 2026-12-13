@@ -24,6 +24,8 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
             theme::bold(28.0),
             palette.text,
         );
+        #[cfg(feature = "extensions")]
+        super::extensions::queue_header_badge(app, ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if save_button(ui, &palette, offer_save, app.locale) {
                 app.actions.push(Action::SaveQueueAsPlaylist);
@@ -104,6 +106,8 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         if save {
             app.actions.push(Action::SaveQueueAsPlaylist);
         }
+        #[cfg(feature = "extensions")]
+        super::extensions::queue_header_badge(app, ui);
         ui.add_space(8.0);
         // Lazy load recents when tab becomes visible.
         if app.queue_tab == QueueTab::Recents
