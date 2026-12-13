@@ -1,0 +1,1969 @@
+{
+  "total_analyzed": 36,
+  "tier_distribution": {
+    "Tier C (Needs Optional WebView)": 12,
+    "Tier A (Native Direct Compatible)": 10,
+    "Tier B (Partial / Degraded Native)": 8,
+    "Tier D (Unsupported DOM/WebAudio Patcher)": 6
+  },
+  "spicetify_namespace_frequency": {
+    "Player": 24,
+    "Platform": 24,
+    "showNotification": 15,
+    "CosmosAsync": 13,
+    "URI": 13,
+    "LocalStorage": 12,
+    "React": 12,
+    "Locale": 11,
+    "PopupModal": 11,
+    "ContextMenu": 10,
+    "ReactDOM": 10,
+    "Menu": 9,
+    "SVGIcons": 9,
+    "GraphQL": 8,
+    "Queue": 7,
+    "ReactComponent": 5,
+    "Tippy": 5,
+    "TippyProps": 5,
+    "Topbar": 5,
+    "Playbar": 5,
+    "Mousetrap": 4,
+    "addToQueue": 3,
+    "Events": 2,
+    "Config": 2,
+    "Keyboard": 2,
+    "extractColorPreset": 1,
+    "test": 1,
+    "RemoteConfigResolver": 1
+  },
+  "web_api_frequency": {
+    "setTimeout/setInterval": 35,
+    "document.head/style": 16,
+    "fetch": 10,
+    "localStorage": 7,
+    "Canvas": 5,
+    "window.open": 2,
+    "WebSocket": 1,
+    "navigator.clipboard": 1
+  },
+  "top_css_variables": {
+    "--spice-text": 16,
+    "--spice-rgb-shadow": 11,
+    "--spice-rgb-text": 10,
+    "--spice-subtext": 6,
+    "--spice-button": 6,
+    "--spice-button-disabled": 6,
+    "--spice-card": 5,
+    "--spice-main-elevated": 3,
+    "--spice-custom-link-hover": 3,
+    "--spice-custom-success": 3,
+    "--spice-player": 2,
+    "--spice-highlight-elevated": 2,
+    "--spice-rgb-selected-row": 2,
+    "--spice-main": 1,
+    "--spice-custom-main-secondary": 1,
+    "--spice-notification-error": 1,
+    "--spice-shadow": 1,
+    "--spice-button-active": 1,
+    "--spice-rgb-player": 1,
+    "--spice-sidebar": 1,
+    "--spice-background": 1
+  },
+  "top_spotify_dom_selectors": {
+    "[data-testid=": 3,
+    ".main-trackCreditsModal-header": 3,
+    "h1.main-type-alto": 3,
+    ".main-nowPlayingBar-left": 2,
+    ".Root__main-view h1": 1,
+    ".Root__main-view h2": 1,
+    ".Root__main-view h3": 1,
+    ".Root__main-view a": 1,
+    ".Root__main-view .main-entityHeader-background": 1,
+    ".Root__main-view img": 1,
+    ".main-yourLibraryX-navLinkActive": 1,
+    ".main-skipBackButton-button": 1,
+    ".player-controls__left > button[data-encore-id=": 1,
+    ".main-nowPlayingBar-volumeBar": 1,
+    ".main-nowPlayingBar-volumeBar > button": 1,
+    "div.main-nowPlayingBar-volumeBar > button": 1,
+    ".Root__top-container": 1,
+    ".Root__now-playing-bar": 1,
+    ".main-nowPlayingBar-container, [data-testid=": 1,
+    "div.main-nowPlayingWidget-trackInfo.main-trackInfo-container": 1,
+    ".Root__nav-bar": 1,
+    ".main-rootlist-topSentinel": 1,
+    ".main-nowPlayingWidget-nowPlaying": 1,
+    ".main-nowPlayingBar-extraControls": 1,
+    ".main-nowPlayingBar-right": 1
+  },
+  "extensions": [
+    {
+      "name": "cli/autoSkipExplicit.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\autoSkipExplicit.js",
+      "bytes": 977,
+      "sha256": "86793667d2ad8ab4461e553102f27edfca3ed51927aee9838a7f2e96b36dfe38",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "Events",
+        "LocalStorage",
+        "Menu",
+        "Player",
+        "Queue"
+      ],
+      "top_members": [
+        "Events.webpackLoaded",
+        "LocalStorage.get",
+        "Menu.Item",
+        "LocalStorage.set",
+        "Player.addEventListener",
+        "Player.data",
+        "Player.next"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "cli/autoSkipVideo.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\autoSkipVideo.js",
+      "bytes": 534,
+      "sha256": "bde4553b6303b17dd6ef17f22649bba977d14096fe8060204a0329a46afe3cb9",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "Player",
+        "Queue"
+      ],
+      "top_members": [
+        "Player.addEventListener",
+        "Player.data",
+        "Player.next"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "cli/bookmark.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\bookmark.js",
+      "bytes": 19542,
+      "sha256": "67160641144807a30d7c4b70957b4bf1a41b7f64b333c4aa019014c3adb4cd65",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "GraphQL",
+        "Locale",
+        "Platform",
+        "Player",
+        "React",
+        "ReactComponent",
+        "ReactDOM",
+        "SVGIcons",
+        "Tippy",
+        "TippyProps",
+        "Topbar",
+        "URI",
+        "showNotification"
+      ],
+      "top_members": [
+        "URI.Type",
+        "Platform.History",
+        "URI.fromString",
+        "GraphQL.Definitions",
+        "GraphQL.Request",
+        "Locale.getLocale",
+        "SVGIcons.x",
+        "Topbar.Button",
+        "ReactDOM.render",
+        "React.createElement",
+        "ReactComponent.MenuItem",
+        "Player.data"
+      ],
+      "dom_selectors": [
+        ".Root__main-view h1",
+        ".Root__main-view h2",
+        ".Root__main-view h3",
+        ".Root__main-view a",
+        ".Root__main-view .main-entityHeader-background",
+        ".Root__main-view img"
+      ],
+      "spotify_dom_selectors": [
+        ".Root__main-view h1",
+        ".Root__main-view h2",
+        ".Root__main-view h3",
+        ".Root__main-view a",
+        ".Root__main-view .main-entityHeader-background",
+        ".Root__main-view img"
+      ],
+      "created_tags": [
+        "div",
+        "option",
+        "select",
+        "style",
+        "ul"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-subtext",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "cli/fullAppDisplay.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\fullAppDisplay.js",
+      "bytes": 28919,
+      "sha256": "5930a113ec4407e11c358eaa8af21d470adb37386d06c42560a9d7e742ded968",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "Config",
+        "GraphQL",
+        "Keyboard",
+        "LocalStorage",
+        "Locale",
+        "Mousetrap",
+        "Platform",
+        "Player",
+        "PopupModal",
+        "React",
+        "ReactDOM",
+        "SVGIcons",
+        "Topbar"
+      ],
+      "top_members": [
+        "Platform.PlayerAPI",
+        "Player.addEventListener",
+        "Player.removeEventListener",
+        "Player.getHeart",
+        "Platform.History",
+        "Player.seek",
+        "Player.formatTime",
+        "Player.data",
+        "LocalStorage.set",
+        "Player.getProgress",
+        "Player.isPlaying",
+        "Player.back"
+      ],
+      "dom_selectors": [
+        "full-app-display",
+        "a[href="
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "div",
+        "style"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-button",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "Canvas",
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "cli/keyboardShortcut.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\keyboardShortcut.js",
+      "bytes": 11846,
+      "sha256": "218da325d55f0f5f299083027d73f01e9152f137c1e85dfc23bd3846e4f2c87f",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "Keyboard",
+        "Mousetrap",
+        "Platform",
+        "Player"
+      ],
+      "top_members": [
+        "Platform.History",
+        "CosmosAsync.post",
+        "Player.setVolume",
+        "Player.getVolume",
+        "Player.toggleHeart",
+        "Player.back",
+        "Player.next",
+        "Mousetrap.bind",
+        "Keyboard.ValidKey",
+        "Keyboard.KEYS"
+      ],
+      "dom_selectors": [
+        ".main-yourLibraryX-navLinkActive",
+        "[aria-describedby="
+      ],
+      "spotify_dom_selectors": [
+        ".main-yourLibraryX-navLinkActive"
+      ],
+      "created_tags": [
+        "div",
+        "span"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-button-disabled",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "uses Spicetify.CosmosAsync/GraphQL; queries 1 Spotify DOM selector(s)"
+    },
+    {
+      "name": "cli/loopyLoop.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\loopyLoop.js",
+      "bytes": 23338,
+      "sha256": "4b5704b53b0f258ebfba4b553f18ebb0b0d4e822bd2d0b8fa77ea7af042bad9a",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "LocalStorage",
+        "Playbar",
+        "Player",
+        "showNotification"
+      ],
+      "top_members": [
+        "Player.data",
+        "Player.seek",
+        "Player.getDuration",
+        "Player.addEventListener",
+        "Player.getProgressPercent",
+        "Player.getRepeat",
+        "LocalStorage.set",
+        "LocalStorage.get",
+        "Player.back",
+        "Player.next",
+        "Playbar.Button"
+      ],
+      "dom_selectors": [
+        "[data-testid=",
+        ".playback-progressbar-container"
+      ],
+      "spotify_dom_selectors": [
+        "[data-testid="
+      ],
+      "created_tags": [
+        "button",
+        "div",
+        "li",
+        "style"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-main-elevated",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "queries 1 Spotify DOM selector(s)"
+    },
+    {
+      "name": "cli/popupLyrics.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\popupLyrics.js",
+      "bytes": 43840,
+      "sha256": "bfc2ce93036f089e86046dc0bdfbbedb4e3284cf34b6f1ed6e21fe9932a65a7f",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "Config",
+        "PopupModal",
+        "SVGIcons",
+        "Topbar",
+        "URI"
+      ],
+      "top_members": [
+        "Config.version",
+        "SVGIcons.check",
+        "Topbar.Button",
+        "URI.isTrack",
+        "URI.isLocalTrack",
+        "PopupModal.display"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "button",
+        "canvas",
+        "div",
+        "h2",
+        "input",
+        "span",
+        "style",
+        "video"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "Canvas",
+        "document.head/style",
+        "fetch",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "requires HTML5 Canvas overlay"
+    },
+    {
+      "name": "cli/shuffle+.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\shuffle+.js",
+      "bytes": 19521,
+      "sha256": "99d9a57f0c6878153e8aeaed30c879570e92e3096bdf8e389680db27fcc5f255",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "GraphQL",
+        "LocalStorage",
+        "Locale",
+        "Menu",
+        "Platform",
+        "Playbar",
+        "Player",
+        "PopupModal",
+        "SVGIcons",
+        "URI",
+        "showNotification"
+      ],
+      "top_members": [
+        "URI.fromString",
+        "GraphQL.Request",
+        "Platform.PlayerAPI",
+        "Platform.History",
+        "ContextMenu.Item",
+        "LocalStorage.set",
+        "GraphQL.Definitions",
+        "Locale.getLocale",
+        "CosmosAsync.get",
+        "LocalStorage.get",
+        "SVGIcons.check",
+        "PopupModal.display"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-button-disabled",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "uses Spicetify.CosmosAsync/GraphQL"
+    },
+    {
+      "name": "cli/trashbin.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\trashbin.js",
+      "bytes": 13061,
+      "sha256": "8f3fe503226ba82b281c07d50a39b08a8f53ff8f5d0dd5e9476edd62c927e14c",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "LocalStorage",
+        "Menu",
+        "Platform",
+        "Playbar",
+        "Player",
+        "PopupModal",
+        "Queue",
+        "SVGIcons",
+        "URI",
+        "showNotification"
+      ],
+      "top_members": [
+        "URI.Type",
+        "Player.data",
+        "URI.fromString",
+        "Player.next",
+        "LocalStorage.set",
+        "SVGIcons.check",
+        "LocalStorage.get",
+        "Menu.Item",
+        "PopupModal.display",
+        "Playbar.Widget",
+        "Player.addEventListener",
+        "Player.removeEventListener"
+      ],
+      "dom_selectors": [
+        "[data-testid=",
+        ".main-skipBackButton-button",
+        ".player-controls__left > button[data-encore-id="
+      ],
+      "spotify_dom_selectors": [
+        "[data-testid=",
+        ".main-skipBackButton-button",
+        ".player-controls__left > button[data-encore-id="
+      ],
+      "created_tags": [
+        "div",
+        "h2",
+        "input",
+        "style"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-player",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "mutates Spotify DOM (3 internal selectors)"
+    },
+    {
+      "name": "cli/webnowplaying.js",
+      "category": "Official CLI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\cli\\Extensions\\webnowplaying.js",
+      "bytes": 12741,
+      "sha256": "8659b5e9f72b59664ae7541749fd482a8a9f59f4945f85ecaecbb97a78132c11",
+      "repo_url": "https://github.com/spicetify/cli.git",
+      "repo_commit": "1246195f8ea5d3c4d4233643e81422cff7a54c23",
+      "license": "LGPL-2.1",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "Platform",
+        "Player"
+      ],
+      "top_members": [
+        "Player.toggleHeart",
+        "Platform.LibraryAPI",
+        "Player.addEventListener",
+        "Player.togglePlay",
+        "Player.next",
+        "Player.back",
+        "Player.seek",
+        "Player.setVolume",
+        "Player.toggleRepeat",
+        "Player.toggleShuffle",
+        "Player.data",
+        "Player.getProgress"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "WebSocket",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "uses Spicetify.CosmosAsync/GraphQL; uses external network fetch/WebSocket (blocked by default sandbox policy)"
+    },
+    {
+      "name": "daksh2k/playNext.js",
+      "category": "Queue/Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\daksh2k-spicetify-stuff\\Extensions\\playNext.js",
+      "bytes": 6507,
+      "sha256": "feb22d110f8b018ae4484a3670945a16dd633512c877eff9824ac2a1556463a1",
+      "repo_url": "https://github.com/daksh2k/Spicetify-stuff.git",
+      "repo_commit": "c53c30ab246ff32673bef24527e1a62fd935c7bf",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "GraphQL",
+        "Locale",
+        "Platform",
+        "Player",
+        "Queue",
+        "URI",
+        "addToQueue",
+        "showNotification"
+      ],
+      "top_members": [
+        "URI.Type",
+        "URI.fromString",
+        "GraphQL.Definitions",
+        "GraphQL.Request",
+        "Locale.getLocale",
+        "Platform.PlayerAPI",
+        "Platform.AuthorizationAPI",
+        "CosmosAsync.get",
+        "Player.getShuffle",
+        "ContextMenu.Item"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "fetch",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "uses Spicetify.CosmosAsync/GraphQL; uses external network fetch/WebSocket (blocked by default sandbox policy)"
+    },
+    {
+      "name": "daksh2k/volumePercentage.js",
+      "category": "UI/Volume",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\daksh2k-spicetify-stuff\\Extensions\\volumePercentage.js",
+      "bytes": 1055,
+      "sha256": "6d7d77ee108b7fda99933f9f0843a45f632471d124f8aa52750d7272f6ff9011",
+      "repo_url": "https://github.com/daksh2k/Spicetify-stuff.git",
+      "repo_commit": "c53c30ab246ff32673bef24527e1a62fd935c7bf",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Platform",
+        "Player"
+      ],
+      "top_members": [
+        "Platform.PlaybackAPI"
+      ],
+      "dom_selectors": [
+        ".main-nowPlayingBar-volumeBar"
+      ],
+      "spotify_dom_selectors": [
+        ".main-nowPlayingBar-volumeBar"
+      ],
+      "created_tags": [
+        "span"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "queries 1 Spotify DOM selector(s)"
+    },
+    {
+      "name": "daksh2k/savePlaylists.js",
+      "category": "Library",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\daksh2k-spicetify-stuff\\Extensions\\savePlaylists.js",
+      "bytes": 10898,
+      "sha256": "9eedf1bf5f0fb375ee8d2b019347b6620c490228994a641e7a97935a3e38dba4",
+      "repo_url": "https://github.com/daksh2k/Spicetify-stuff.git",
+      "repo_commit": "c53c30ab246ff32673bef24527e1a62fd935c7bf",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "Platform",
+        "URI",
+        "showNotification"
+      ],
+      "top_members": [
+        "Platform.PlaylistAPI",
+        "URI.Type",
+        "CosmosAsync.post",
+        "ContextMenu.Item",
+        "Platform.AuthorizationAPI",
+        "URI.fromString",
+        "CosmosAsync.get",
+        "Platform.RootlistAPI"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "canvas",
+        "textarea"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "Canvas",
+        "fetch",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "requires HTML5 Canvas overlay"
+    },
+    {
+      "name": "daksh2k/auto-skip",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\daksh2k-spicetify-stuff\\Extensions\\auto-skip\\dist\\autoSkip.js",
+      "bytes": 6636,
+      "sha256": "fbcec374bbef4eaf66d9a197c6bd83df16795fc379e3318580913b9f9d384bf6",
+      "repo_url": "https://github.com/daksh2k/Spicetify-stuff.git",
+      "repo_commit": "c53c30ab246ff32673bef24527e1a62fd935c7bf",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "GraphQL",
+        "Locale",
+        "Menu",
+        "Platform",
+        "Player",
+        "React",
+        "ReactDOM",
+        "addToQueue",
+        "showNotification"
+      ],
+      "top_members": [
+        "Platform.PlayerAPI",
+        "Platform.AuthorizationAPI",
+        "GraphQL.Definitions",
+        "GraphQL.Request",
+        "Locale.getLocale",
+        "CosmosAsync.get",
+        "Player.next",
+        "Menu.Item",
+        "Player.addEventListener",
+        "Menu.SubMenu"
+      ],
+      "dom_selectors": [
+        ".main-nowPlayingBar-volumeBar > button"
+      ],
+      "spotify_dom_selectors": [
+        ".main-nowPlayingBar-volumeBar > button"
+      ],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "fetch",
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "daksh2k/full-screen",
+      "category": "Display",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\daksh2k-spicetify-stuff\\Extensions\\full-screen\\dist\\fullScreen.js",
+      "bytes": 311921,
+      "sha256": "4593b73ea5580fb8070c4a1f32492448e43f7887550d561a4c0bbb25eb3f257e",
+      "repo_url": "https://github.com/daksh2k/Spicetify-stuff.git",
+      "repo_commit": "c53c30ab246ff32673bef24527e1a62fd935c7bf",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "GraphQL",
+        "LocalStorage",
+        "Locale",
+        "Mousetrap",
+        "Platform",
+        "Player",
+        "Queue",
+        "React",
+        "ReactComponent",
+        "ReactDOM",
+        "SVGIcons",
+        "URI",
+        "extractColorPreset",
+        "showNotification",
+        "test"
+      ],
+      "top_members": [
+        "Player.data",
+        "Platform.History",
+        "URI.Type",
+        "Platform.PlayerAPI",
+        "Player.removeEventListener",
+        "Mousetrap.bind",
+        "Player.isPlaying",
+        "Mousetrap.unbind",
+        "Player.getProgress",
+        "Player.addEventListener",
+        "CosmosAsync.get",
+        "Player.formatTime"
+      ],
+      "dom_selectors": [
+        "dialog.fs-popup-modal",
+        "div.main-nowPlayingBar-volumeBar > button",
+        ".Root__top-container",
+        "fullScreen"
+      ],
+      "spotify_dom_selectors": [
+        "div.main-nowPlayingBar-volumeBar > button",
+        ".Root__top-container"
+      ],
+      "created_tags": [
+        "button",
+        "canvas",
+        "dialog",
+        "div",
+        "h2",
+        "main",
+        "style"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-button",
+        "--spice-main",
+        "--spice-rgb-text",
+        "--spice-subtext",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "Canvas",
+        "document.head/style",
+        "fetch",
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "tetrax10/seekSong.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\tetrax10-spicetify-extensions\\Seek-Song\\seekSong.js",
+      "bytes": 2635,
+      "sha256": "fca3ad20a64a4a55d103c4b92a24f57d8c6b51a6debd8c69047346d33e9e2e67",
+      "repo_url": "https://github.com/Tetrax-10/Spicetify-Extensions.git",
+      "repo_commit": "26c608469889a415534e29d5382b3039aed1d426",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Mousetrap",
+        "Player"
+      ],
+      "top_members": [
+        "Player.seek",
+        "Player.skipBack",
+        "Player.skipForward",
+        "Player.next",
+        "Player.getDuration",
+        "Mousetrap.bind",
+        "Player.increaseVolume",
+        "Player.decreaseVolume",
+        "Player.back"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "tetrax10/skipOrPlayLikedSongs.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\tetrax10-spicetify-extensions\\Skip-or-Play-Liked-Songs\\skipOrPlayLikedSongs.js",
+      "bytes": 5721,
+      "sha256": "8da01b8c59cdca580248368592d8d50c68d0c1da9ce1d8126123a6fbbf1f2c56",
+      "repo_url": "https://github.com/Tetrax-10/Spicetify-Extensions.git",
+      "repo_commit": "26c608469889a415534e29d5382b3039aed1d426",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "LocalStorage",
+        "Menu",
+        "Player",
+        "showNotification"
+      ],
+      "top_members": [
+        "Menu.Item",
+        "Player.next",
+        "Player.addEventListener",
+        "Player.removeEventListener",
+        "LocalStorage.get",
+        "LocalStorage.set",
+        "Player.data",
+        "Menu.SubMenu"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "tetrax10/sortByPlayCount.js",
+      "category": "Playlist",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\tetrax10-spicetify-extensions\\Sort-by-Play-Count\\sortByPlayCount.js",
+      "bytes": 53131,
+      "sha256": "e64d5fe0181f48a7f9457701c8a545269afb544a2fb385cec6c9bf279fbf9376",
+      "repo_url": "https://github.com/Tetrax-10/Spicetify-Extensions.git",
+      "repo_commit": "26c608469889a415534e29d5382b3039aed1d426",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "LocalStorage",
+        "Menu",
+        "Platform",
+        "Player",
+        "PopupModal",
+        "Queue",
+        "React",
+        "SVGIcons",
+        "Topbar",
+        "URI",
+        "showNotification"
+      ],
+      "top_members": [
+        "CosmosAsync.get",
+        "URI.fromString",
+        "ContextMenu.Item",
+        "Platform.PlaylistAPI",
+        "CosmosAsync.post",
+        "PopupModal.hide",
+        "PopupModal.display",
+        "Platform.RootlistAPI",
+        "LocalStorage.get",
+        "LocalStorage.set",
+        "SVGIcons.check",
+        "Menu.Item"
+      ],
+      "dom_selectors": [
+        ".popup-row .inputbox",
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto"
+      ],
+      "spotify_dom_selectors": [
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto"
+      ],
+      "created_tags": [
+        "a",
+        "div"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-button",
+        "--spice-button-disabled",
+        "--spice-custom-link-hover",
+        "--spice-custom-success",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "fetch",
+        "setTimeout/setInterval",
+        "window.open"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "tetrax10/spotifyGenres.js",
+      "category": "Metadata",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\tetrax10-spicetify-extensions\\Spotify-Genres\\spotifyGenres.js",
+      "bytes": 24726,
+      "sha256": "eea8c5ac1b91f23f12453cb4c2bd65cc4fe86323512d7b151131054ed3869e21",
+      "repo_url": "https://github.com/Tetrax-10/Spicetify-Extensions.git",
+      "repo_commit": "26c608469889a415534e29d5382b3039aed1d426",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "LocalStorage",
+        "Platform",
+        "Playbar",
+        "Player",
+        "PopupModal",
+        "URI"
+      ],
+      "top_members": [
+        "Player.data",
+        "Platform.History",
+        "CosmosAsync.get",
+        "Player.addEventListener",
+        "PopupModal.hide",
+        "LocalStorage.get",
+        "LocalStorage.set",
+        "PopupModal.display",
+        "URI.fromString",
+        "Playbar.Widget"
+      ],
+      "dom_selectors": [
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto",
+        ".genre-container"
+      ],
+      "spotify_dom_selectors": [
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto"
+      ],
+      "created_tags": [
+        "a",
+        "div"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-button",
+        "--spice-button-disabled",
+        "--spice-custom-link-hover",
+        "--spice-custom-main-secondary",
+        "--spice-custom-success",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-subtext",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "fetch",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "mutates Spotify DOM (2 internal selectors)"
+    },
+    {
+      "name": "tetrax10/spotifyBackup.js",
+      "category": "Library",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\tetrax10-spicetify-extensions\\Spotify-Backup\\spotifyBackup.js",
+      "bytes": 19435,
+      "sha256": "75562d4df29943bba87b965ecea5332f2883574637ef93f201ff3849ec538b24",
+      "repo_url": "https://github.com/Tetrax-10/Spicetify-Extensions.git",
+      "repo_commit": "26c608469889a415534e29d5382b3039aed1d426",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "CosmosAsync",
+        "LocalStorage",
+        "Menu",
+        "Platform",
+        "PopupModal",
+        "React",
+        "SVGIcons",
+        "showNotification"
+      ],
+      "top_members": [
+        "PopupModal.hide",
+        "PopupModal.display",
+        "CosmosAsync.get",
+        "Platform.RootlistAPI",
+        "Platform.ClipboardAPI",
+        "LocalStorage.get",
+        "LocalStorage.set",
+        "SVGIcons.check",
+        "Menu.Item",
+        "CosmosAsync.post"
+      ],
+      "dom_selectors": [
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto"
+      ],
+      "spotify_dom_selectors": [
+        ".main-trackCreditsModal-header",
+        "h1.main-type-alto"
+      ],
+      "created_tags": [
+        "a",
+        "div"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-button",
+        "--spice-button-disabled",
+        "--spice-custom-link-hover",
+        "--spice-custom-success",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "theblockbuster1/sleepTimer.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\theblockbuster1-spicetify-extensions\\SleepTimer\\sleepTimer.js",
+      "bytes": 301288,
+      "sha256": "7d4d89492ea4e6ab6512a6e56531a2dbff07ca247cfba37de412b6d517896cc3",
+      "repo_url": "https://github.com/Theblockbuster1/spicetify-extensions.git",
+      "repo_commit": "9454b55e454fb354ecedcf3f72c5a4f0a9671651",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Playbar",
+        "Player"
+      ],
+      "top_members": [
+        "Player.pause",
+        "Player.setVolume",
+        "Player.getVolume",
+        "Playbar.Button",
+        "Player.addEventListener",
+        "Player.isPlaying",
+        "Player.skipBack"
+      ],
+      "dom_selectors": [
+        "div#sleep-timer-menu",
+        "input[name=",
+        ".input-group.input-spinner-input-spinner"
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "script"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-button",
+        "--spice-button-disabled",
+        "--spice-card",
+        "--spice-highlight-elevated",
+        "--spice-notification-error",
+        "--spice-rgb-shadow",
+        "--spice-shadow",
+        "--spice-subtext",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "mutates Spotify DOM (0 internal selectors)"
+    },
+    {
+      "name": "theblockbuster1/queueTime.js",
+      "category": "Queue/UI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\theblockbuster1-spicetify-extensions\\QueueTime\\queueTime.js",
+      "bytes": 1075,
+      "sha256": "35dd2c202241fc0d2750ebcdea19560936d4f204ece2d20da02833eb93ab73e5",
+      "repo_url": "https://github.com/Theblockbuster1/spicetify-extensions.git",
+      "repo_commit": "9454b55e454fb354ecedcf3f72c5a4f0a9671651",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Player",
+        "Queue"
+      ],
+      "top_members": [
+        "Player.getDuration",
+        "Player.getProgress"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "style"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-subtext"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "theblockbuster1/coverAmbience.js",
+      "category": "Theme/CSS",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\theblockbuster1-spicetify-extensions\\CoverAmbience\\coverAmbience.js",
+      "bytes": 10539,
+      "sha256": "20a0066e9f4bc2a653264e3504af45b5b85e51e35373f022effb29efa4d490d3",
+      "repo_url": "https://github.com/Theblockbuster1/spicetify-extensions.git",
+      "repo_commit": "9454b55e454fb354ecedcf3f72c5a4f0a9671651",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "GraphQL",
+        "Platform",
+        "Player",
+        "PopupModal",
+        "RemoteConfigResolver"
+      ],
+      "top_members": [
+        "Player.data",
+        "CosmosAsync.get",
+        "Player.addEventListener",
+        "ContextMenu.Item",
+        "PopupModal.display"
+      ],
+      "dom_selectors": [
+        ".Root__now-playing-bar",
+        ".main-nowPlayingBar-container, [data-testid=",
+        "div.main-nowPlayingWidget-trackInfo.main-trackInfo-container"
+      ],
+      "spotify_dom_selectors": [
+        ".Root__now-playing-bar",
+        ".main-nowPlayingBar-container, [data-testid=",
+        "div.main-nowPlayingWidget-trackInfo.main-trackInfo-container"
+      ],
+      "created_tags": [
+        "style"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-button-active",
+        "--spice-highlight-elevated",
+        "--spice-main-elevated",
+        "--spice-player",
+        "--spice-rgb-player",
+        "--spice-rgb-selected-row",
+        "--spice-rgb-shadow",
+        "--spice-sidebar",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "document.head/style",
+        "fetch",
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier D (Unsupported DOM/WebAudio Patcher)",
+      "tier_reason": "mutates Spotify DOM (3 internal selectors)"
+    },
+    {
+      "name": "rxri/featureshuffle.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\rxri-spicetify-extensions\\featureshuffle\\featureshuffle.js",
+      "bytes": 4677,
+      "sha256": "c986c8cbe386ee047c3ec06c09b8bc41fdbd1fe0408b30f92030a69865fe5cb0",
+      "repo_url": "https://github.com/rxri/spicetify-extensions.git",
+      "repo_commit": "5da6cf1bb723f9efd0177f5fa4f4673b9e0c0936",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "URI"
+      ],
+      "top_members": [
+        "URI.fromString",
+        "URI.Type",
+        "ContextMenu.Item"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "rxri/songstats.js",
+      "category": "Metadata/Modal",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\rxri-spicetify-extensions\\songstats\\songstats.js",
+      "bytes": 11146,
+      "sha256": "b0e70ebf9479de1ed3c17c8addcc5b1f5ff6bda3b4dbea23fe8cd8eb2958f342",
+      "repo_url": "https://github.com/rxri/spicetify-extensions.git",
+      "repo_commit": "5da6cf1bb723f9efd0177f5fa4f4673b9e0c0936",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Locale",
+        "PopupModal",
+        "URI"
+      ],
+      "top_members": [
+        "Locale._locale",
+        "PopupModal.display",
+        "URI.fromString",
+        "URI.Type"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-background",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "rxri/wikify.js",
+      "category": "Metadata/Modal",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\rxri-spicetify-extensions\\wikify\\wikify.js",
+      "bytes": 4241,
+      "sha256": "25c3a3600d99cfcd79cf008573f20bc2a26b57305093d093107576a9bf781f75",
+      "repo_url": "https://github.com/rxri/spicetify-extensions.git",
+      "repo_commit": "5da6cf1bb723f9efd0177f5fa4f4673b9e0c0936",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "URI"
+      ],
+      "top_members": [
+        "URI.Type",
+        "URI.fromString",
+        "ContextMenu.Item"
+      ],
+      "dom_selectors": [],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "style"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "document.head/style",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "rxri/phraseToPlaylist.js",
+      "category": "Playlist",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\rxri-spicetify-extensions\\phraseToPlaylist\\phraseToPlaylist.js",
+      "bytes": 10190,
+      "sha256": "d20c71462f60f6e1e2d7c4eb122762b78b98915e18b0b5cf2f8c15aa893a015c",
+      "repo_url": "https://github.com/rxri/spicetify-extensions.git",
+      "repo_commit": "5da6cf1bb723f9efd0177f5fa4f4673b9e0c0936",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Events",
+        "PopupModal",
+        "Topbar",
+        "showNotification"
+      ],
+      "top_members": [
+        "Events.platformLoaded",
+        "Events.webpackLoaded",
+        "Topbar.Button",
+        "PopupModal.display"
+      ],
+      "dom_selectors": [
+        ".phrase-loading-indicator"
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "div"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": false,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "rxri/oldSidebar.js",
+      "category": "UI/DOM",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\rxri-spicetify-extensions\\old-sidebar\\oldSidebar.js",
+      "bytes": 16581,
+      "sha256": "6dfbd54c7bc1ef08e59bfeacd92f46ee176390d9f496ab11e66bfd86d04f27d7",
+      "repo_url": "https://github.com/rxri/spicetify-extensions.git",
+      "repo_commit": "5da6cf1bb723f9efd0177f5fa4f4673b9e0c0936",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Platform"
+      ],
+      "top_members": [
+        "Platform.History"
+      ],
+      "dom_selectors": [
+        ".Root__nav-bar",
+        ".main-rootlist-topSentinel",
+        "Root__nav-bar",
+        "main-navBar-navBarItem",
+        "main-rootlist-rootlistItem"
+      ],
+      "spotify_dom_selectors": [
+        ".Root__nav-bar",
+        ".main-rootlist-topSentinel"
+      ],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "queries 2 Spotify DOM selector(s)"
+    },
+    {
+      "name": "ohitstom/sleepTimer.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\ohitstom-spicetify-extensions\\sleepTimer\\sleepTimer.js",
+      "bytes": 8396,
+      "sha256": "12ff1a27a7a5eee5cf8645a8c63edfaf9e4d9bcdabf8c1b2b1189586adef2fdd",
+      "repo_url": "https://github.com/ohitstom/spicetify-extensions.git",
+      "repo_commit": "bfbaf623708b3c2274a95bdcc74e169b07397346",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "Platform",
+        "Player",
+        "React",
+        "ReactComponent",
+        "ReactDOM",
+        "Tippy",
+        "TippyProps",
+        "showNotification"
+      ],
+      "top_members": [
+        "React.createElement",
+        "React.useState",
+        "React.memo",
+        "ReactComponent.MenuItem",
+        "ReactComponent.RemoteConfigProvider",
+        "Platform.RemoteConfiguration",
+        "ReactComponent.Menu",
+        "React.useEffect",
+        "Platform.PlayerAPI",
+        "ReactComponent.ContextMenu",
+        "ReactDOM.render",
+        "Player.addEventListener"
+      ],
+      "dom_selectors": [
+        ".main-nowPlayingWidget-nowPlaying",
+        ".main-nowPlayingBar-left"
+      ],
+      "spotify_dom_selectors": [
+        ".main-nowPlayingWidget-nowPlaying",
+        ".main-nowPlayingBar-left"
+      ],
+      "created_tags": [
+        "div"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-card"
+      ],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "ohitstom/quickQueue.js",
+      "category": "Queue",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\ohitstom-spicetify-extensions\\quickQueue\\quickQueue.js",
+      "bytes": 12488,
+      "sha256": "30aeda5dba40a29a47fd543fd185fe97578ead6b8d06bb481d2e43e01b4b017a",
+      "repo_url": "https://github.com/ohitstom/spicetify-extensions.git",
+      "repo_commit": "bfbaf623708b3c2274a95bdcc74e169b07397346",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "LocalStorage",
+        "Locale",
+        "Menu",
+        "Platform",
+        "React",
+        "ReactDOM",
+        "Tippy",
+        "TippyProps",
+        "addToQueue",
+        "showNotification"
+      ],
+      "top_members": [
+        "Platform.PlayerAPI",
+        "React.createElement",
+        "React.useState",
+        "React.useEffect",
+        "LocalStorage.get",
+        "Menu.Item",
+        "LocalStorage.set",
+        "React.memo",
+        "React.useRef",
+        "ReactDOM.unmountComponentAtNode",
+        "ReactDOM.render"
+      ],
+      "dom_selectors": [
+        ".queueControl-wrapper",
+        "[role="
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "div"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "ohitstom/playbarClock.js",
+      "category": "UI/Playbar",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\ohitstom-spicetify-extensions\\playbarClock\\playbarClock.js",
+      "bytes": 6526,
+      "sha256": "0a47d9971e83688448d0ea3782b2dfee3e60d1bfb637eccafa29a088eb982374",
+      "repo_url": "https://github.com/ohitstom/spicetify-extensions.git",
+      "repo_commit": "bfbaf623708b3c2274a95bdcc74e169b07397346",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "Platform",
+        "React",
+        "ReactComponent",
+        "ReactDOM",
+        "Tippy",
+        "TippyProps"
+      ],
+      "top_members": [
+        "React.createElement",
+        "React.memo",
+        "React.useState",
+        "React.useEffect",
+        "ReactComponent.MenuItem",
+        "ReactComponent.RemoteConfigProvider",
+        "Platform.RemoteConfiguration",
+        "ReactComponent.Menu",
+        "ReactComponent.ContextMenu",
+        "ReactDOM.render"
+      ],
+      "dom_selectors": [
+        ".main-nowPlayingBar-extraControls",
+        ".main-nowPlayingBar-right"
+      ],
+      "spotify_dom_selectors": [
+        ".main-nowPlayingBar-extraControls",
+        ".main-nowPlayingBar-right"
+      ],
+      "created_tags": [
+        "div"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-card"
+      ],
+      "web_apis": [
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "ohitstom/volumePercentage.js",
+      "category": "UI/Volume",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\ohitstom-spicetify-extensions\\volumePercentage\\volumePercentage.js",
+      "bytes": 4679,
+      "sha256": "ae1c17d93a68d0e16fa7a7608ec8d7344bb4d031990b6c21392f60b1dd8553a8",
+      "repo_url": "https://github.com/ohitstom/spicetify-extensions.git",
+      "repo_commit": "bfbaf623708b3c2274a95bdcc74e169b07397346",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "Platform",
+        "Tippy",
+        "TippyProps"
+      ],
+      "top_members": [
+        "Platform.PlaybackAPI",
+        "TippyProps.onMount"
+      ],
+      "dom_selectors": [
+        "#volumeInput"
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [],
+      "uses_mutation_observer": false,
+      "css_vars": [
+        "--spice-card",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier A (Native Direct Compatible)",
+      "tier_reason": "Uses core Spicetify JS APIs backed natively by QuickJS + egui"
+    },
+    {
+      "name": "ohitstom/toggleDJ.js",
+      "category": "Playback",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\ohitstom-spicetify-extensions\\toggleDJ\\toggleDJ.js",
+      "bytes": 3494,
+      "sha256": "64fc29f9d8bd624c2df5aaa4337ae9b61a37c9d5c6949f9a15ea92c0f8f73bc2",
+      "repo_url": "https://github.com/ohitstom/spicetify-extensions.git",
+      "repo_commit": "bfbaf623708b3c2274a95bdcc74e169b07397346",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "Locale",
+        "Platform",
+        "React",
+        "ReactDOM",
+        "showNotification"
+      ],
+      "top_members": [
+        "React.createElement",
+        "Platform.RootlistAPI",
+        "Platform.History",
+        "Locale._dictionary",
+        "ReactDOM.render",
+        "React.memo",
+        "React.useState",
+        "React.useEffect"
+      ],
+      "dom_selectors": [
+        ".x-settings-section h2"
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "div"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "hoeci/sort-play.js",
+      "category": "Playlist/UI",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\hoeci-sort-play\\sort-play.js",
+      "bytes": 4364441,
+      "sha256": "cb2e239a39d509bee358075a269bb615a087bcf5231d6ac6038732ed38fc6d28",
+      "repo_url": "https://github.com/hoeci/sort-play.git",
+      "repo_commit": "7f0fae70be604245440edf3c6ae37ecd011267da",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "ContextMenu",
+        "CosmosAsync",
+        "GraphQL",
+        "LocalStorage",
+        "Locale",
+        "Platform",
+        "Player",
+        "PopupModal",
+        "React",
+        "ReactComponent",
+        "ReactDOM",
+        "SVGIcons",
+        "URI"
+      ],
+      "top_members": [
+        "URI.isLocal",
+        "Platform.PlaylistAPI",
+        "Player.data",
+        "Platform.History",
+        "GraphQL.Request",
+        "GraphQL.Definitions",
+        "Platform.UserAPI",
+        "Platform.LibraryAPI",
+        "URI.fromString",
+        "LocalStorage.get",
+        "ReactDOM.unmountComponentAtNode",
+        "React.createElement"
+      ],
+      "dom_selectors": [
+        ".GenericModal",
+        ".GenericModal__overlay",
+        "sort-play-notifications-wrapper",
+        ".submenu",
+        "div[data-sp-grid]",
+        "sort-play-settings-overlay",
+        "sort-play-backup-restore-overlay",
+        "sort-play-simple-input-overlay",
+        "sort-play-confirmation-overlay",
+        ".sort-play-settings",
+        "#liveChatBtn",
+        "sort-play-chat-panel",
+        "sort-play-matched-genres-overlay",
+        "sort-play-genre-rule-config-overlay",
+        ".sort-play-font-scope[style*=",
+        "sort-play-blacklist-manager-overlay",
+        "sort-play-genre-details-window",
+        "sp-chat-input",
+        "sp-chat-name-input",
+        "sp-chat-name-overlay"
+      ],
+      "spotify_dom_selectors": [
+        ".main-popupModal-container",
+        ".main-nowPlayingBar-left",
+        "[data-testid=",
+        "div.main-entityHeader-headerText",
+        ".sort-play-modal-container, .main-embedWidgetGenerator-container",
+        ".main-trackList-trackListRow, [role=",
+        ".main-trackList-trackListRow[data-sp-track-uri*=",
+        ".main-trackList-indexable, main [role=",
+        ".main-trackList-trackListRow:not(.sort-play-processing) .sp-extra-col-val:not([data-sp-processed=",
+        ".main-trackList-trackList.main-trackList-indexable, main [role=",
+        "main .main-trackList-trackList, main [role=",
+        "div.main-trackList-trackList[aria-label=",
+        ".main-view-container",
+        ".main-contextMenu-menu:not(.sort-play-font-scope), ul[role=",
+        ".main-contextMenu-menu.sort-play-font-scope"
+      ],
+      "created_tags": [
+        "a",
+        "button",
+        "canvas",
+        "div",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "option",
+        "script",
+        "span",
+        "style",
+        "textarea",
+        "tr",
+        "ul"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [
+        "--spice-card",
+        "--spice-main-elevated",
+        "--spice-rgb-selected-row",
+        "--spice-rgb-shadow",
+        "--spice-rgb-text",
+        "--spice-subtext",
+        "--spice-text"
+      ],
+      "web_apis": [
+        "Canvas",
+        "document.head/style",
+        "fetch",
+        "localStorage",
+        "navigator.clipboard",
+        "setTimeout/setInterval",
+        "window.open"
+      ],
+      "uses_react": true,
+      "uses_cosmos": true,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "theRealPadster/hidePodcasts.js",
+      "category": "UI/DOM",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\therealpadster-hide-podcasts\\hidePodcasts.js",
+      "bytes": 63971,
+      "sha256": "04dd0b994a0bf7d700e4dca7bc9f21594ba7cc2221cceedb755b5a75ac3474b5",
+      "repo_url": "https://github.com/theRealPadster/spicetify-hide-podcasts.git",
+      "repo_commit": "42fef151ee4b48bdf837820478bcb560716d47a2",
+      "license": "GPL-3.0",
+      "spicetify_namespaces": [
+        "Locale",
+        "Menu",
+        "Platform",
+        "Player",
+        "React",
+        "ReactDOM"
+      ],
+      "top_members": [],
+      "dom_selectors": [
+        ".main-view-container__scroll-node-child",
+        "#searchPage [role=",
+        "hidePodcasts"
+      ],
+      "spotify_dom_selectors": [
+        ".main-view-container__scroll-node-child"
+      ],
+      "created_tags": [
+        "style"
+      ],
+      "uses_mutation_observer": true,
+      "css_vars": [],
+      "web_apis": [
+        "document.head/style",
+        "localStorage",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": true,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier C (Needs Optional WebView)",
+      "tier_reason": "Relies on Spicetify.React/ReactDOM or Spotify ReactComponent tree"
+    },
+    {
+      "name": "itsmeow/getCanvas.js",
+      "category": "Media/DOM",
+      "file": "C:\\Users\\shama\\.gemini\\antigravity\\scratch\\spicetify-reference\\community\\itsmeow-spicetify-canvas\\Extensions\\getCanvas.js",
+      "bytes": 14636,
+      "sha256": "a5dcfb945bd0976e611a2a576b899d4fb0529945159db334adde9a3a4bf51d80",
+      "repo_url": "https://github.com/itsmeow/Spicetify-Canvas.git",
+      "repo_commit": "02318f300fc5dde257af9348c8c752f7d566ccff",
+      "license": "MIT",
+      "spicetify_namespaces": [
+        "Platform",
+        "Player"
+      ],
+      "top_members": [
+        "Player.data",
+        "Platform.AuthorizationAPI",
+        "Player.addEventListener"
+      ],
+      "dom_selectors": [
+        "CanvasWrapper"
+      ],
+      "spotify_dom_selectors": [],
+      "created_tags": [
+        "div",
+        "img",
+        "script",
+        "video"
+      ],
+      "uses_mutation_observer": false,
+      "css_vars": [],
+      "web_apis": [
+        "fetch",
+        "setTimeout/setInterval"
+      ],
+      "uses_react": false,
+      "uses_cosmos": false,
+      "uses_platform": true,
+      "tier": "Tier B (Partial / Degraded Native)",
+      "tier_reason": "uses external network fetch/WebSocket (blocked by default sandbox policy)"
+    }
+  ]
+}
