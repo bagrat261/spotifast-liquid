@@ -1,0 +1,837 @@
+//! Universal provider-independent synchronized lyrics engine (Phase 0.3).
+//!
+//! Clean-room MIT implementation built alongside Spotifast's existing `src/lyrics.rs`
+//! to preserve 100% upstream compatibility while adding:
+//! - Plain, line-synced, word-synced, and syllable-synced lyrics models
+//! - TTML, Enhanced LRC, standard LRC, and plain-text parsing
+//! - Background vocals (`ttm:role="x-bg"`), duet alignment (`v1`/`v2`), and instrumental interludes
+//! - Per-track playback offset, accurate seek/interpolation clock, and track-change cancellation
+//! - Japanese/Korean/Chinese/Cyrillic romanization + Japanese furigana spans
+//! - Bounded LRU memory + disk caching and persistent user-imported lyrics files
+//!
+//! Invariant: NEVER fabricates word-level timestamps from line-level sources.
+
+pub mod cache;
+pub mod parsers;
+pub mod romanize;
+
+use std::path::Path;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+pub use cache::{BoundedLyricsCache, TrackLyricsOverride, UserLyricsStore};
+pub use parsers::{LyricsFormatHint, parse_auto, parse_clock_timestamp, parse_lrc_or_elrc, parse_plain, parse_ttml};
+pub use romanize::{FuriganaSpan, ScriptKind, detect_script, furigana_spans, needs_romanization, romanize_line};
+
+/// Highest true timing granularity present in a `SyncedLyrics` document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum TimingPrecision {
+    #[default]
+    Plain,
+    Line,
+    Word,
+    Syllable,
+}
+
+/// Vocal track classification for a lyric line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VocalRole {
+    #[default]
+    Lead,
+    Background,
+}
+
+/// Horizontal alignment side for duet vocals (`v1` -> Left, `v2` -> Right).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DuetSide {
+    #[default]
+    Left,
+    Right,
+}
+
+/// Provenance of a loaded lyrics document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricsSource {
+    #[default]
+    Unknown,
+    SpotifySession,
+    Lrclib,
+    LocalAudioTag,
+    LocalSidecarFile,
+    UserImport,
+    SyntheticDemo,
+}
+
+/// One syllable span inside a multi-syllable word (only populated when the source
+/// explicitly provides sub-word timestamps).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricSyllable {
+    pub text: String,
+    pub start_ms: u32,
+    pub end_ms: Option<u32>,
+}
+
+/// One timed word (and optional sub-word syllables) inside a synchronized line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricWord {
+    pub text: String,
+    pub start_ms: u32,
+    pub end_ms: Option<u32>,
+    #[serde(default)]
+    pub trailing_space: bool,
+    #[serde(default)]
+    pub syllables: Vec<LyricSyllable>,
+}
+
+impl LyricWord {
+    /// Progressive highlight fraction in `[0.0, 1.0]` at `position_ms`.
+    /// Uses syllable timing when available, otherwise interpolates across `[start_ms, end_ms]`.
+    pub fn progress_at(&self, position_ms: u32) -> f32 {
+        if position_ms < self.start_ms {
+            return 0.0;
+        }
+        if !self.syllables.is_empty() {
+            let total_chars = self
+                .syllables
+                .iter()
+                .map(|s| s.text.chars().count().max(1))
+                .sum::<usize>()
+                .max(1) as f32;
+            let mut covered = 0.0f32;
+            for syl in &self.syllables {
+                let weight = syl.text.chars().count().max(1) as f32;
+                if position_ms < syl.start_ms {
+                    break;
+                }
+                let end = syl.end_ms.unwrap_or(syl.start_ms + 250).max(syl.start_ms + 1);
+                if position_ms >= end {
+                    covered += weight;
+                } else {
+                    let frac = (position_ms - syl.start_ms) as f32 / (end - syl.start_ms) as f32;
+                    covered += weight * frac.clamp(0.0, 1.0);
+                    break;
+                }
+            }
+            return (covered / total_chars).clamp(0.0, 1.0);
+        }
+        let end = self.end_ms.unwrap_or(self.start_ms + 300).max(self.start_ms + 1);
+        if position_ms >= end {
+            1.0
+        } else {
+            ((position_ms - self.start_ms) as f32 / (end - self.start_ms) as f32).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Explicit instrumental interlude range between vocal lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstrumentalInterlude {
+    pub start_ms: u32,
+    pub end_ms: u32,
+}
+
+impl InstrumentalInterlude {
+    pub fn progress_at(&self, position_ms: u32) -> Option<f32> {
+        if position_ms < self.start_ms || position_ms >= self.end_ms {
+            return None;
+        }
+        let span = self.end_ms.saturating_sub(self.start_ms).max(1) as f32;
+        Some(((position_ms - self.start_ms) as f32 / span).clamp(0.0, 1.0))
+    }
+}
+
+/// One lyric line with optional timing, word/syllable timing, vocal role, duet side,
+/// romanization, furigana, translation, and RTL flag.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
+    #[serde(default)]
+    pub role: VocalRole,
+    #[serde(default)]
+    pub duet: DuetSide,
+    #[serde(default)]
+    pub romanized: Option<String>,
+    #[serde(default)]
+    pub furigana: Vec<FuriganaSpan>,
+    #[serde(default)]
+    pub translation: Option<String>,
+    #[serde(default)]
+    pub is_rtl: bool,
+}
+
+impl LyricLine {
+    pub fn has_word_timing(&self) -> bool {
+        !self.words.is_empty()
+    }
+
+    pub fn is_active_at(&self, position_ms: u32) -> bool {
+        let Some(start) = self.start_ms else {
+            return false;
+        };
+        if position_ms < start {
+            return false;
+        }
+        match self.end_ms {
+            Some(end) => position_ms < end,
+            None => true,
+        }
+    }
+}
+
+/// Full universal synchronized lyrics document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedLyrics {
+    pub lines: Vec<LyricLine>,
+    pub precision: TimingPrecision,
+    pub instrumental: bool,
+    #[serde(default)]
+    pub interludes: Vec<InstrumentalInterlude>,
+    #[serde(default)]
+    pub source: LyricsSource,
+    /// Intrinsic offset from file metadata (`[offset:...]`), in milliseconds.
+    #[serde(default)]
+    pub offset_ms: i32,
+    #[serde(default)]
+    pub language: Option<ScriptKind>,
+}
+
+impl SyncedLyrics {
+    /// Converts Spotifast's existing `crate::lyrics::Lyrics` (Spotify `color-lyrics`
+    /// or LRCLIB) into a universal `SyncedLyrics` without fabricating word timing.
+    /// If any line contains inline Enhanced LRC `<mm:ss.xx>` stamps, upgrades those
+    /// real timestamps automatically.
+    pub fn from_basic(basic: &crate::lyrics::Lyrics, source: LyricsSource) -> Self {
+        if basic.instrumental {
+            return Self {
+                lines: Vec::new(),
+                precision: TimingPrecision::Line,
+                instrumental: true,
+                interludes: Vec::new(),
+                source,
+                offset_ms: 0,
+                language: None,
+            };
+        }
+        if !basic.synced {
+            let mut out = Self {
+                lines: basic
+                    .lines
+                    .iter()
+                    .map(|l| LyricLine {
+                        start_ms: None,
+                        end_ms: None,
+                        is_rtl: crate::bidi::is_rtl(&l.text),
+                        text: l.text.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                precision: TimingPrecision::Plain,
+                instrumental: false,
+                interludes: Vec::new(),
+                source,
+                offset_ms: 0,
+                language: None,
+            };
+            out.annotate_language();
+            return out;
+        }
+
+        // Reconstruct LRC text if inline `<mm:ss.xx>` stamps appear in any line so ELRC is preserved.
+        let has_inline_elrc = basic.lines.iter().any(|l| l.text.contains('<') && l.text.contains('>'));
+        if has_inline_elrc {
+            let mut buf = String::new();
+            for l in &basic.lines {
+                if let Some(ms) = l.at_ms {
+                    let mins = ms / 60_000;
+                    let secs = (ms % 60_000) / 1_000;
+                    let rem = ms % 1_000;
+                    buf.push_str(&format!("[{mins:02}:{secs:02}.{rem:03}]{}\n", l.text));
+                }
+            }
+            if let Some(mut parsed) = parse_lrc_or_elrc(&buf, source) {
+                parsed.annotate_language();
+                return parsed;
+            }
+        }
+
+        let mut lines: Vec<LyricLine> = basic
+            .lines
+            .iter()
+            .map(|l| LyricLine {
+                start_ms: l.at_ms,
+                end_ms: None,
+                is_rtl: crate::bidi::is_rtl(&l.text),
+                text: l.text.clone(),
+                ..Default::default()
+            })
+            .collect();
+
+        // Fill line end times & detect instrumental breaks cleanly.
+        let len = lines.len();
+        for i in 0..len {
+            let next_start = lines.get(i + 1).and_then(|l| l.start_ms);
+            if let Some(start) = lines[i].start_ms {
+                lines[i].end_ms = Some(
+                    next_start
+                        .map(|n| n.max(start + 250))
+                        .unwrap_or(start + 4_000),
+                );
+            }
+        }
+
+        let mut interludes = Vec::new();
+        if let Some(first) = lines.first().and_then(|l| l.start_ms)
+            && first >= 6_000
+        {
+            interludes.push(InstrumentalInterlude {
+                start_ms: 0,
+                end_ms: first,
+            });
+        }
+        let mut kept = Vec::with_capacity(lines.len());
+        for line in lines {
+            let t = line.text.trim();
+            if t.is_empty() || t == "\u{266a}" || t == "\u{266b}" {
+                if let (Some(s), Some(e)) = (line.start_ms, line.end_ms)
+                    && e > s
+                {
+                    interludes.push(InstrumentalInterlude {
+                        start_ms: s,
+                        end_ms: e,
+                    });
+                }
+                continue;
+            }
+            kept.push(line);
+        }
+        for pair in kept.windows(2) {
+            if let (Some(pe), Some(ns)) = (pair[0].end_ms, pair[1].start_ms)
+                && ns.saturating_sub(pe) >= parsers::AUTO_INTERLUDE_GAP_MS
+            {
+                interludes.push(InstrumentalInterlude {
+                    start_ms: pe,
+                    end_ms: ns,
+                });
+            }
+        }
+        interludes.sort_by_key(|x| x.start_ms);
+
+        let mut out = Self {
+            lines: kept,
+            precision: TimingPrecision::Line,
+            instrumental: false,
+            interludes,
+            source,
+            offset_ms: 0,
+            language: None,
+        };
+        out.annotate_language();
+        out
+    }
+
+    /// Populates dominant script detection, romanization (when not already supplied by TTML),
+    /// and Japanese furigana spans for all lines.
+    pub fn annotate_language(&mut self) {
+        let mut jp_hits = 0usize;
+        let mut ko_hits = 0usize;
+        let mut zh_hits = 0usize;
+        let mut cyr_hits = 0usize;
+        let mut rtl_hits = 0usize;
+
+        for line in &self.lines {
+            match detect_script(&line.text) {
+                ScriptKind::Japanese => jp_hits += 1,
+                ScriptKind::Korean => ko_hits += 1,
+                ScriptKind::Chinese => zh_hits += 1,
+                ScriptKind::Cyrillic => cyr_hits += 1,
+                ScriptKind::Rtl => rtl_hits += 1,
+                ScriptKind::Latin => {}
+            }
+        }
+
+        let dominant = if jp_hits > 0 {
+            Some(ScriptKind::Japanese)
+        } else if ko_hits > 0 {
+            Some(ScriptKind::Korean)
+        } else if zh_hits > 0 {
+            Some(ScriptKind::Chinese)
+        } else if cyr_hits > 0 {
+            Some(ScriptKind::Cyrillic)
+        } else if rtl_hits > 0 {
+            Some(ScriptKind::Rtl)
+        } else {
+            Some(ScriptKind::Latin)
+        };
+        self.language = dominant;
+
+        for line in &mut self.lines {
+            line.is_rtl = crate::bidi::is_rtl(&line.text);
+            if line.romanized.is_none() && needs_romanization(&line.text) {
+                line.romanized = romanize_line(&line.text, dominant);
+            }
+            if dominant == Some(ScriptKind::Japanese) && line.furigana.is_empty() {
+                let spans = furigana_spans(&line.text);
+                if spans.iter().any(|s| s.reading.is_some()) {
+                    line.furigana = spans;
+                }
+            }
+        }
+    }
+
+    /// Applies combined file + user offset (clamped safely to `>= 0`).
+    pub fn effective_position_ms(&self, raw_position_ms: u32, user_offset_ms: i32) -> u32 {
+        let total_offset = i64::from(self.offset_ms) + i64::from(user_offset_ms);
+        (i64::from(raw_position_ms) + total_offset).clamp(0, i64::from(u32::MAX)) as u32
+    }
+
+    /// Returns the primary active lead line index at `position_ms` (or `None` before
+    /// the first line or for plain untimed lyrics).
+    pub fn active_line_at(&self, raw_position_ms: u32, user_offset_ms: i32) -> Option<usize> {
+        if self.precision == TimingPrecision::Plain || self.lines.is_empty() {
+            return None;
+        }
+        let pos = self.effective_position_ms(raw_position_ms, user_offset_ms);
+        let mut best: Option<usize> = None;
+        for (idx, line) in self.lines.iter().enumerate() {
+            let Some(start) = line.start_ms else { continue };
+            if start <= pos {
+                // Prefer lead lines as the primary scroll anchor; fall back to background if needed.
+                if line.role == VocalRole::Lead || best.is_none() {
+                    best = Some(idx);
+                }
+            } else {
+                break;
+            }
+        }
+        best
+    }
+
+    /// Returns all currently active lines (e.g. overlapping lead + background vocals or duet lines).
+    pub fn active_lines_at(&self, raw_position_ms: u32, user_offset_ms: i32) -> Vec<usize> {
+        if self.precision == TimingPrecision::Plain {
+            return Vec::new();
+        }
+        let pos = self.effective_position_ms(raw_position_ms, user_offset_ms);
+        let mut active: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.is_active_at(pos).then_some(i))
+            .collect();
+        if active.is_empty()
+            && let Some(primary) = self.active_line_at(raw_position_ms, user_offset_ms)
+        {
+            // Keep the most recent started lead line lit unless we are inside an explicit interlude.
+            if self.active_interlude_at(raw_position_ms, user_offset_ms).is_none() {
+                active.push(primary);
+            }
+        }
+        active
+    }
+
+    /// Returns active instrumental interlude progress in `[0.0, 1.0]` if currently inside one.
+    pub fn active_interlude_at(
+        &self,
+        raw_position_ms: u32,
+        user_offset_ms: i32,
+    ) -> Option<(InstrumentalInterlude, f32)> {
+        let pos = self.effective_position_ms(raw_position_ms, user_offset_ms);
+        for interlude in &self.interludes {
+            if let Some(p) = interlude.progress_at(pos) {
+                return Some((*interlude, p));
+            }
+        }
+        None
+    }
+
+    /// Whether any line carries genuine word or syllable timestamps.
+    pub fn has_word_sync(&self) -> bool {
+        matches!(
+            self.precision,
+            TimingPrecision::Word | TimingPrecision::Syllable
+        )
+    }
+
+    /// Down-converts to Spotifast's classic `crate::lyrics::Lyrics` so existing
+    /// classic side-panel/fullscreen modes continue to display user-imported or
+    /// sidecar TTML/ELRC files seamlessly.
+    pub fn to_basic(&self) -> crate::lyrics::Lyrics {
+        let synced = self.precision != TimingPrecision::Plain
+            && !self.lines.is_empty()
+            && self.lines.iter().all(|l| l.start_ms.is_some());
+        crate::lyrics::Lyrics {
+            lines: self
+                .lines
+                .iter()
+                .map(|l| crate::lyrics::Line {
+                    at_ms: synced.then_some(l.start_ms).flatten(),
+                    text: l.text.clone(),
+                })
+                .collect(),
+            synced,
+            instrumental: self.instrumental,
+        }
+    }
+}
+
+/// Checks for sidecar `.ttml`, `.elrc`, or `.lrc` files beside a local audio file.
+pub fn load_local_sidecar_lyrics(audio_path: &Path) -> Option<SyncedLyrics> {
+    for ext in ["ttml", "elrc", "lrc"] {
+        let cand = audio_path.with_extension(ext);
+        if cand.is_file()
+            && let Ok(meta) = std::fs::metadata(&cand)
+            && meta.len() > 0
+            && meta.len() <= cache::MAX_IMPORT_BYTES as u64
+            && let Ok(text) = std::fs::read_to_string(&cand)
+        {
+            let hint = LyricsFormatHint::from_extension(ext);
+            if let Some(mut parsed) = parse_auto(&text, hint, LyricsSource::LocalSidecarFile) {
+                parsed.annotate_language();
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+/// High-precision interpolated playback clock for smooth 60–240 FPS word-by-word karaoke.
+/// Anchors to `App::now_playing()` updates, freezes instantaneously when paused, and
+/// snaps instantaneously on seek or track change.
+#[derive(Clone, Debug)]
+pub struct PlaybackClock {
+    track_uri: String,
+    anchor_pos_ms: u32,
+    anchor_instant: Instant,
+    duration_ms: u32,
+    playing: bool,
+}
+
+impl Default for PlaybackClock {
+    fn default() -> Self {
+        Self {
+            track_uri: String::new(),
+            anchor_pos_ms: 0,
+            anchor_instant: Instant::now(),
+            duration_ms: 0,
+            playing: false,
+        }
+    }
+}
+
+impl PlaybackClock {
+    /// Synchronizes the clock with the latest player state snapshot.
+    /// Avoids micro-jitter when the reported position agrees with local interpolation
+    /// within `60 ms`, while snapping immediately on seeks (`> 120 ms` delta), track
+    /// changes, or play/pause transitions.
+    pub fn sync(&mut self, uri: &str, reported_pos_ms: u32, duration_ms: u32, playing: bool, now: Instant) {
+        let track_changed = self.track_uri != uri;
+        let state_changed = self.playing != playing;
+        let predicted = self.position_at(now);
+        let drift = (i64::from(reported_pos_ms) - i64::from(predicted)).abs();
+
+        if track_changed || state_changed || !playing || drift > 120 {
+            self.track_uri = uri.to_string();
+            self.anchor_pos_ms = reported_pos_ms;
+            self.anchor_instant = now;
+            self.duration_ms = duration_ms;
+            self.playing = playing;
+        } else {
+            self.duration_ms = duration_ms;
+            if drift > 25 {
+                // Gentle re-anchor to prevent long-term drift without visible step jitter.
+                self.anchor_pos_ms = reported_pos_ms;
+                self.anchor_instant = now;
+            }
+        }
+    }
+
+    pub fn seek(&mut self, position_ms: u32, now: Instant) {
+        self.anchor_pos_ms = position_ms.min(self.duration_ms.max(position_ms));
+        self.anchor_instant = now;
+    }
+
+    pub fn position_at(&self, now: Instant) -> u32 {
+        if !self.playing {
+            return self.anchor_pos_ms;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.anchor_instant)
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        let pos = self.anchor_pos_ms.saturating_add(elapsed);
+        if self.duration_ms > 0 {
+            pos.min(self.duration_ms)
+        } else {
+            pos
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+}
+
+/// Synthetic original demo lyrics with real word-level, syllable-level, duet,
+/// background vocal, instrumental interlude, Japanese/Furigana, and RTL lines
+/// (100% original public-domain / synthetic content for demos & automated tests).
+pub fn synthetic_demo_karaoke_lyrics() -> SyncedLyrics {
+    let ttml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+  <body>
+    <div begin="00:00.000" end="03:00.000">
+      <p begin="00:08.000" end="00:13.500" ttm:agent="v1" itunes:key="L1">
+        <span begin="00:08.000" end="00:08.900">Silver</span>
+        <span begin="00:08.950" end="00:09.850">lanterns</span>
+        <span begin="00:09.900" end="00:10.800">drift</span>
+        <span begin="00:10.850" end="00:11.800">across</span>
+        <span begin="00:11.850" end="00:12.400">the</span>
+        <span begin="00:12.450" end="00:13.450">harbor</span>
+      </p>
+      <p begin="00:14.000" end="00:20.000" ttm:agent="v1" itunes:key="L2">
+        <span begin="00:14.000" end="00:14.800">Ev</span><span begin="00:14.800" end="00:15.500">ery</span>
+        <span begin="00:15.550" end="00:16.500">ripple</span>
+        <span begin="00:16.550" end="00:17.500">glows</span>
+        <span begin="00:17.550" end="00:18.300">in</span>
+        <span begin="00:18.350" end="00:19.900">glass</span>
+        <span ttm:role="x-bg" begin="00:18.400" end="00:20.000">(glows in liquid glass)</span>
+      </p>
+      <p begin="00:20.500" end="00:26.500" ttm:agent="v2" itunes:key="L3">
+        <span begin="00:20.500" end="00:21.500">We</span>
+        <span begin="00:21.550" end="00:22.700">follow</span>
+        <span begin="00:22.750" end="00:23.900">quiet</span>
+        <span begin="00:23.950" end="00:25.100">starlight</span>
+        <span begin="00:25.150" end="00:26.400">home</span>
+      </p>
+      <p begin="00:36.000" end="00:43.000" ttm:agent="v1" itunes:key="L4">
+        <span begin="00:36.000" end="00:37.400">夜空</span>
+        <span begin="00:37.450" end="00:38.200">の</span>
+        <span begin="00:38.250" end="00:39.800">光</span>
+        <span begin="00:39.850" end="00:40.700">が</span>
+        <span begin="00:40.750" end="00:42.900">夢を運ぶ</span>
+      </p>
+      <p begin="00:44.000" end="00:50.500" ttm:agent="v1" itunes:key="L5">
+        <span begin="00:44.000" end="00:45.200">Streetlights</span>
+        <span begin="00:45.250" end="00:46.600">blinking</span>
+        <span begin="00:46.650" end="00:47.500">down</span>
+        <span begin="00:47.550" end="00:48.200">the</span>
+        <span begin="00:48.250" end="00:49.300">river</span>
+        <span begin="00:49.350" end="00:50.450">road</span>
+      </p>
+      <p begin="00:51.000" end="00:57.500" ttm:agent="v2" itunes:key="L6">
+        <span begin="00:51.000" end="00:52.400">Every</span>
+        <span begin="00:52.450" end="00:53.800">window</span>
+        <span begin="00:53.850" end="00:55.100">holding</span>
+        <span begin="00:55.150" end="00:56.300">someone's</span>
+        <span begin="00:56.350" end="00:57.450">evening</span>
+      </p>
+      <p begin="00:58.000" end="01:04.500" ttm:agent="v1" itunes:key="L7">
+        <span begin="00:58.000" end="00:59.000">Keep</span>
+        <span begin="00:59.050" end="00:59.800">the</span>
+        <span begin="00:59.850" end="01:01.000">radio</span>
+        <span begin="01:01.050" end="01:02.100">low</span>
+        <span begin="01:02.150" end="01:03.200">while</span>
+        <span begin="01:03.250" end="01:04.450">breathing</span>
+      </p>
+      <p begin="01:05.000" end="01:12.000" ttm:agent="v1" itunes:key="L8">
+        <span begin="01:05.000" end="01:06.500">별빛이</span>
+        <span begin="01:06.550" end="01:08.300">고요한</span>
+        <span begin="01:08.350" end="01:10.100">밤을</span>
+        <span begin="01:10.150" end="01:11.950">비추네</span>
+      </p>
+      <p begin="01:12.500" end="01:19.000" ttm:agent="v1" itunes:key="L9">
+        <span begin="01:12.500" end="01:14.200">نور</span>
+        <span begin="01:14.250" end="01:16.400">القمر</span>
+        <span begin="01:16.450" end="01:18.900">يهدي الطريق</span>
+      </p>
+      <p begin="01:20.000" end="01:28.000" ttm:agent="v1" itunes:key="L10">
+        <span begin="01:20.000" end="01:21.500">Nowhere</span>
+        <span begin="01:21.550" end="01:22.800">else</span>
+        <span begin="01:22.850" end="01:24.100">we</span>
+        <span begin="01:24.150" end="01:25.600">would</span>
+        <span begin="01:25.650" end="01:27.900">rather be</span>
+      </p>
+    </div>
+  </body>
+</tt>"#;
+    let mut parsed =
+        parse_ttml(ttml, LyricsSource::SyntheticDemo).expect("synthetic demo TTML is valid");
+    parsed.annotate_language();
+    parsed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttml_parses_words_syllables_duets_bg_vocals_and_transliteration() {
+        let doc = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+          <head>
+            <metadata>
+              <translations/>
+              <transliteration xml:lang="ja-Latn">
+                <text for="L2">Yozora no hikari</text>
+              </transliteration>
+            </metadata>
+          </head>
+          <body>
+            <div>
+              <p begin="00:08.000" end="00:12.000" ttm:agent="v1" itunes:key="L1">
+                <span begin="00:08.000" end="00:09.000">Hel</span><span begin="00:09.000" end="00:10.000">lo</span>
+                <span begin="00:10.200" end="00:11.800">world</span>
+                <span ttm:role="x-bg" begin="00:10.500" end="00:12.000">(echo)</span>
+              </p>
+              <p begin="00:22.000" end="00:26.000" ttm:agent="v2" itunes:key="L2">
+                <span begin="00:22.000" end="00:24.000">夜空</span>
+                <span begin="00:24.000" end="00:26.000">の光</span>
+              </p>
+            </div>
+          </body>
+        </tt>"#;
+
+        let mut parsed = parse_auto(doc, LyricsFormatHint::Auto, LyricsSource::UserImport).unwrap();
+        parsed.annotate_language();
+        assert_eq!(parsed.precision, TimingPrecision::Syllable);
+        assert_eq!(parsed.lines.len(), 3); // L1 lead, L1 bg, L2 duet
+
+        let l1 = &parsed.lines[0];
+        assert_eq!(l1.text, "Hello world");
+        assert_eq!(l1.duet, DuetSide::Left);
+        assert_eq!(l1.role, VocalRole::Lead);
+        assert_eq!(l1.words.len(), 2);
+        assert_eq!(l1.words[0].text, "Hello");
+        assert_eq!(l1.words[0].syllables.len(), 2);
+        assert!((l1.words[0].progress_at(9_000) - 0.6).abs() < 0.05); // "Hel" (3/5 chars) done at 9000ms
+
+        let bg = &parsed.lines[1];
+        assert_eq!(bg.role, VocalRole::Background);
+        assert_eq!(bg.text, "(echo)");
+
+        let l2 = &parsed.lines[2];
+        assert_eq!(l2.duet, DuetSide::Right);
+        assert_eq!(l2.romanized.as_deref(), Some("Yozora no hikari"));
+        // Intro (0..8s) + middle gap (12s..22s) detected as interludes
+        assert!(parsed.interludes.len() >= 2);
+    }
+
+    #[test]
+    fn line_only_lrc_never_fabricates_word_timestamps() {
+        let lrc = "[offset:250]\n[00:05.00]First line here\n[00:10.50]Second line here\n";
+        let parsed = parse_auto(lrc, LyricsFormatHint::Auto, LyricsSource::Lrclib).unwrap();
+        assert_eq!(parsed.precision, TimingPrecision::Line);
+        assert!(!parsed.has_word_sync());
+        assert_eq!(parsed.offset_ms, 250);
+        for line in &parsed.lines {
+            assert!(
+                line.words.is_empty(),
+                "line-only LRC MUST NOT fabricate word timestamps"
+            );
+        }
+        // Offset shifts 4800 + 250 = 5050 -> line 0 active
+        assert_eq!(parsed.active_line_at(4_800, 0), Some(0));
+        assert_eq!(parsed.active_line_at(4_800, -500), None);
+    }
+
+    #[test]
+    fn enhanced_lrc_parses_inline_words_duets_and_syllables() {
+        let elrc = "[00:02.00] v1: <00:02.00>Shi<00:02.40>ning <00:03.00>star<00:03.80>\n[00:04.50] v2: <00:04.50>Far <00:05.00>away<00:06.00>\n";
+        let parsed = parse_auto(elrc, LyricsFormatHint::Auto, LyricsSource::UserImport).unwrap();
+        assert_eq!(parsed.precision, TimingPrecision::Syllable);
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].text, "Shining star");
+        assert_eq!(parsed.lines[0].duet, DuetSide::Left);
+        assert_eq!(parsed.lines[0].words.len(), 2);
+        assert_eq!(parsed.lines[0].words[0].syllables.len(), 2);
+        assert_eq!(parsed.lines[1].duet, DuetSide::Right);
+        assert_eq!(parsed.lines[1].words.len(), 2);
+    }
+
+    #[test]
+    fn malformed_inputs_never_panic_and_degrade_safely() {
+        for bad in [
+            "",
+            "   \n\t ",
+            "<tt><body><p begin=\"not-a-time\"><span begin=\"999999999999999s\">unclosed",
+            "[[[99:99:99.abc]]] <<<broken>>>",
+            "<tt><p begin=\"-5s\">negative &unknown; &#x110000; &#999999999;</p>",
+        ] {
+            let _ = parse_auto(bad, LyricsFormatHint::Auto, LyricsSource::UserImport);
+        }
+    }
+
+    #[test]
+    fn cjk_romanization_furigana_and_rtl_work() {
+        // Japanese romaji & furigana
+        let mut jp = parse_plain("夜空の光と夢\n明日(あした)へ", LyricsSource::UserImport);
+        jp.annotate_language();
+        assert_eq!(jp.language, Some(ScriptKind::Japanese));
+        assert!(jp.lines[0].romanized.as_deref().unwrap().contains("yozora"));
+        assert!(jp.lines[0].furigana.iter().any(|s| s.surface == "夜空" && s.reading.as_deref() == Some("よぞら")));
+        assert!(jp.lines[1].furigana.iter().any(|s| s.surface == "明日" && s.reading.as_deref() == Some("あした")));
+
+        // Korean Revised Romanization
+        let ko = romanize_line("사랑해요 별빛", Some(ScriptKind::Korean)).unwrap();
+        assert!(ko.contains("saranghaeyo"), "got {ko}");
+
+        // Chinese Pinyin
+        let zh = romanize_line("我爱夜空的星光", Some(ScriptKind::Chinese)).unwrap();
+        assert!(zh.contains("wo ai"), "got {zh}");
+
+        // RTL detection
+        let rtl = parse_plain("نور القمر يهدي الطريق", LyricsSource::UserImport);
+        assert!(rtl.lines[0].is_rtl);
+    }
+
+    #[test]
+    fn playback_clock_handles_pause_resume_seek_and_track_change() {
+        let mut clock = PlaybackClock::default();
+        let t0 = Instant::now();
+        clock.sync("spotify:track:a", 10_000, 200_000, true, t0);
+        assert_eq!(clock.position_at(t0), 10_000);
+        assert_eq!(
+            clock.position_at(t0 + std::time::Duration::from_millis(500)),
+            10_500
+        );
+        // Pause freezes at current timestamp
+        let t1 = t0 + std::time::Duration::from_millis(500);
+        clock.sync("spotify:track:a", 10_500, 200_000, false, t1);
+        assert_eq!(
+            clock.position_at(t1 + std::time::Duration::from_secs(5)),
+            10_500
+        );
+        // Seek snaps immediately
+        clock.seek(45_000, t1);
+        assert_eq!(clock.position_at(t1), 45_000);
+        // Track change snaps cleanly
+        clock.sync("spotify:track:b", 0, 180_000, true, t1);
+        assert_eq!(clock.position_at(t1), 0);
+    }
+
+    #[test]
+    fn bounded_cache_enforces_memory_and_disk_eviction_limits() {
+        let dir = std::env::temp_dir().join(format!("spotifast-lyrics-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cache = BoundedLyricsCache::with_limits(dir.clone(), 3, 64 * 1024, 3, 64 * 1024);
+
+        for i in 0..6 {
+            let lyrics = parse_plain(&format!("Line {i}"), LyricsSource::Lrclib);
+            cache.put(&format!("track-{i}"), lyrics);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        assert!(cache.mem_len() <= 3, "mem_len={}", cache.mem_len());
+        let disk_count = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count();
+        assert!(disk_count <= 3, "disk_count={disk_count}");
+        assert!(cache.get("track-5").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

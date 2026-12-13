@@ -773,6 +773,12 @@ pub struct App {
     lyrics_retry_at: Option<Instant>,
     /// `Loaded(None)` when no lyrics are available.
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
+    /// Universal rich synchronized lyrics (TTML, ELRC, LRC, plain, user-imported, CJK/furigana).
+    pub synced_lyrics: Loadable<Option<crate::lyrics_engine::SyncedLyrics>>,
+    /// High-precision interpolated playback clock for smooth word/syllable karaoke.
+    pub lyrics_clock: crate::lyrics_engine::PlaybackClock,
+    /// Per-track user timing offset adjustment (ms, persisted in `lyrics_overrides/`).
+    pub lyrics_user_offset_ms: i32,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
     pub lyrics_following: bool,
@@ -1541,6 +1547,9 @@ impl App {
             lyrics_retries: 0,
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
+            synced_lyrics: Loadable::NotLoaded,
+            lyrics_clock: crate::lyrics_engine::PlaybackClock::default(),
+            lyrics_user_offset_ms: 0,
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
@@ -3861,9 +3870,36 @@ impl App {
                 Event::Lyrics { uri, result } => {
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
                         self.lyrics = match result {
-                            Ok(found) => Loadable::Loaded(found),
-                            Err(error) => self.lyrics_failed(error, Instant::now()),
+                            Ok(found) => {
+                                // Ensure `synced_lyrics` is populated even when tests/demo emit `Event::Lyrics` directly.
+                                if !matches!(self.synced_lyrics, Loadable::Loaded(Some(_))) {
+                                    self.synced_lyrics = Loadable::Loaded(found.as_ref().map(|b| {
+                                        crate::lyrics_engine::SyncedLyrics::from_basic(
+                                            b,
+                                            crate::lyrics_engine::LyricsSource::Unknown,
+                                        )
+                                    }));
+                                }
+                                Loadable::Loaded(found)
+                            }
+                            Err(error) => {
+                                let next = self.lyrics_failed(error.clone(), Instant::now());
+                                if matches!(next, Loadable::Failed(_)) {
+                                    self.synced_lyrics = Loadable::Failed(error);
+                                }
+                                next
+                            }
                         };
+                    }
+                }
+                Event::RichLyrics {
+                    uri,
+                    lyrics,
+                    offset_ms,
+                } => {
+                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                        self.synced_lyrics = Loadable::Loaded(lyrics);
+                        self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
                     }
                 }
                 Event::PlaylistCache {
@@ -5379,15 +5415,18 @@ impl App {
         if self.lyrics_uri.as_deref() != Some(now.uri.as_str()) {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
+            self.lyrics_user_offset_ms = 0;
         }
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
         if now.is_episode || self.offline {
             self.lyrics = Loadable::Loaded(None);
+            self.synced_lyrics = Loadable::Loaded(None);
             return;
         }
         self.lyrics = Loadable::Loading;
+        self.synced_lyrics = Loadable::Loading;
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
             uri: now.uri,
