@@ -433,10 +433,12 @@ pub fn discover_extension_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Validates that a relative extension ID contains no path separators or traversal components.
 pub fn sanitize_extension_id(file_name: &str) -> String {
-    file_name
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
-        .collect()
+        .collect();
+    cleaned.trim_start_matches('.').replace("..", ".")
 }
 
 #[cfg(test)]

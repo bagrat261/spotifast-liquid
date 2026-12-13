@@ -1244,9 +1244,17 @@
     item(i) { return Array.from(themeStyleVars.keys())[i] || ""; },
     [Symbol.iterator]() { return themeStyleVars.keys(); },
   };
+  const themeRootRule = {
+    selectorText: ":root",
+    style: themeRootStyle,
+    get cssText() {
+      return `:root { ${themeRootStyle.cssText} }`;
+    },
+  };
   const themeStyleSheet = {
     href: "https://xpui.app.spotify.com/colors.css",
-    cssRules: [{ selectorText: ":root", style: themeRootStyle }],
+    cssRules: [themeRootRule],
+    rules: [themeRootRule],
   };
 
   function computePlaybarStatusText() {
@@ -2481,21 +2489,50 @@
     }
     throw new Error(`Invalid shortcut keys: ${keys}`);
   }
-  Spicetify.Mousetrap = {
-    bind(keys, callback) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) {
-        const combo = normalizeCombo(k);
-        if (typeof callback === "function") shortcuts.set(combo, callback);
-      }
-      pushUiSnapshot();
-    },
-    unbind(keys) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) shortcuts.delete(normalizeCombo(k));
-      pushUiSnapshot();
-    },
+  function bindShortcuts(keys, callback, targetMap) {
+    const list = Array.isArray(keys) ? keys : [keys];
+    for (const k of list) {
+      const combo = normalizeCombo(k);
+      if (typeof callback === "function") targetMap.set(combo, callback);
+    }
+    if (targetMap === shortcuts) pushUiSnapshot();
+  }
+  function unbindShortcuts(keys, targetMap) {
+    const list = Array.isArray(keys) ? keys : [keys];
+    for (const k of list) targetMap.delete(normalizeCombo(k));
+    if (targetMap === shortcuts) pushUiSnapshot();
+  }
+  function Mousetrap(_el) {
+    if (!(this instanceof Mousetrap)) return Mousetrap;
+    this._local = new Map();
+    this.stopCallback = () => false;
+  }
+  Mousetrap.prototype.bind = function (keys, callback) {
+    bindShortcuts(keys, callback, this._local);
+    return this;
   };
+  Mousetrap.prototype.unbind = function (keys) {
+    unbindShortcuts(keys, this._local);
+    return this;
+  };
+  Mousetrap.prototype.reset = function () {
+    this._local.clear();
+    return this;
+  };
+  Mousetrap.bind = function (keys, callback) {
+    bindShortcuts(keys, callback, shortcuts);
+    return Mousetrap;
+  };
+  Mousetrap.unbind = function (keys) {
+    unbindShortcuts(keys, shortcuts);
+    return Mousetrap;
+  };
+  Mousetrap.reset = function () {
+    shortcuts.clear();
+    pushUiSnapshot();
+    return Mousetrap;
+  };
+  Spicetify.Mousetrap = Mousetrap;
   Spicetify.Keyboard = {
     KEYS,
     registerShortcut(keys, callback) { Spicetify.Mousetrap.bind(keys, callback); },
@@ -2595,7 +2632,14 @@
         sendPlayer("clear_queue");
         return Promise.resolve();
       },
-      getQueue: () => Promise.resolve({ queued: Spicetify.Queue.nextTracks, nextUp: Spicetify.Queue.nextTracks }),
+      getQueue: () => {
+        const mapped = Spicetify.Queue.nextTracks.map((x) => ({
+          uri: x.contextTrack ? x.contextTrack.uri : "",
+          uid: x.contextTrack ? x.contextTrack.uid : "",
+          metadata: x.contextTrack ? x.contextTrack.metadata : {},
+        }));
+        return Promise.resolve({ queued: mapped, nextUp: mapped });
+      },
     },
     PlaybackAPI: {
       _events: playbackEvents,
@@ -2914,6 +2958,7 @@
             "collection.in_collection": t.is_liked ? "true" : "false",
             context_uri: snap.context_uri || "",
             media_type: t.is_video ? "video" : "audio",
+            "media.type": t.is_video ? "video" : "audio",
           };
           for (let i = 1; i < artists.length; i++) {
             metadata[`artist_uri:${i}`] = artists[i].uri || "";

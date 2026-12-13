@@ -585,6 +585,16 @@ impl ExtensionInstance {
             }
             return Err(err);
         }
+        let budget_tripped = self
+            .shared
+            .lock()
+            .is_ok_and(|s| s.microtasks_this_turn >= s.limits.max_microtasks_per_turn);
+        if budget_tripped {
+            return Err(
+                "[security:microtask-limit-exceeded] Microtask/Promise per-turn budget exceeded"
+                    .into(),
+            );
+        }
         Ok(())
     }
 
@@ -596,7 +606,13 @@ impl ExtensionInstance {
         self.reset_turn_budgets();
         let res = self.with_deadline(limit, || {
             ctx.with(|c| {
-                c.eval::<(), _>(source)
+                // Match browser <script> semantics (non-strict top-level script,
+                // e.g. official spicetify/cli trashbin.js assigns undeclared `header = ...`),
+                // while sealed bootstrap.js itself runs in strict mode inside its IIFE.
+                let mut opts = rquickjs::context::EvalOptions::default();
+                opts.global = true;
+                opts.strict = false;
+                c.eval_with_options::<(), _>(source, opts)
                     .catch(&c)
                     .map_err(|e| format!("{e:?}"))
             })
@@ -1750,7 +1766,7 @@ fn handle_command(
         }
         ExtensionCommand::TriggerTopbar { ext_id, id } => {
             if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
-                && matches!(ext.status, ExtensionStatus::Running)
+                && matches!(ext.status, ExtensionStatus::Running | ExtensionStatus::Faulted(_))
                 && let Err(err) = ext.call_dispatch("triggerTopbar", (id,), limit)
             {
                 ext.record_fault(err, max_faults);
@@ -1758,7 +1774,7 @@ fn handle_command(
         }
         ExtensionCommand::TriggerPlaybar { ext_id, id } => {
             if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
-                && matches!(ext.status, ExtensionStatus::Running)
+                && matches!(ext.status, ExtensionStatus::Running | ExtensionStatus::Faulted(_))
                 && let Err(err) = ext.call_dispatch("triggerPlaybar", (id,), limit)
             {
                 ext.record_fault(err, max_faults);
@@ -1766,7 +1782,7 @@ fn handle_command(
         }
         ExtensionCommand::TriggerMenu { ext_id, id } => {
             if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
-                && matches!(ext.status, ExtensionStatus::Running)
+                && matches!(ext.status, ExtensionStatus::Running | ExtensionStatus::Faulted(_))
                 && let Err(err) = ext.call_dispatch("triggerMenu", (id,), limit)
             {
                 ext.record_fault(err, max_faults);

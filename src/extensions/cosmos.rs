@@ -939,10 +939,11 @@ impl CosmosTransport for MockCosmosTransport {
         let outcome = routes
             .get(&(req.method.as_str().to_string(), lookup_key.clone()))
             .or_else(|| {
-                // Prefix match fallback (e.g. `/v1/search?` or Wikipedia query)
+                // Longest prefix match fallback (e.g. `/v1/albums/{id}/tracks` before `/v1/albums/{id}`)
                 routes
                     .iter()
-                    .find(|((m, k), _)| m == req.method.as_str() && lookup_key.starts_with(k))
+                    .filter(|((m, k), _)| m == req.method.as_str() && lookup_key.starts_with(k))
+                    .max_by_key(|((_, k), _)| k.len())
                     .map(|(_, v)| v)
             })
             .cloned();
