@@ -31,6 +31,16 @@ struct Cli {
     #[arg(long)]
     start_hidden: bool,
 
+    /// Directory containing Spicetify-compatible `.js` extensions.
+    #[cfg(feature = "extensions")]
+    #[arg(long, value_name = "DIR")]
+    extensions_dir: Option<std::path::PathBuf>,
+
+    /// Disable the Spicetify JavaScript extension host for this session.
+    #[cfg(feature = "extensions")]
+    #[arg(long)]
+    disable_extensions: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -599,6 +609,14 @@ pub(crate) fn run() -> eframe::Result<()> {
             app.settings.language = spotifast::settings::LanguageChoice::Locale(locale);
             app.locale = locale;
         }
+    }
+    #[cfg(feature = "extensions")]
+    if !cli.disable_extensions {
+        let override_dir = cli
+            .extensions_dir
+            .clone()
+            .or_else(|| std::env::var_os("SPOTIFAST_EXTENSIONS_DIR").map(std::path::PathBuf::from));
+        app.start_extensions(&waker, override_dir);
     }
     #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {

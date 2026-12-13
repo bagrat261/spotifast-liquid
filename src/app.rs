@@ -1027,6 +1027,11 @@ pub struct App {
     /// The window's pixels per point when it last drew, so artwork chosen
     /// away from the drawing code fits the display it lands on.
     pub pixels_per_point: f32,
+    /// Sandboxed QuickJS host for Spicetify-compatible extensions (Phase 0.1).
+    #[cfg(feature = "extensions")]
+    pub extensions: Option<crate::extensions::ExtensionManager>,
+    #[cfg(feature = "extensions")]
+    last_ext_player_sync: Option<(crate::extensions::PlayerSnapshot, Instant)>,
 }
 
 /// How many plays the Home shelf asks for: it shows sixteen cards.
@@ -1658,6 +1663,10 @@ impl App {
             winamp: crate::winamp::WinampState::new(session.winamp_pos, tap, eq),
             player_bar_analyser: crate::vis::WideAnalyser::default(),
             pixels_per_point: 1.0,
+            #[cfg(feature = "extensions")]
+            extensions: None,
+            #[cfg(feature = "extensions")]
+            last_ext_player_sync: None,
         };
         app.local.volume = app.settings.volume;
         if let Some(folder) = app.settings.local_files_folder() {
@@ -1680,6 +1689,395 @@ impl App {
         self.control_commands = Some(guard.commands());
         self.control_now_playing = Some(guard.now_playing_slot());
         self.control_devices = Some(guard.devices_slot());
+    }
+
+    /// Starts the sandboxed QuickJS Spicetify extension host (Phase 0.1).
+    #[cfg(feature = "extensions")]
+    pub fn start_extensions(&mut self, waker: &Waker, override_dir: Option<std::path::PathBuf>) {
+        use crate::extensions::{ExtensionCommand, ExtensionConfig, ExtensionManager};
+        let config = ExtensionConfig::from_app_dirs(&self.dirs, override_dir, self.locale.tag());
+        let wake_waker = waker.clone();
+        let manager = ExtensionManager::start(
+            config,
+            Some(std::sync::Arc::new(move || wake_waker.wake())),
+        );
+        let initial = self.build_ext_player_snapshot();
+        manager.send(ExtensionCommand::SyncPlayerState(initial.clone()));
+        self.last_ext_player_sync = Some((initial, Instant::now()));
+        self.extensions = Some(manager);
+    }
+
+    #[cfg(feature = "extensions")]
+    fn build_ext_player_snapshot(&self) -> crate::extensions::PlayerSnapshot {
+        use crate::extensions::{ArtistSnapshot, PlayerSnapshot, TrackSnapshot};
+
+        let now = self.now_playing();
+        let item = self.now_playing_item();
+
+        let track = now.as_ref().map(|np| {
+            let (is_explicit, is_local, uid) = match item.as_ref() {
+                Some(PlayableItem::Track(t)) => (t.explicit, t.is_local, t.id.clone().unwrap_or_default()),
+                Some(PlayableItem::Episode(e)) => (e.explicit, false, e.id.clone()),
+                None => (false, np.uri.starts_with("spotify:local:"), np.id.clone().unwrap_or_default()),
+            };
+            let artists = np
+                .artists
+                .iter()
+                .map(|a| ArtistSnapshot {
+                    name: a.name.clone(),
+                    uri: a
+                        .id
+                        .as_ref()
+                        .map(|id| format!("spotify:artist:{id}"))
+                        .unwrap_or_default(),
+                })
+                .collect();
+            let album_uri = np
+                .album_id
+                .as_ref()
+                .map(|id| format!("spotify:album:{id}"))
+                .or_else(|| np.show_id.as_ref().map(|id| format!("spotify:show:{id}")))
+                .unwrap_or_default();
+            TrackSnapshot {
+                kind: if np.is_episode {
+                    "episode".into()
+                } else {
+                    "track".into()
+                },
+                uri: np.uri.clone(),
+                uid,
+                name: np.title.clone(),
+                duration_ms: np.duration_ms,
+                album_name: np.album_name.clone(),
+                album_uri,
+                artists,
+                image_url: np.art_url.clone().or_else(|| np.art_small.clone()).unwrap_or_default(),
+                is_explicit,
+                is_local,
+                is_liked: self.is_saved(&np.uri).unwrap_or(false),
+                is_video: false,
+            }
+        });
+
+        let next_tracks = self
+            .queue
+            .get()
+            .map(|q| {
+                q.queue
+                    .iter()
+                    .take(25)
+                    .map(|qi| match qi {
+                        PlayableItem::Track(t) => TrackSnapshot {
+                            kind: "track".into(),
+                            uri: t.uri.clone(),
+                            uid: t.id.clone().unwrap_or_default(),
+                            name: t.name.clone(),
+                            duration_ms: t.duration_ms,
+                            album_name: t.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                            album_uri: t
+                                .album
+                                .as_ref()
+                                .map(|a| format!("spotify:album:{}", a.id))
+                                .unwrap_or_default(),
+                            artists: t
+                                .artists
+                                .iter()
+                                .map(|a| ArtistSnapshot {
+                                    name: a.name.clone(),
+                                    uri: a
+                                        .id
+                                        .as_ref()
+                                        .map(|id| format!("spotify:artist:{id}"))
+                                        .unwrap_or_default(),
+                                })
+                                .collect(),
+                            image_url: t
+                                .album
+                                .as_ref()
+                                .and_then(|a| a.images.first().map(|i| i.url.clone()))
+                                .unwrap_or_default(),
+                            is_explicit: t.explicit,
+                            is_local: t.is_local,
+                            is_liked: self.is_saved(&t.uri).unwrap_or(false),
+                            is_video: false,
+                        },
+                        PlayableItem::Episode(e) => TrackSnapshot {
+                            kind: "episode".into(),
+                            uri: e.uri.clone(),
+                            uid: e.id.clone(),
+                            name: e.name.clone(),
+                            duration_ms: e.duration_ms,
+                            album_name: e.show.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
+                            album_uri: e
+                                .show
+                                .as_ref()
+                                .map(|s| format!("spotify:show:{}", s.id))
+                                .unwrap_or_default(),
+                            artists: Vec::new(),
+                            image_url: e.images.first().map(|i| i.url.clone()).unwrap_or_default(),
+                            is_explicit: e.explicit,
+                            is_local: false,
+                            is_liked: self.is_saved(&e.uri).unwrap_or(false),
+                            is_video: false,
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let (is_paused, position_ms, volume, muted, shuffle, repeat) = match now {
+            Some(np) => (
+                !np.playing,
+                np.position_ms,
+                f32::from(np.volume_percent) / 100.0,
+                np.volume_percent == 0,
+                np.shuffle,
+                match np.repeat {
+                    RepeatMode::Off => 0,
+                    RepeatMode::Context => 1,
+                    RepeatMode::Track => 2,
+                },
+            ),
+            None => {
+                let vol_pct = volume_to_percent(self.local.volume);
+                (
+                    true,
+                    0,
+                    f32::from(vol_pct) / 100.0,
+                    vol_pct == 0,
+                    self.shuffle_wanted,
+                    match self.repeat_wanted {
+                        RepeatMode::Off => 0,
+                        RepeatMode::Context => 1,
+                        RepeatMode::Track => 2,
+                    },
+                )
+            }
+        };
+
+        PlayerSnapshot {
+            track,
+            context_uri: self
+                .assumed_context
+                .as_ref()
+                .map(|c| c.uri.clone())
+                .or_else(|| self.resume_context.clone())
+                .unwrap_or_default(),
+            is_paused,
+            position_ms,
+            volume,
+            muted,
+            shuffle,
+            repeat,
+            next_tracks,
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    fn sync_extensions(&mut self) {
+        use crate::extensions::{ExtensionCommand, ExtensionHostEvent};
+
+        let events = match &self.extensions {
+            Some(manager) => manager.drain_events(),
+            None => return,
+        };
+
+        for event in events {
+            match event {
+                ExtensionHostEvent::Play => {
+                    if self.now_playing().is_none_or(|np| !np.playing) {
+                        self.actions.push(Action::TogglePlay);
+                    }
+                }
+                ExtensionHostEvent::Pause => {
+                    if self.now_playing().is_some_and(|np| np.playing) {
+                        self.actions.push(Action::TogglePlay);
+                    }
+                }
+                ExtensionHostEvent::Next => self.actions.push(Action::Next),
+                ExtensionHostEvent::Previous => self.actions.push(Action::Previous),
+                ExtensionHostEvent::Seek(ms) => self.actions.push(Action::Seek(ms)),
+                ExtensionHostEvent::SetVolume(v) => {
+                    let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+                    self.actions.push(Action::SetVolume(pct));
+                }
+                ExtensionHostEvent::SetMute(muted) => {
+                    let currently_muted = self
+                        .now_playing()
+                        .map(|np| np.volume_percent == 0)
+                        .unwrap_or_else(|| volume_to_percent(self.local.volume) == 0);
+                    if currently_muted != muted {
+                        self.actions.push(Action::ToggleMute);
+                    }
+                }
+                ExtensionHostEvent::SetShuffle(shuffle) => {
+                    self.actions.push(Action::SetShuffle(shuffle));
+                }
+                ExtensionHostEvent::SetRepeat(mode) => {
+                    let repeat = match mode {
+                        1 => RepeatMode::Context,
+                        2 => RepeatMode::Track,
+                        _ => RepeatMode::Off,
+                    };
+                    self.actions.push(Action::SetRepeat(repeat));
+                }
+                ExtensionHostEvent::SetHeart { saved, uri } => {
+                    self.actions.push(Action::SetSavedMany {
+                        uris: vec![uri],
+                        saved,
+                    });
+                }
+                ExtensionHostEvent::PlayUri(uri) => {
+                    if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
+                        self.actions.push(Action::PlayUris {
+                            uris: vec![uri],
+                            index: 0,
+                        });
+                    } else if !uri.is_empty() {
+                        self.actions.push(Action::PlayContext {
+                            uri,
+                            offset_uri: None,
+                            offset_index: None,
+                        });
+                    }
+                }
+                ExtensionHostEvent::AddToQueue(uris) => {
+                    if !uris.is_empty() {
+                        self.actions.push(Action::QueueMany {
+                            songs: uris.into_iter().map(|u| (u.clone(), u)).collect(),
+                        });
+                    }
+                }
+                ExtensionHostEvent::CopyToClipboard(text) => {
+                    self.actions.push(Action::CopyText(text));
+                }
+                ExtensionHostEvent::Navigate(path) => {
+                    let trimmed = path.trim();
+                    if trimmed.starts_with("spotify:") {
+                        self.actions.push(Action::OpenLink(trimmed.to_string()));
+                    } else if let Some(id) = trimmed.strip_prefix("/playlist/") {
+                        self.actions.push(Action::Open(Page::Playlist(id.to_string())));
+                    } else if let Some(id) = trimmed.strip_prefix("/album/") {
+                        self.actions.push(Action::Open(Page::Album(id.to_string())));
+                    } else if let Some(id) = trimmed.strip_prefix("/artist/") {
+                        self.actions.push(Action::Open(Page::Artist(id.to_string())));
+                    } else if let Some(id) = trimmed.strip_prefix("/show/") {
+                        self.actions.push(Action::Open(Page::Show(id.to_string())));
+                    } else if let Some(id) = trimmed.strip_prefix("/track/") {
+                        self.actions
+                            .push(Action::OpenLink(format!("spotify:track:{id}")));
+                    } else if trimmed == "/collection/tracks" {
+                        self.actions.push(Action::Open(Page::LikedSongs));
+                    } else if trimmed == "/queue" {
+                        self.actions.push(Action::Open(Page::Queue));
+                    } else if trimmed == "/settings" {
+                        self.actions.push(Action::Open(Page::Settings));
+                    } else if trimmed == "/" {
+                        self.actions.push(Action::Open(Page::Home));
+                    }
+                }
+                ExtensionHostEvent::ShowNotification {
+                    message,
+                    is_error,
+                    ..
+                } => {
+                    if is_error {
+                        self.toast_error(message);
+                    } else {
+                        self.toast(message);
+                    }
+                }
+            }
+        }
+
+        let snap = self.build_ext_player_snapshot();
+        let should_send = match &self.last_ext_player_sync {
+            None => true,
+            Some((prev, at)) => {
+                let state_changed = prev.track != snap.track
+                    || prev.is_paused != snap.is_paused
+                    || prev.shuffle != snap.shuffle
+                    || prev.repeat != snap.repeat
+                    || prev.muted != snap.muted
+                    || (prev.volume - snap.volume).abs() > 0.005
+                    || prev.next_tracks.len() != snap.next_tracks.len();
+                let progress_due =
+                    !snap.is_paused && prev.position_ms != snap.position_ms && at.elapsed() >= Duration::from_millis(400);
+                state_changed || progress_due
+            }
+        };
+        if should_send && let Some(manager) = &self.extensions {
+            manager.send(ExtensionCommand::SyncPlayerState(snap.clone()));
+            self.last_ext_player_sync = Some((snap, Instant::now()));
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    fn apply_extension_action(&mut self, action: crate::extensions::ExtensionUiAction) {
+        use crate::extensions::{ExtensionCommand, ExtensionUiAction};
+
+        match action {
+            ExtensionUiAction::OpenExtensionsFolder => {
+                let dir = self
+                    .extensions
+                    .as_ref()
+                    .map(|m| m.extensions_dir().clone())
+                    .unwrap_or_else(|| self.dirs.config.join("extensions"));
+                let _ = std::fs::create_dir_all(&dir);
+                self.open_folder(dir);
+            }
+            other => {
+                let Some(manager) = &self.extensions else {
+                    return;
+                };
+                let cmd = match other {
+                    ExtensionUiAction::TriggerTopbar { ext_id, id } => {
+                        ExtensionCommand::TriggerTopbar { ext_id, id }
+                    }
+                    ExtensionUiAction::TriggerPlaybar { ext_id, id } => {
+                        ExtensionCommand::TriggerPlaybar { ext_id, id }
+                    }
+                    ExtensionUiAction::TriggerMenu { ext_id, id } => {
+                        ExtensionCommand::TriggerMenu { ext_id, id }
+                    }
+                    ExtensionUiAction::EvaluateContextMenu { uris, context_uri } => {
+                        ExtensionCommand::EvaluateContextMenu { uris, context_uri }
+                    }
+                    ExtensionUiAction::TriggerContextMenu {
+                        ext_id,
+                        id,
+                        uris,
+                        context_uri,
+                    } => ExtensionCommand::TriggerContextMenu {
+                        ext_id,
+                        id,
+                        uris,
+                        context_uri,
+                    },
+                    ExtensionUiAction::TriggerShortcut(combo) => {
+                        ExtensionCommand::TriggerShortcut(combo)
+                    }
+                    ExtensionUiAction::TriggerModalWidget {
+                        ext_id,
+                        node_id,
+                        kind,
+                        payload_json,
+                    } => ExtensionCommand::TriggerModalWidget {
+                        ext_id,
+                        node_id,
+                        kind,
+                        payload_json,
+                    },
+                    ExtensionUiAction::CloseModal => ExtensionCommand::CloseModal,
+                    ExtensionUiAction::SetEnabled { ext_id, enabled } => {
+                        ExtensionCommand::SetExtensionEnabled { ext_id, enabled }
+                    }
+                    ExtensionUiAction::ReloadAll => ExtensionCommand::ReloadAll,
+                    ExtensionUiAction::OpenExtensionsFolder => unreachable!(),
+                };
+                manager.send(cmd);
+            }
+        }
     }
 
     /// Per-window setup: fonts, icons, loaders, theme. Called every time a
@@ -4862,6 +5260,8 @@ impl App {
         }
         self.toasts
             .retain(|toast| toast.created.elapsed() < TOAST_LIFETIME);
+        #[cfg(feature = "extensions")]
+        self.sync_extensions();
         // The chosen row stays marked only while its song is the current
         // one; a later return to that song may be another copy.
         if self
@@ -14936,6 +15336,8 @@ impl App {
                     );
                 }
             }
+            #[cfg(feature = "extensions")]
+            Action::Extension(ext_action) => self.apply_extension_action(ext_action),
             Action::Quit => {
                 self.quit_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

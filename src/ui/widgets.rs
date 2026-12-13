@@ -1377,7 +1377,18 @@ fn item_menu_at(
         Some(Icon::ExternalLink),
         &gettext(locale, "Open in Spotify"),
     ) {
-        app.actions.push(Action::OpenInSpotify(uri));
+        app.actions.push(Action::OpenInSpotify(uri.clone()));
+    }
+    #[cfg(feature = "extensions")]
+    {
+        let ctx_uri = match context {
+            Some(RowContext::Context { uri, .. }) => Some(uri.as_str()),
+            Some(RowContext::View { context_uri, .. }) if !context_uri.is_empty() => {
+                Some(context_uri.as_str())
+            }
+            _ => None,
+        };
+        super::extensions::context_menu_items(ui, app, std::slice::from_ref(&uri), ctx_uri);
     }
 }
 
@@ -1491,6 +1502,8 @@ pub fn context_menu_items(
     ) {
         app.actions.push(Action::OpenInSpotify(uri.to_string()));
     }
+    #[cfg(feature = "extensions")]
+    super::extensions::context_menu_items(ui, app, &[uri.to_string()], Some(uri));
 }
 
 /// Whether a row can start playback through Spotify. Unknown availability

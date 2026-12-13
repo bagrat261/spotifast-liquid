@@ -1132,6 +1132,9 @@ pub enum Dialog {
     PremiumNeeded,
     /// Introduce personal Spotify apps to eligible listeners once.
     PersonalAppIntro,
+    #[cfg(feature = "extensions")]
+    /// Spicetify-compatible JavaScript extensions manager.
+    Extensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1531,6 +1534,8 @@ pub enum Action {
     /// Fetch one of projectM's preset packs into the folder, by its place
     /// in the list.
     DownloadMilkdropPack(usize),
+    #[cfg(feature = "extensions")]
+    Extension(crate::extensions::ExtensionUiAction),
     Quit,
 }
 

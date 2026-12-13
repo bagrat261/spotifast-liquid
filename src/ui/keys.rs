@@ -166,6 +166,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
                     key(Modifiers::NONE, Key::P, Action::MilkdropEffect(-1));
                 }
             }
+            #[cfg(feature = "extensions")]
+            actions.extend(super::extensions::handle_shortcuts(app, input));
         }
     });
     if !editing_text

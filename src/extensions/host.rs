@@ -19,7 +19,7 @@ use crate::extensions::security::{
 use crate::extensions::storage::{ExtensionRegistryConfig, LocalStorageService};
 use crate::extensions::{
     ContextMenuEvalCache, ExtensionCommand, ExtensionConfig, ExtensionDescriptor,
-    ExtensionHostEvent, ExtensionStatus, ExtensionUiSnapshot, PlayerSnapshot, UiContextMenuItem,
+    ExtensionHostEvent, ExtensionStatus, ExtensionUiSnapshot, UiContextMenuItem,
     UiContextMenuSubMenu, UiMenuItem, UiMenuSubMenu, UiModalState, UiPlaybarButton, UiTopbarButton,
     VirtualFormWidget,
 };
@@ -1313,7 +1313,7 @@ fn publish_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extensions::{ArtistSnapshot, ExtensionManager, TrackSnapshot};
+    use crate::extensions::{ArtistSnapshot, ExtensionManager, PlayerSnapshot, TrackSnapshot};
 
     struct TestTempDir(PathBuf);
     impl TestTempDir {

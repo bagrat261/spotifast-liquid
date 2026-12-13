@@ -197,6 +197,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         },
                     );
                 }
+                #[cfg(feature = "extensions")]
+                Dialog::Extensions => super::extensions::manager_dialog(app, ui),
                 Dialog::PremiumNeeded => {
                     theme::text(
                         ui,
