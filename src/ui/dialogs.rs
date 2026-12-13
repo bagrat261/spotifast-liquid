@@ -21,8 +21,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // click-outside closing, and focus kept inside.
     let mut open = true;
     let done = std::cell::Cell::new(false);
+    let inner_width = if matches!(dialog, Dialog::LiquidGlass) {
+        500.0
+    } else {
+        420.0
+    };
     let mut builder = fastframe_ui::Dialog::new("dialog")
-        .width(420.0 + 48.0)
+        .width(inner_width + 48.0)
         .padding(24.0)
         .close_button(false)
         .centered()
@@ -40,7 +45,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         });
     }
     let response = builder.show(ctx, &mut open, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(inner_width);
             match dialog {
                 // Drawn by cover_art above.
                 Dialog::CoverArt { .. } => {}

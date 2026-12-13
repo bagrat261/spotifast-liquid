@@ -14249,4 +14249,57 @@ mod tests {
         );
         app.backend.shutdown();
     }
+
+    #[test]
+    fn phase_0_3_advanced_lyrics_and_liquid_glass_render_and_pause_when_minimized() {
+        for surface in [
+            "advanced-lyrics-fullscreen",
+            "advanced-lyrics-cinema",
+            "advanced-lyrics-sidebar",
+            "liquid-glass-dark",
+            "liquid-glass-light",
+            "liquid-glass-dialog",
+        ] {
+            let (ctx, mut app) = accessible_app(&format!("p03-{surface}"));
+            apply_flags(&mut app, None, Some(surface));
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(1.0),
+                ..Default::default()
+            };
+            let mut out1 = ctx.run_ui(input.clone(), |ui| app.frame_ui(ui));
+            out1.textures_delta.clear();
+            assert!(!out1.shapes.is_empty(), "{surface} must paint shapes");
+            input.time = Some(1.016);
+            let mut out2 = ctx.run_ui(input.clone(), |ui| app.frame_ui(ui));
+            out2.textures_delta.clear();
+            assert!(!out2.shapes.is_empty(), "{surface} frame 2 must paint shapes");
+
+            // Minimized window must NOT schedule high-FPS animation repaints
+            let mut min_input = input;
+            min_input.time = Some(3.0);
+            if let Some(vp) = min_input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                vp.minimized = Some(true);
+            }
+            // First minimized frame settles any leftover egui transition; second checks steady state.
+            let mut settle = ctx.run_ui(min_input.clone(), |ui| app.frame_ui(ui));
+            settle.textures_delta.clear();
+            min_input.time = Some(4.0);
+            let mut min_out = ctx.run_ui(min_input, |ui| app.frame_ui(ui));
+            min_out.textures_delta.clear();
+            let repaint_after = min_out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|o| o.repaint_delay)
+                .unwrap_or(std::time::Duration::MAX);
+            assert!(
+                repaint_after >= std::time::Duration::from_millis(500),
+                "{surface} minimized window scheduled rapid repaint ({repaint_after:?})"
+            );
+            app.backend.shutdown();
+        }
+    }
 }

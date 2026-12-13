@@ -9,7 +9,7 @@
 //! - Zero visual or performance impact when `app.exp_prefs.liquid_glass.enabled == false`.
 
 use egui::{
-    Color32, CornerRadius, Frame, LayerId, Margin, Order, Rect, Stroke, Ui,
+    Color32, CornerRadius, Frame, Margin, Rect, Stroke, Ui,
 };
 
 use crate::app::App;
@@ -76,12 +76,14 @@ pub fn effective_palette_from_base(
     p
 }
 
-/// Paints the full-window GPU Liquid Glass animated backdrop on the background layer
-/// before panels are drawn. Automatically halts animations when paused/minimized/occluded.
-pub fn paint_window_backdrop(app: &mut App, ctx: &egui::Context) {
+/// Paints the full-window GPU Liquid Glass animated backdrop onto the root `Ui`'s
+/// painter before panels are drawn so every translucent panel renders cleanly on top.
+/// Automatically halts animations when paused, minimized, or occluded.
+pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
     if !app.exp_prefs.liquid_glass.enabled {
         return;
     }
+    let ctx = ui.ctx();
     let lg = app.exp_prefs.liquid_glass.clone();
     let dark = lg.is_dark(app.palette.dark);
 
@@ -118,9 +120,8 @@ pub fn paint_window_backdrop(app: &mut App, ctx: &egui::Context) {
     );
 
     let rect = ctx.viewport_rect();
-    let painter = ctx.layer_painter(LayerId::new(Order::Background, egui::Id::unique("liquid-glass-bg")));
     liquid_shader::paint_fluid_backdrop(
-        &painter,
+        ui.painter(),
         rect,
         FluidShaderParams {
             colors: app.album_colors.colors(),
@@ -192,11 +193,15 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
         palette.text,
     );
     ui.add_space(4.0);
-    theme::text(
-        ui,
-        "Clean-room native GPU shaders and Apple Music-inspired karaoke (zero WebView/Electron).",
-        theme::regular(12.5),
-        palette.secondary,
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(
+                "Clean-room native GPU shaders and Apple Music-inspired karaoke (zero WebView/Electron).",
+            )
+            .font(theme::regular(12.5))
+            .color(palette.secondary),
+        )
+        .wrap(),
     );
     ui.add_space(12.0);
 
@@ -213,7 +218,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     .changed();
 
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     theme::text(ui, "Variant:", theme::semibold(13.0), palette.text);
                     for (v, label) in [
                         (LiquidGlassVariant::FollowPalette, "Follow Theme"),
@@ -355,7 +360,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         .changed();
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     theme::text(ui, "Animation FPS Cap:", theme::semibold(12.5), palette.text);
                     for &fps in ALLOWED_FPS_CAPS {
                         let sel = app.exp_prefs.lyrics.fps_cap == fps && !app.exp_prefs.lyrics.low_power;
@@ -412,6 +417,7 @@ fn section_card(ui: &mut Ui, palette: &Palette, title: &str, body: impl FnOnce(&
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             theme::text(ui, title, theme::bold(14.5), palette.text);
             ui.add_space(8.0);
             body(ui);

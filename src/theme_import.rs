@@ -152,8 +152,8 @@ pub fn parse_spicetify_css_variables(content: &str, name: &str) -> Result<Import
                 has_obfuscated_selectors = true;
             }
         }
-        // Extract `--var-name: value;` declarations anywhere in `:root` or blocks
-        for part in line.split(';') {
+        // Extract `--var-name: value;` declarations in both formatted and single-line/minified CSS.
+        for part in line.split([';', '{', '}']) {
             let p = part.trim();
             if let Some(rest) = p.strip_prefix("--")
                 && let Some((var_name, raw_val)) = rest.split_once(':')

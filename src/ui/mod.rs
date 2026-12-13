@@ -98,9 +98,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
     }
     if app.lyrics_fullscreen.is_none() {
-        liquid_glass::paint_window_backdrop(app, ctx);
+        liquid_glass::paint_window_backdrop(app, ui);
     }
-    player_bar::show(app, ui);
+    let hide_bottom_bar = app.lyrics_fullscreen.is_some()
+        && app.exp_prefs.lyrics.enabled
+        && app.exp_prefs.lyrics.show_media_controls;
+    if !hide_bottom_bar {
+        player_bar::show(app, ui);
+    }
     if app.lyrics_fullscreen.is_some() {
         lyrics::fullscreen(app, ui);
     } else {
@@ -365,7 +370,11 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 if app.album_pages.get(id).is_some_and(|page| page.prerelease.is_some()));
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
-            if !countdown && let Some((top, bottom)) = header_wash(&palette, overview, tint) {
+            // In Liquid Glass mode, the animated GPU backdrop replaces the opaque header wash.
+            if !countdown
+                && !glass
+                && let Some((top, bottom)) = header_wash(&palette, overview, tint)
+            {
                 widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);

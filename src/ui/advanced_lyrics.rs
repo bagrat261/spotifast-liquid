@@ -875,6 +875,8 @@ fn render_karaoke_list(
     }
 
     ui.spacing_mut().scroll.fade.strength = 0.0;
+    let visible = window_is_visible(app, ui.ctx());
+    let mut clicked_seek: Option<u32> = None;
     let out = area.show(ui, |ui| {
         let content_top = ui.cursor().top();
         ui.add_space(top_pad);
@@ -887,7 +889,6 @@ fn render_karaoke_list(
             ui.add_space(gap * 0.8);
         }
 
-        let mut clicked_seek: Option<u32> = None;
         for (idx, line) in lyrics.lines.iter().enumerate() {
             let is_active = active_set.contains(&idx);
             let is_primary = primary_active == Some(idx);
@@ -908,6 +909,7 @@ fn render_karaoke_list(
                 &prefs,
                 app.palette.accent,
                 viewport,
+                visible,
             );
             if is_primary {
                 let line_center_rel = (line_top + resp.rect.height() * 0.5) - content_top;
@@ -937,10 +939,9 @@ fn render_karaoke_list(
         }
 
         ui.add_space(viewport.height() * 0.55);
-        clicked_seek
     });
 
-    if let Some(seek_ms) = out.inner {
+    if let Some(seek_ms) = clicked_seek {
         app.lyrics_clock.seek(seek_ms, Instant::now());
         app.actions.push(Action::Seek(seek_ms));
         app.actions.push(Action::FollowLyrics);
@@ -951,7 +952,9 @@ fn render_karaoke_list(
     } else {
         &mut app.lyrics_spring_sidebar
     };
-    if !app.lyrics_following || manual_scroll {
+    if !visible {
+        false
+    } else if !app.lyrics_following || manual_scroll {
         spring.current_y = out.state.clamped_offset().y;
         spring.velocity = 0.0;
         spring.initialized = true;
@@ -981,12 +984,18 @@ fn paint_lyric_line(
     prefs: &AdvancedLyricsPrefs,
     accent: Color32,
     viewport: Rect,
+    visible: bool,
 ) -> egui::Response {
-    let lit = ui.ctx().animate_bool_with_time(
-        Id::unique("adv-lyric-lit").with((track_uri, idx)),
-        is_active,
-        crate::motion::seconds(ui.ctx(), 0.24),
-    );
+    // When minimized/occluded, skip egui bool animations so zero rapid repaints are requested.
+    let lit = if !visible {
+        if is_active { 1.0 } else { 0.0 }
+    } else {
+        ui.ctx().animate_bool_with_time(
+            Id::unique("adv-lyric-lit").with((track_uri, idx)),
+            is_active,
+            crate::motion::seconds(ui.ctx(), 0.24),
+        )
+    };
 
     // Distance-based soft optical attenuation for inactive lines
     let dist_falloff = (1.0 - (distance as f32 * 0.14 * prefs.inactive_soft_blur)).clamp(0.32, 1.0);
