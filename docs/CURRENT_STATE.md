@@ -16,7 +16,12 @@
   - Audited **36 real Spicetify extensions** (10 official `spicetify/cli` + 26 community extensions across 10 repositories, excluding all ad-block/DRM-bypass scripts) using automated static extraction (`tools/analyze_spicetify_extensions.py`) + manual source code inspection.
   - Published `docs/COMPATIBILITY_MATRIX.md` and `docs/benchmarks/extension_analysis.json`: 18/36 (50.0%) fall into Tier A (Native Direct) or Tier B (Partial/Degraded Native) with zero Chromium/Electron engine; ranked API priority (`Player`, `Platform`, `showNotification`, `CosmosAsync`, `URI`, `LocalStorage`, `Locale`, `PopupModal`, `ContextMenu`, `Menu`, `SVGIcons`, `Queue`, `Topbar`, `Playbar`, `Mousetrap`, `Keyboard`, `Events`).
   - Documented real-world security rationale: e.g. `daksh2k/playNext.js:33` attempts direct OAuth token extraction (`AuthorizationAPI._tokenProvider._token.accessToken`), confirming necessity of hard credential traps.
-- [ ] **Milestone 3 — Embedded QuickJS Runtime (`rquickjs`), Sandbox & Spicetify APIs**
+- [x] **Milestone 3 — Embedded QuickJS Runtime (`rquickjs`), Sandbox & Spicetify APIs**
+  - Evaluated QuickJS-NG (`rquickjs v0.15.0`), `boa_engine`, `deno_core`/V8, and Wasm-QuickJS in `docs/JS_ENGINE_EVALUATION.md`; added optional `rquickjs = "0.15"` behind Cargo feature `extensions` (default allocator without `rust-alloc`).
+  - Implemented modular `src/extensions/` (`mod.rs`, `host.rs`, `security.rs`, `storage.rs`, `bootstrap.js`) with per-extension isolated `rquickjs::Runtime` + `Context` on dedicated worker thread `spotifast-ext-host`.
+  - Enforced hard limits (8 MiB heap, 512 KiB stack, 50 ms sync interrupt watchdog, 64 timers/ext >= 10 ms interval, 2 MiB/ext & 8 MiB global LocalStorage quota, zero OS/FS/shell/process globals, credential denial trap, deny-by-default SSRF network guard).
+  - Implemented `Spicetify.Player` (both `.data.item` & `.data.track` + events + transport/volume/seek/formatTime), `Queue`, `URI`, `LocalStorage`/`localStorage`, `ContextMenu`/`ContextMenuV2`, `Menu`, `Topbar.Button`, `Playbar.{Button, Widget}`, `PopupModal` (with virtual DOM form serialization), `showNotification`, `Events`, `Locale`, `Keyboard`/`Mousetrap`, `SVGIcons`, `Config`, `Tippy`, and safe `Platform` subset.
+  - Verified all 5 unit & security sandbox tests pass (`0.11 s`, 0 warnings in `src/extensions/`).
 - [ ] **Milestone 4 — Native `egui` UI & `app.rs` Integration**
 - [ ] **Milestone 5 — Optional WebView Investigation & Architecture Recommendation**
 - [ ] **Milestone 6 — Unmodified Extension Testing, 0/1/5/10 Scaling Benchmarks & Final Docs**

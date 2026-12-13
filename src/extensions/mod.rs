@@ -1,0 +1,541 @@
+//! Sandboxed JavaScript extension host for native Spicetify compatibility (Phase 0.1).
+//!
+//! Each enabled extension runs in its own isolated QuickJS-NG (`rquickjs`) `Runtime`
+//! and `Context` on a single dedicated background OS thread (`spotifast-ext-host`),
+//! enforcing hard heap, stack, synchronous execution-time, timer, storage, and
+//! network/credential boundaries.
+//!
+//! The `egui` UI thread never executes JavaScript or waits on extension locks:
+//! `ExtensionManager` publishes immutable `Arc<ExtensionUiSnapshot>` updates and
+//! communicates asynchronously via bounded/unbounded channels plus Spotifast's
+//! `Waker`.
+
+pub mod host;
+pub mod security;
+pub mod storage;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use std::sync::mpsc::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
+
+use crate::extensions::security::{NetworkPolicy, ResourceLimits};
+
+/// Configuration for booting the extension host.
+#[derive(Clone, Debug)]
+pub struct ExtensionConfig {
+    /// Directory containing user `.js` extensions (Spotifast's own config subdir or CLI override).
+    pub extensions_dir: PathBuf,
+    /// Path to `<dirs.config>/extensions.json` storing disabled extension IDs.
+    pub registry_config_path: PathBuf,
+    /// Path to `<dirs.state>/extensions_storage.json` backing `Spicetify.LocalStorage`.
+    pub storage_path: PathBuf,
+    /// Locale code exposed via `Spicetify.Locale.getLocale()`.
+    pub locale: String,
+    /// Per-extension CPU/memory/timer/storage limits.
+    pub limits: ResourceLimits,
+    /// Network & SSRF policy (defaults to `DenyByDefault`).
+    pub network_policy: NetworkPolicy,
+}
+
+impl ExtensionConfig {
+    pub fn from_app_dirs(dirs: &crate::paths::AppDirs, override_dir: Option<PathBuf>, locale: &str) -> Self {
+        let extensions_dir = override_dir.unwrap_or_else(|| dirs.config.join("extensions"));
+        let storage_path = std::env::var_os("SPOTIFAST_EXT_STORAGE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs.state.join("extensions_storage.json"));
+        Self {
+            extensions_dir,
+            registry_config_path: dirs.config.join("extensions.json"),
+            storage_path,
+            locale: locale.to_string(),
+            limits: ResourceLimits::default(),
+            network_policy: NetworkPolicy::DenyByDefault,
+        }
+    }
+}
+
+/// Normalized artist reference passed into `Spicetify.Player.data`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistSnapshot {
+    pub name: String,
+    pub uri: String,
+}
+
+/// Normalized track/episode snapshot passed into `Spicetify.Player.data` (both `.item` and `.track`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackSnapshot {
+    pub kind: String,
+    pub uri: String,
+    pub uid: String,
+    pub name: String,
+    pub duration_ms: u32,
+    pub album_name: String,
+    pub album_uri: String,
+    pub artists: Vec<ArtistSnapshot>,
+    pub image_url: String,
+    pub is_explicit: bool,
+    pub is_local: bool,
+    pub is_liked: bool,
+    pub is_video: bool,
+}
+
+/// Complete playback snapshot synced from `App` to all loaded extensions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayerSnapshot {
+    pub track: Option<TrackSnapshot>,
+    pub context_uri: String,
+    pub is_paused: bool,
+    pub position_ms: u32,
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    /// 0 = Off, 1 = Context, 2 = Track
+    pub repeat: u8,
+    pub next_tracks: Vec<TrackSnapshot>,
+}
+
+/// UI button registered via `Spicetify.Topbar.Button`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiTopbarButton {
+    pub ext_id: String,
+    pub id: u64,
+    pub label: String,
+    pub icon: String,
+    pub disabled: bool,
+    pub is_right: bool,
+    pub hidden: bool,
+}
+
+/// UI button or widget registered via `Spicetify.Playbar.Button` / `Widget`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPlaybarButton {
+    pub ext_id: String,
+    pub id: u64,
+    pub label: String,
+    pub icon: String,
+    pub disabled: bool,
+    pub active: bool,
+    pub is_widget: bool,
+}
+
+/// Account menu entry registered via `Spicetify.Menu.Item`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiMenuItem {
+    pub ext_id: String,
+    pub id: u64,
+    pub name: String,
+    pub is_enabled: bool,
+    pub icon: String,
+}
+
+/// Account menu submenu registered via `Spicetify.Menu.SubMenu`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiMenuSubMenu {
+    pub ext_id: String,
+    pub id: u64,
+    pub name: String,
+    pub icon: String,
+    pub items: Vec<UiMenuItem>,
+}
+
+/// Right-click context menu entry registered via `Spicetify.ContextMenu.Item`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiContextMenuItem {
+    pub ext_id: String,
+    pub id: u64,
+    pub name: String,
+    pub icon: String,
+    pub disabled: bool,
+    /// Canonical URI types (`track`, `album`, `artist`, `playlist`, `episode`, `show`)
+    /// probed at registration time for fast O(1) initial filtering.
+    pub uri_types: Vec<String>,
+}
+
+/// Right-click context menu submenu registered via `Spicetify.ContextMenu.SubMenu`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiContextMenuSubMenu {
+    pub ext_id: String,
+    pub id: u64,
+    pub name: String,
+    pub icon: String,
+    pub disabled: bool,
+    pub uri_types: Vec<String>,
+    pub items: Vec<UiContextMenuItem>,
+}
+
+/// Select option inside a virtual DOM `<select>` modal widget.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualSelectOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// Generic native `egui` form control translated from a virtual DOM tree passed
+/// to `Spicetify.PopupModal.display({ title, content })`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VirtualFormWidget {
+    Heading {
+        node_id: u64,
+        text: String,
+    },
+    Paragraph {
+        node_id: u64,
+        text: String,
+    },
+    Button {
+        node_id: u64,
+        label: String,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Checkbox {
+        node_id: u64,
+        label: String,
+        #[serde(default)]
+        checked: bool,
+        #[serde(default)]
+        disabled: bool,
+    },
+    TextInput {
+        node_id: u64,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        placeholder: String,
+    },
+    Slider {
+        node_id: u64,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: f64,
+        #[serde(default)]
+        min: f64,
+        #[serde(default = "default_slider_max")]
+        max: f64,
+        #[serde(default = "default_slider_step")]
+        step: f64,
+    },
+    Select {
+        node_id: u64,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        options: Vec<VirtualSelectOption>,
+    },
+}
+
+fn default_slider_max() -> f64 {
+    100.0
+}
+fn default_slider_step() -> f64 {
+    1.0
+}
+
+/// Active modal displayed by an extension via `Spicetify.PopupModal.display`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiModalState {
+    pub ext_id: String,
+    pub title: String,
+    pub body_text: String,
+    pub is_large: bool,
+    pub widgets: Vec<VirtualFormWidget>,
+}
+
+/// Live status and telemetry for one discovered extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtensionStatus {
+    Running,
+    Disabled,
+    Faulted(String),
+    Quarantined(String),
+}
+
+/// Per-extension diagnostic & resource summary rendered in the Extensions Manager UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionDescriptor {
+    pub id: String,
+    pub path: PathBuf,
+    pub enabled: bool,
+    pub status: ExtensionStatus,
+    pub memory_bytes: usize,
+    pub active_timers: usize,
+    pub fault_count: u32,
+    pub topbar_count: usize,
+    pub playbar_count: usize,
+    pub menu_count: usize,
+    pub context_menu_count: usize,
+    pub shortcut_count: usize,
+    pub missing_dom_selectors: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub console_tail: Vec<String>,
+}
+
+/// Cached exact evaluation of `shouldAdd(uris, undefined, contextUri)` for a right-click target.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContextMenuEvalCache {
+    pub uris: Vec<String>,
+    pub context_uri: Option<String>,
+    /// Visible `(ext_id, item_id)` pairs returned by exact JS `shouldAdd` execution.
+    pub visible: HashSet<(String, u64)>,
+}
+
+/// Immutable UI snapshot published lock-free from `spotifast-ext-host` to `App`.
+#[derive(Clone, Debug, Default)]
+pub struct ExtensionUiSnapshot {
+    pub revision: u64,
+    pub extensions_dir: PathBuf,
+    pub extensions: Vec<ExtensionDescriptor>,
+    pub topbar_buttons: Vec<UiTopbarButton>,
+    pub playbar_buttons: Vec<UiPlaybarButton>,
+    pub menu_items: Vec<UiMenuItem>,
+    pub menu_submenus: Vec<UiMenuSubMenu>,
+    pub context_items: Vec<UiContextMenuItem>,
+    pub context_submenus: Vec<UiContextMenuSubMenu>,
+    pub shortcuts: BTreeMap<String, Vec<String>>,
+    pub active_modal: Option<UiModalState>,
+    pub context_eval: Option<ContextMenuEvalCache>,
+}
+
+impl ExtensionUiSnapshot {
+    pub fn total_memory_bytes(&self) -> usize {
+        self.extensions.iter().map(|e| e.memory_bytes).sum()
+    }
+
+    pub fn enabled_count(&self) -> usize {
+        self.extensions.iter().filter(|e| e.enabled).count()
+    }
+
+    /// Returns whether a context menu item should be shown for `uris` and `context_uri`.
+    /// Uses exact JS `shouldAdd` result once evaluated for this target, falling back
+    /// to registration-time URI-type probing on the very first frame.
+    pub fn is_context_item_visible(
+        &self,
+        ext_id: &str,
+        item_id: u64,
+        uri_types: &[String],
+        uris: &[String],
+        context_uri: Option<&str>,
+    ) -> bool {
+        if let Some(cache) = &self.context_eval
+            && cache.uris == uris
+            && cache.context_uri.as_deref() == context_uri
+        {
+            return cache.visible.contains(&(ext_id.to_string(), item_id));
+        }
+        if uri_types.is_empty() {
+            return false;
+        }
+        uris.first()
+            .and_then(|u| crate::util::uri_kind(u))
+            .is_some_and(|kind| uri_types.iter().any(|allowed| allowed == kind))
+    }
+}
+
+/// Commands dispatched from `App` (`egui` / UI actions) to `spotifast-ext-host`.
+#[derive(Clone, Debug)]
+pub enum ExtensionCommand {
+    SyncPlayerState(PlayerSnapshot),
+    TriggerTopbar {
+        ext_id: String,
+        id: u64,
+    },
+    TriggerPlaybar {
+        ext_id: String,
+        id: u64,
+    },
+    TriggerMenu {
+        ext_id: String,
+        id: u64,
+    },
+    EvaluateContextMenu {
+        uris: Vec<String>,
+        context_uri: Option<String>,
+    },
+    TriggerContextMenu {
+        ext_id: String,
+        id: u64,
+        uris: Vec<String>,
+        context_uri: Option<String>,
+    },
+    TriggerShortcut(String),
+    TriggerModalWidget {
+        ext_id: String,
+        node_id: u64,
+        kind: String,
+        payload_json: String,
+    },
+    CloseModal,
+    SetExtensionEnabled {
+        ext_id: String,
+        enabled: bool,
+    },
+    ReloadAll,
+    /// Loads an inline script in tests/diagnostics.
+    LoadInline {
+        ext_id: String,
+        source: String,
+    },
+    /// Synchronizes a barrier so tests can deterministically await command processing.
+    Flush(Sender<()>),
+    Shutdown,
+}
+
+/// Playback & desktop actions requested by extensions for `App` to apply safely.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExtensionHostEvent {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek(u32),
+    SetVolume(f32),
+    SetMute(bool),
+    SetShuffle(bool),
+    SetRepeat(u8),
+    SetHeart { saved: bool, uri: String },
+    PlayUri(String),
+    AddToQueue(Vec<String>),
+    CopyToClipboard(String),
+    Navigate(String),
+    ShowNotification {
+        ext_id: String,
+        message: String,
+        is_error: bool,
+        timeout_ms: u64,
+    },
+}
+
+/// UI actions emitted by `src/ui/` views and applied inside `src/app.rs`.
+#[derive(Clone, Debug)]
+pub enum ExtensionUiAction {
+    TriggerTopbar {
+        ext_id: String,
+        id: u64,
+    },
+    TriggerPlaybar {
+        ext_id: String,
+        id: u64,
+    },
+    TriggerMenu {
+        ext_id: String,
+        id: u64,
+    },
+    EvaluateContextMenu {
+        uris: Vec<String>,
+        context_uri: Option<String>,
+    },
+    TriggerContextMenu {
+        ext_id: String,
+        id: u64,
+        uris: Vec<String>,
+        context_uri: Option<String>,
+    },
+    TriggerShortcut(String),
+    TriggerModalWidget {
+        ext_id: String,
+        node_id: u64,
+        kind: String,
+        payload_json: String,
+    },
+    CloseModal,
+    SetEnabled {
+        ext_id: String,
+        enabled: bool,
+    },
+    ReloadAll,
+    OpenExtensionsFolder,
+}
+
+/// Handle owned by `App` for communicating with the background `spotifast-ext-host` thread.
+pub struct ExtensionManager {
+    cmd_tx: Sender<ExtensionCommand>,
+    event_rx: Receiver<ExtensionHostEvent>,
+    snapshot: Arc<RwLock<Arc<ExtensionUiSnapshot>>>,
+    extensions_dir: PathBuf,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ExtensionManager {
+    /// Starts the dedicated `spotifast-ext-host` thread and loads discovered `.js` extensions.
+    pub fn start(config: ExtensionConfig, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let initial = Arc::new(ExtensionUiSnapshot {
+            extensions_dir: config.extensions_dir.clone(),
+            ..Default::default()
+        });
+        let snapshot = Arc::new(RwLock::new(initial));
+        let extensions_dir = config.extensions_dir.clone();
+
+        let snap_clone = Arc::clone(&snapshot);
+        let worker = std::thread::Builder::new()
+            .name("spotifast-ext-host".into())
+            .spawn(move || {
+                host::run_host_loop(config, cmd_rx, event_tx, snap_clone, wake);
+            })
+            .ok();
+
+        Self {
+            cmd_tx,
+            event_rx,
+            snapshot,
+            extensions_dir,
+            worker,
+        }
+    }
+
+    /// Cheap, non-blocking snapshot borrow for `src/ui/` drawing.
+    pub fn snapshot(&self) -> Arc<ExtensionUiSnapshot> {
+        self.snapshot
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_default()
+    }
+
+    pub fn extensions_dir(&self) -> &PathBuf {
+        &self.extensions_dir
+    }
+
+    /// Sends an asynchronous command to `spotifast-ext-host` without blocking the UI thread.
+    pub fn send(&self, cmd: ExtensionCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Drains all pending host events (player controls, notifications, clipboard copies).
+    pub fn drain_events(&self) -> Vec<ExtensionHostEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    /// Blocks until all previously queued commands have been processed (for tests).
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.cmd_tx.send(ExtensionCommand::Flush(tx)).is_err() {
+            return false;
+        }
+        rx.recv_timeout(timeout).is_ok()
+    }
+}
+
+impl Drop for ExtensionManager {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(ExtensionCommand::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}

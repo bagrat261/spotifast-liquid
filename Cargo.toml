@@ -234,6 +234,11 @@ hmac = "0.12"
 pbkdf2 = "0.12"
 aes = "0.8"
 ctr = "0.9"
+# Embedded QuickJS-NG engine for the experimental Spicetify extension host
+# (src/extensions/). Keeps the binary small, supports ES2023, and enforces
+# hard per-extension heap, stack, and synchronous execution-time limits
+# (leaving `rust-alloc` off so QuickJS's tracked allocator enforces memory caps).
+rquickjs = { version = "0.15", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Tells a Soloist that has fully exited from one still dying (`soloist/mod.rs`).
@@ -297,7 +302,9 @@ tokio = { version = "1", features = ["test-util"] }
 winresource = "0.1"
 
 [features]
-default = ["milkdrop", "soloist-native-audio"]
+default = ["milkdrop", "soloist-native-audio", "extensions"]
+# Embedded QuickJS-backed Spicetify extension compatibility runtime (Phase 0.1).
+extensions = ["dep:rquickjs"]
 # Process-only Soloist audio: Mac EQ and visualizers, Windows visualizers.
 soloist-native-audio = ["dep:cc"]
 # Keep the existing maintainer preview command working.

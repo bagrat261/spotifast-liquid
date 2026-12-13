@@ -1,0 +1,1646 @@
+//! Background worker thread (`spotifast-ext-host`) managing per-extension
+//! isolated `rquickjs::Runtime` + `Context` sandboxes, timers, microtasks,
+//! and bidirectional UI/Player synchronization.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use rquickjs::{CatchResultExt, Context, Function, Object, Runtime};
+use serde::Deserialize;
+
+use crate::extensions::security::{
+    NetworkDecision, NetworkPolicy, ResourceLimits, discover_extension_files,
+    sanitize_extension_id, validate_network_url,
+};
+use crate::extensions::storage::{ExtensionRegistryConfig, LocalStorageService};
+use crate::extensions::{
+    ContextMenuEvalCache, ExtensionCommand, ExtensionConfig, ExtensionDescriptor,
+    ExtensionHostEvent, ExtensionStatus, ExtensionUiSnapshot, PlayerSnapshot, UiContextMenuItem,
+    UiContextMenuSubMenu, UiMenuItem, UiMenuSubMenu, UiModalState, UiPlaybarButton, UiTopbarButton,
+    VirtualFormWidget,
+};
+
+const BOOTSTRAP_JS: &str = include_str!("bootstrap.js");
+
+#[derive(Clone, Debug)]
+struct ScheduledTimer {
+    id: u64,
+    next_fire: Instant,
+    interval: Option<Duration>,
+}
+
+#[derive(Default, Deserialize)]
+struct JsUiPayload {
+    #[serde(default)]
+    topbar_buttons: Vec<JsTopbarButton>,
+    #[serde(default)]
+    playbar_buttons: Vec<JsPlaybarButton>,
+    #[serde(default)]
+    menu_items: Vec<JsMenuItem>,
+    #[serde(default)]
+    menu_submenus: Vec<JsMenuSubMenu>,
+    #[serde(default)]
+    context_items: Vec<JsContextItem>,
+    #[serde(default)]
+    context_submenus: Vec<JsContextSubMenu>,
+    #[serde(default)]
+    shortcuts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct JsTopbarButton {
+    id: u64,
+    label: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    is_right: bool,
+    #[serde(default)]
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+struct JsPlaybarButton {
+    id: u64,
+    label: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    is_widget: bool,
+}
+
+#[derive(Deserialize)]
+struct JsMenuItem {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    is_enabled: bool,
+    #[serde(default)]
+    icon: String,
+}
+
+#[derive(Deserialize)]
+struct JsMenuSubMenu {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    items: Vec<JsMenuItem>,
+}
+
+#[derive(Deserialize)]
+struct JsContextItem {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    uri_types: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct JsContextSubMenu {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    uri_types: Vec<String>,
+    #[serde(default)]
+    items: Vec<JsContextItem>,
+}
+
+#[derive(Deserialize)]
+struct JsModalPayload {
+    title: String,
+    #[serde(default)]
+    body_text: String,
+    #[serde(default)]
+    is_large: bool,
+    #[serde(default)]
+    widgets: Vec<VirtualFormWidget>,
+}
+
+#[derive(Deserialize)]
+struct JsPlayerCommand {
+    action: String,
+    #[serde(default)]
+    position_ms: u32,
+    #[serde(default)]
+    volume: f32,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    mode: u8,
+    #[serde(default)]
+    saved: bool,
+    #[serde(default)]
+    uri: String,
+    #[serde(default)]
+    uris: Vec<String>,
+}
+
+/// Shared mutable state written synchronously by JS host callbacks for a single extension.
+struct ExtensionSharedState {
+    ext_id: String,
+    limits: ResourceLimits,
+    network_policy: NetworkPolicy,
+    storage: LocalStorageService,
+    event_tx: Sender<ExtensionHostEvent>,
+    event_sent: Arc<AtomicBool>,
+    timers: Vec<ScheduledTimer>,
+    ui_dirty: bool,
+    topbar_buttons: Vec<UiTopbarButton>,
+    playbar_buttons: Vec<UiPlaybarButton>,
+    menu_items: Vec<UiMenuItem>,
+    menu_submenus: Vec<UiMenuSubMenu>,
+    context_items: Vec<UiContextMenuItem>,
+    context_submenus: Vec<UiContextMenuSubMenu>,
+    shortcuts: Vec<String>,
+    modal_update: Option<Option<UiModalState>>,
+    missing_dom_selectors: BTreeSet<String>,
+    diagnostics: VecDeque<String>,
+    console_tail: VecDeque<String>,
+}
+
+impl ExtensionSharedState {
+    fn push_console(&mut self, line: String) {
+        if self.console_tail.len() >= self.limits.max_console_entries {
+            self.console_tail.pop_front();
+        }
+        self.console_tail.push_back(line);
+        self.ui_dirty = true;
+    }
+
+    fn push_diagnostic(&mut self, category: &str, detail: &str) {
+        if category == "missing_dom_selector" {
+            if self.missing_dom_selectors.len() < 64 && self.missing_dom_selectors.insert(detail.to_string()) {
+                self.ui_dirty = true;
+            }
+            return;
+        }
+        let entry = format!("[{category}] {detail}");
+        if !self.diagnostics.contains(&entry) {
+            if self.diagnostics.len() >= 48 {
+                self.diagnostics.pop_front();
+            }
+            self.diagnostics.push_back(entry);
+            self.ui_dirty = true;
+        }
+    }
+}
+
+struct ExtensionInstance {
+    id: String,
+    path: PathBuf,
+    source_override: Option<String>,
+    enabled: bool,
+    status: ExtensionStatus,
+    fault_count: u32,
+    runtime: Option<Runtime>,
+    context: Option<Context>,
+    deadline_us: Arc<AtomicU64>,
+    epoch: Instant,
+    shared: Arc<Mutex<ExtensionSharedState>>,
+}
+
+impl ExtensionInstance {
+    fn new_placeholder(
+        id: String,
+        path: PathBuf,
+        source_override: Option<String>,
+        enabled: bool,
+        config: &ExtensionConfig,
+        storage: LocalStorageService,
+        event_tx: Sender<ExtensionHostEvent>,
+        event_sent: Arc<AtomicBool>,
+    ) -> Self {
+        let shared = Arc::new(Mutex::new(ExtensionSharedState {
+            ext_id: id.clone(),
+            limits: config.limits.clone(),
+            network_policy: config.network_policy.clone(),
+            storage,
+            event_tx,
+            event_sent,
+            timers: Vec::new(),
+            ui_dirty: true,
+            topbar_buttons: Vec::new(),
+            playbar_buttons: Vec::new(),
+            menu_items: Vec::new(),
+            menu_submenus: Vec::new(),
+            context_items: Vec::new(),
+            context_submenus: Vec::new(),
+            shortcuts: Vec::new(),
+            modal_update: None,
+            missing_dom_selectors: BTreeSet::new(),
+            diagnostics: VecDeque::new(),
+            console_tail: VecDeque::new(),
+        }));
+        Self {
+            id,
+            path,
+            source_override,
+            enabled,
+            status: if enabled {
+                ExtensionStatus::Running
+            } else {
+                ExtensionStatus::Disabled
+            },
+            fault_count: 0,
+            runtime: None,
+            context: None,
+            deadline_us: Arc::new(AtomicU64::new(0)),
+            epoch: Instant::now(),
+            shared,
+        }
+    }
+
+    fn unload(&mut self) {
+        self.context = None;
+        self.runtime = None;
+        if let Ok(mut s) = self.shared.lock() {
+            s.timers.clear();
+            s.topbar_buttons.clear();
+            s.playbar_buttons.clear();
+            s.menu_items.clear();
+            s.menu_submenus.clear();
+            s.context_items.clear();
+            s.context_submenus.clear();
+            s.shortcuts.clear();
+            s.ui_dirty = true;
+        }
+    }
+
+    fn boot(&mut self, config: &ExtensionConfig, initial_player_json: Option<&str>) {
+        self.unload();
+        self.fault_count = 0;
+        if !self.enabled {
+            self.status = ExtensionStatus::Disabled;
+            return;
+        }
+
+        let source = match &self.source_override {
+            Some(src) => src.clone(),
+            None => match std::fs::read_to_string(&self.path) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.status = ExtensionStatus::Faulted(format!("read failed: {err}"));
+                    return;
+                }
+            },
+        };
+
+        let runtime = match Runtime::new() {
+            Ok(rt) => rt,
+            Err(err) => {
+                self.status = ExtensionStatus::Faulted(format!("QuickJS runtime init failed: {err}"));
+                return;
+            }
+        };
+
+        // Enforce hard heap, stack, and synchronous execution-time limits
+        runtime.set_memory_limit(config.limits.max_memory_bytes);
+        runtime.set_max_stack_size(config.limits.max_stack_bytes);
+        let deadline_clone = Arc::clone(&self.deadline_us);
+        let epoch = self.epoch;
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let dl = deadline_clone.load(Ordering::Relaxed);
+            if dl == 0 {
+                return false;
+            }
+            let now_us = epoch.elapsed().as_micros() as u64;
+            now_us >= dl
+        })));
+
+        let context = match Context::full(&runtime) {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                self.status = ExtensionStatus::Faulted(format!("QuickJS context init failed: {err}"));
+                return;
+            }
+        };
+
+        // Bind host bridge functions & run sealed bootstrap.js
+        let bind_result = self.with_deadline(config.limits.max_sync_exec, || {
+            context.with(|ctx| -> Result<(), String> {
+                install_host_bindings(&ctx, &self.id, &config.locale, Arc::clone(&self.shared))?;
+                ctx.eval::<(), _>(BOOTSTRAP_JS)
+                    .catch(&ctx)
+                    .map_err(|e| format!("bootstrap error: {e:?}"))?;
+                Ok(())
+            })
+        });
+        if let Err(err) = bind_result {
+            self.status = ExtensionStatus::Faulted(err);
+            return;
+        }
+
+        self.runtime = Some(runtime);
+        self.context = Some(context);
+        self.status = ExtensionStatus::Running;
+
+        // Seed initial player state before running extension code so polling loops resolve immediately
+        if let Some(json) = initial_player_json {
+            let _ = self.call_dispatch("syncPlayerState", (json.to_string(),), config.limits.max_sync_exec);
+        }
+
+        // Evaluate the unmodified extension JavaScript source
+        let eval_res = self.eval_script(&source, config.limits.max_sync_exec);
+        if let Err(err) = eval_res {
+            self.record_fault(err, config.limits.max_consecutive_faults);
+        }
+    }
+
+    fn with_deadline<T>(&self, limit: Duration, f: impl FnOnce() -> T) -> T {
+        let dl = self.epoch.elapsed().as_micros() as u64 + limit.as_micros() as u64;
+        self.deadline_us.store(dl.max(1), Ordering::Relaxed);
+        let out = f();
+        self.deadline_us.store(0, Ordering::Relaxed);
+        out
+    }
+
+    fn drain_jobs(&self, limit: Duration) -> Result<(), String> {
+        let Some(ctx) = &self.context else {
+            return Ok(());
+        };
+        self.with_deadline(limit, || {
+            ctx.with(|c| {
+                c.drain_jobs()
+                    .map_err(|err| format!("microtask error: {err:?}"))
+            })
+        })
+    }
+
+    fn eval_script(&self, source: &str, limit: Duration) -> Result<(), String> {
+        let Some(ctx) = &self.context else {
+            return Ok(());
+        };
+        let res = self.with_deadline(limit, || {
+            ctx.with(|c| {
+                c.eval::<(), _>(source)
+                    .catch(&c)
+                    .map_err(|e| format!("{e:?}"))
+            })
+        });
+        res?;
+        self.drain_jobs(limit)
+    }
+
+    fn call_dispatch<A>(&self, method: &str, args: A, limit: Duration) -> Result<Option<String>, String>
+    where
+        A: for<'js> rquickjs::function::IntoArgs<'js>,
+    {
+        let Some(ctx) = &self.context else {
+            return Ok(None);
+        };
+        let res = self.with_deadline(limit, || {
+            ctx.with(|c| -> Result<Option<String>, String> {
+                let globals = c.globals();
+                let dispatch: Object = globals
+                    .get("__spotifast_dispatch__")
+                    .map_err(|e| format!("missing dispatch bridge: {e}"))?;
+                let func: Function = dispatch
+                    .get(method)
+                    .map_err(|e| format!("missing dispatch.{method}: {e}"))?;
+                let val: rquickjs::Value = func
+                    .call(args)
+                    .catch(&c)
+                    .map_err(|e| format!("dispatch.{method} threw: {e:?}"))?;
+                if let Some(s) = val.as_string() {
+                    Ok(Some(s.to_string().unwrap_or_default()))
+                } else {
+                    Ok(None)
+                }
+            })
+        });
+        let out = res?;
+        self.drain_jobs(limit)?;
+        Ok(out)
+    }
+
+    fn record_fault(&mut self, err: String, max_faults: u32) {
+        self.fault_count = self.fault_count.saturating_add(1);
+        log::warn!("[ext:{}] runtime fault #{}: {}", self.id, self.fault_count, err);
+        if let Ok(mut s) = self.shared.lock() {
+            s.push_console(format!("[ERROR] {err}"));
+            s.push_diagnostic("runtime_fault", &err);
+        }
+        if err.contains("out of memory")
+            || err.contains("OutOfMemory")
+            || self.fault_count >= max_faults
+        {
+            self.unload();
+            self.status = ExtensionStatus::Quarantined(err);
+        } else if matches!(self.status, ExtensionStatus::Running) {
+            self.status = ExtensionStatus::Faulted(err);
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.runtime
+            .as_ref()
+            .map(|rt| rt.memory_usage().malloc_size.max(0) as usize)
+            .unwrap_or(0)
+    }
+
+    fn descriptor(&self) -> ExtensionDescriptor {
+        let mem = self.memory_bytes();
+        let guard = self.shared.lock().ok();
+        let (active_timers, topbar_count, playbar_count, menu_count, context_menu_count, shortcut_count, missing_dom_selectors, diagnostics, console_tail) =
+            if let Some(s) = guard {
+                (
+                    s.timers.len(),
+                    s.topbar_buttons.len(),
+                    s.playbar_buttons.len(),
+                    s.menu_items.len() + s.menu_submenus.len(),
+                    s.context_items.len() + s.context_submenus.len(),
+                    s.shortcuts.len(),
+                    s.missing_dom_selectors.iter().cloned().collect(),
+                    s.diagnostics.iter().cloned().collect(),
+                    s.console_tail.iter().cloned().collect(),
+                )
+            } else {
+                (0, 0, 0, 0, 0, 0, Vec::new(), Vec::new(), Vec::new())
+            };
+
+        ExtensionDescriptor {
+            id: self.id.clone(),
+            path: self.path.clone(),
+            enabled: self.enabled,
+            status: self.status.clone(),
+            memory_bytes: mem,
+            active_timers,
+            fault_count: self.fault_count,
+            topbar_count,
+            playbar_count,
+            menu_count,
+            context_menu_count,
+            shortcut_count,
+            missing_dom_selectors,
+            diagnostics,
+            console_tail,
+        }
+    }
+}
+
+fn install_host_bindings<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    ext_id: &str,
+    locale: &str,
+    shared: Arc<Mutex<ExtensionSharedState>>,
+) -> Result<(), String> {
+    let globals = ctx.globals();
+    globals
+        .set("__sf_ext_id", ext_id)
+        .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_locale", locale)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_now_ms() -> f64
+    let f_now = Function::new(ctx.clone(), || -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0)
+    })
+    .map_err(|e| e.to_string())?;
+    globals.set("__sf_now_ms", f_now).map_err(|e| e.to_string())?;
+
+    // __sf_log(level, message)
+    let sh = Arc::clone(&shared);
+    let f_log = Function::new(ctx.clone(), move |level: String, msg: String| {
+        if let Ok(mut s) = sh.lock() {
+            match level.as_str() {
+                "error" => log::warn!("[ext:{}][error] {}", s.ext_id, msg),
+                "warn" => log::warn!("[ext:{}][warn] {}", s.ext_id, msg),
+                _ => log::debug!("[ext:{}][{}] {}", s.ext_id, level, msg),
+            }
+            s.push_console(format!("[{}] {}", level.to_uppercase(), msg));
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals.set("__sf_log", f_log).map_err(|e| e.to_string())?;
+
+    // __sf_diag(category, detail)
+    let sh = Arc::clone(&shared);
+    let f_diag = Function::new(ctx.clone(), move |category: String, detail: String| {
+        if let Ok(mut s) = sh.lock() {
+            s.push_diagnostic(&category, &detail);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_diag", f_diag)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_schedule_timer(id, delay_ms, repeat) -> bool
+    let sh = Arc::clone(&shared);
+    let f_sched = Function::new(ctx.clone(), move |id: u64, delay_ms: f64, repeat: bool| -> bool {
+        let Ok(mut s) = sh.lock() else { return false };
+        if s.timers.len() >= s.limits.max_active_timers {
+            return false;
+        }
+        let mut ms = delay_ms.max(0.0).min(86_400_000.0) as u64;
+        if repeat {
+            ms = ms.max(s.limits.min_interval_ms);
+        }
+        let dur = Duration::from_millis(ms);
+        s.timers.push(ScheduledTimer {
+            id,
+            next_fire: Instant::now() + dur,
+            interval: repeat.then_some(dur),
+        });
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_schedule_timer", f_sched)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_cancel_timer(id)
+    let sh = Arc::clone(&shared);
+    let f_cancel = Function::new(ctx.clone(), move |id: u64| {
+        if let Ok(mut s) = sh.lock() {
+            s.timers.retain(|t| t.id != id);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_cancel_timer", f_cancel)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_storage_*
+    let sh = Arc::clone(&shared);
+    let f_sget = Function::new(ctx.clone(), move |key: String| -> Option<String> {
+        sh.lock().ok().and_then(|s| s.storage.get(&key))
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_storage_get", f_sget)
+        .map_err(|e| e.to_string())?;
+
+    let sh = Arc::clone(&shared);
+    let f_sset = Function::new(ctx.clone(), move |key: String, value: String| -> Option<String> {
+        let Ok(mut s) = sh.lock() else {
+            return Some("storage unavailable".into());
+        };
+        let id = s.ext_id.clone();
+        match s.storage.set(&id, key, value) {
+            Ok(()) => None,
+            Err(err) => {
+                s.push_diagnostic("storage_quota", &err.0);
+                Some(err.0)
+            }
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_storage_set", f_sset)
+        .map_err(|e| e.to_string())?;
+
+    let sh = Arc::clone(&shared);
+    let f_srem = Function::new(ctx.clone(), move |key: String| {
+        if let Ok(s) = sh.lock() {
+            s.storage.remove(&key);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_storage_remove", f_srem)
+        .map_err(|e| e.to_string())?;
+
+    let sh = Arc::clone(&shared);
+    let f_sclr = Function::new(ctx.clone(), move || {
+        if let Ok(s) = sh.lock() {
+            s.storage.clear_for_extension(&s.ext_id);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_storage_clear", f_sclr)
+        .map_err(|e| e.to_string())?;
+
+    let sh = Arc::clone(&shared);
+    let f_skeys = Function::new(ctx.clone(), move || -> String {
+        let keys = sh
+            .lock()
+            .map(|s| s.storage.keys())
+            .unwrap_or_default();
+        serde_json::to_string(&keys).unwrap_or_else(|_| "[]".into())
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_storage_keys", f_skeys)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_player_command(json)
+    let sh = Arc::clone(&shared);
+    let f_player = Function::new(ctx.clone(), move |json: String| {
+        let Ok(cmd) = serde_json::from_str::<JsPlayerCommand>(&json) else {
+            return;
+        };
+        let Ok(s) = sh.lock() else { return };
+        let ev = match cmd.action.as_str() {
+            "play" => Some(ExtensionHostEvent::Play),
+            "pause" => Some(ExtensionHostEvent::Pause),
+            "next" => Some(ExtensionHostEvent::Next),
+            "previous" => Some(ExtensionHostEvent::Previous),
+            "seek" => Some(ExtensionHostEvent::Seek(cmd.position_ms)),
+            "set_volume" => Some(ExtensionHostEvent::SetVolume(cmd.volume.clamp(0.0, 1.0))),
+            "set_mute" => Some(ExtensionHostEvent::SetMute(cmd.muted)),
+            "set_shuffle" => Some(ExtensionHostEvent::SetShuffle(cmd.enabled)),
+            "set_repeat" => Some(ExtensionHostEvent::SetRepeat(cmd.mode % 3)),
+            "set_heart" => Some(ExtensionHostEvent::SetHeart {
+                saved: cmd.saved,
+                uri: cmd.uri,
+            }),
+            "play_uri" if !cmd.uri.is_empty() => Some(ExtensionHostEvent::PlayUri(cmd.uri)),
+            "add_to_queue" if !cmd.uris.is_empty() => {
+                Some(ExtensionHostEvent::AddToQueue(cmd.uris))
+            }
+            _ => None,
+        };
+        if let Some(ev) = ev {
+            let _ = s.event_tx.send(ev);
+            s.event_sent.store(true, Ordering::Release);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_player_command", f_player)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_clipboard_copy(text)
+    let sh = Arc::clone(&shared);
+    let f_clip = Function::new(ctx.clone(), move |text: String| {
+        if let Ok(s) = sh.lock() {
+            let _ = s.event_tx.send(ExtensionHostEvent::CopyToClipboard(text));
+            s.event_sent.store(true, Ordering::Release);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_clipboard_copy", f_clip)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_show_notification(message, is_error, timeout_ms)
+    let sh = Arc::clone(&shared);
+    let f_notif = Function::new(ctx.clone(), move |message: String, is_error: bool, timeout_ms: f64| {
+        if let Ok(s) = sh.lock() {
+            let _ = s.event_tx.send(ExtensionHostEvent::ShowNotification {
+                ext_id: s.ext_id.clone(),
+                message,
+                is_error,
+                timeout_ms: timeout_ms.clamp(1000.0, 15_000.0) as u64,
+            });
+            s.event_sent.store(true, Ordering::Release);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_show_notification", f_notif)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_sync_ui(json)
+    let sh = Arc::clone(&shared);
+    let f_sync = Function::new(ctx.clone(), move |json: String| {
+        let Ok(payload) = serde_json::from_str::<JsUiPayload>(&json) else {
+            return;
+        };
+        let Ok(mut s) = sh.lock() else { return };
+        let ext_id = s.ext_id.clone();
+        s.topbar_buttons = payload
+            .topbar_buttons
+            .into_iter()
+            .map(|b| UiTopbarButton {
+                ext_id: ext_id.clone(),
+                id: b.id,
+                label: b.label,
+                icon: b.icon,
+                disabled: b.disabled,
+                is_right: b.is_right,
+                hidden: b.hidden,
+            })
+            .collect();
+        s.playbar_buttons = payload
+            .playbar_buttons
+            .into_iter()
+            .map(|b| UiPlaybarButton {
+                ext_id: ext_id.clone(),
+                id: b.id,
+                label: b.label,
+                icon: b.icon,
+                disabled: b.disabled,
+                active: b.active,
+                is_widget: b.is_widget,
+            })
+            .collect();
+        s.menu_items = payload
+            .menu_items
+            .into_iter()
+            .map(|m| UiMenuItem {
+                ext_id: ext_id.clone(),
+                id: m.id,
+                name: m.name,
+                is_enabled: m.is_enabled,
+                icon: m.icon,
+            })
+            .collect();
+        s.menu_submenus = payload
+            .menu_submenus
+            .into_iter()
+            .map(|sub| UiMenuSubMenu {
+                ext_id: ext_id.clone(),
+                id: sub.id,
+                name: sub.name,
+                icon: sub.icon,
+                items: sub
+                    .items
+                    .into_iter()
+                    .map(|m| UiMenuItem {
+                        ext_id: ext_id.clone(),
+                        id: m.id,
+                        name: m.name,
+                        is_enabled: m.is_enabled,
+                        icon: m.icon,
+                    })
+                    .collect(),
+            })
+            .collect();
+        s.context_items = payload
+            .context_items
+            .into_iter()
+            .map(|c| UiContextMenuItem {
+                ext_id: ext_id.clone(),
+                id: c.id,
+                name: c.name,
+                icon: c.icon,
+                disabled: c.disabled,
+                uri_types: c.uri_types,
+            })
+            .collect();
+        s.context_submenus = payload
+            .context_submenus
+            .into_iter()
+            .map(|sub| UiContextMenuSubMenu {
+                ext_id: ext_id.clone(),
+                id: sub.id,
+                name: sub.name,
+                icon: sub.icon,
+                disabled: sub.disabled,
+                uri_types: sub.uri_types,
+                items: sub
+                    .items
+                    .into_iter()
+                    .map(|c| UiContextMenuItem {
+                        ext_id: ext_id.clone(),
+                        id: c.id,
+                        name: c.name,
+                        icon: c.icon,
+                        disabled: c.disabled,
+                        uri_types: c.uri_types,
+                    })
+                    .collect(),
+            })
+            .collect();
+        s.shortcuts = payload.shortcuts;
+        s.ui_dirty = true;
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_sync_ui", f_sync)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_modal_display(json) & __sf_modal_hide()
+    let sh = Arc::clone(&shared);
+    let f_mdisp = Function::new(ctx.clone(), move |json: String| {
+        if let Ok(payload) = serde_json::from_str::<JsModalPayload>(&json)
+            && let Ok(mut s) = sh.lock()
+        {
+            s.modal_update = Some(Some(UiModalState {
+                ext_id: s.ext_id.clone(),
+                title: payload.title,
+                body_text: payload.body_text,
+                is_large: payload.is_large,
+                widgets: payload.widgets,
+            }));
+            s.ui_dirty = true;
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_modal_display", f_mdisp)
+        .map_err(|e| e.to_string())?;
+
+    let sh = Arc::clone(&shared);
+    let f_mhide = Function::new(ctx.clone(), move || {
+        if let Ok(mut s) = sh.lock() {
+            s.modal_update = Some(None);
+            s.ui_dirty = true;
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_modal_hide", f_mhide)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_check_network(url) -> reason string
+    let sh = Arc::clone(&shared);
+    let f_net = Function::new(ctx.clone(), move |url: String| -> String {
+        let policy = sh
+            .lock()
+            .map(|s| s.network_policy.clone())
+            .unwrap_or(NetworkPolicy::DenyByDefault);
+        match validate_network_url(&url, &policy) {
+            NetworkDecision::Allowed => "allowed (outbound fetch transport disabled in Phase 0.1)".into(),
+            NetworkDecision::Denied(reason) => reason,
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_check_network", f_net)
+        .map_err(|e| e.to_string())?;
+
+    // __sf_history_navigate(path)
+    let sh = Arc::clone(&shared);
+    let f_nav = Function::new(ctx.clone(), move |path: String| {
+        if let Ok(s) = sh.lock() {
+            let _ = s.event_tx.send(ExtensionHostEvent::Navigate(path));
+            s.event_sent.store(true, Ordering::Release);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    globals
+        .set("__sf_history_navigate", f_nav)
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+/// Main background loop for `spotifast-ext-host`.
+pub(crate) fn run_host_loop(
+    config: ExtensionConfig,
+    cmd_rx: Receiver<ExtensionCommand>,
+    event_tx: Sender<ExtensionHostEvent>,
+    snapshot_slot: Arc<RwLock<Arc<ExtensionUiSnapshot>>>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    let storage = LocalStorageService::open(
+        config.storage_path.clone(),
+        config.limits.max_storage_bytes_per_ext,
+        config.limits.max_storage_bytes_total,
+    );
+    let mut reg_cfg = ExtensionRegistryConfig::load(&config.registry_config_path);
+    let event_sent = Arc::new(AtomicBool::new(false));
+    let mut extensions: Vec<ExtensionInstance> = Vec::new();
+    let mut latest_player_json: Option<String> = None;
+    let mut active_modal: Option<UiModalState> = None;
+    let mut context_eval: Option<ContextMenuEvalCache> = None;
+    let mut revision: u64 = 0;
+
+    let discover_and_boot = |exts: &mut Vec<ExtensionInstance>,
+                             reg: &ExtensionRegistryConfig,
+                             player_json: Option<&str>| {
+        exts.clear();
+        for path in discover_extension_files(&config.extensions_dir) {
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("extension.js");
+            let id = sanitize_extension_id(file_name);
+            let enabled = !reg.disabled_ids.contains(&id);
+            let mut inst = ExtensionInstance::new_placeholder(
+                id,
+                path,
+                None,
+                enabled,
+                &config,
+                storage.clone(),
+                event_tx.clone(),
+                Arc::clone(&event_sent),
+            );
+            inst.boot(&config, player_json);
+            exts.push(inst);
+        }
+    };
+
+    discover_and_boot(&mut extensions, &reg_cfg, latest_player_json.as_deref());
+    publish_snapshot(
+        &config,
+        &extensions,
+        &mut active_modal,
+        &context_eval,
+        &mut revision,
+        &snapshot_slot,
+        &wake,
+    );
+
+    loop {
+        let next_deadline = earliest_timer(&extensions);
+        let wait = next_deadline
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_millis(250))
+            .min(Duration::from_millis(250));
+
+        match cmd_rx.recv_timeout(wait) {
+            Ok(cmd) => {
+                if handle_command(
+                    cmd,
+                    &config,
+                    &storage,
+                    &event_tx,
+                    &event_sent,
+                    &mut reg_cfg,
+                    &mut extensions,
+                    &mut latest_player_json,
+                    &mut active_modal,
+                    &mut context_eval,
+                    &discover_and_boot,
+                ) {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        // Fire due timers across all running extensions
+        let mut any_dirty = false;
+        let now = Instant::now();
+        for ext in &mut extensions {
+            if !matches!(ext.status, ExtensionStatus::Running) {
+                continue;
+            }
+            let due_ids: Vec<u64> = {
+                let Ok(mut s) = ext.shared.lock() else { continue };
+                let mut due = Vec::new();
+                let mut kept = Vec::with_capacity(s.timers.len());
+                for mut t in s.timers.drain(..) {
+                    if t.next_fire <= now {
+                        due.push(t.id);
+                        if let Some(iv) = t.interval {
+                            t.next_fire = now + iv;
+                            kept.push(t);
+                        }
+                    } else {
+                        kept.push(t);
+                    }
+                }
+                s.timers = kept;
+                due
+            };
+            for timer_id in due_ids {
+                if let Err(err) = ext.call_dispatch("fireTimer", (timer_id,), config.limits.max_sync_exec) {
+                    ext.record_fault(err, config.limits.max_consecutive_faults);
+                    any_dirty = true;
+                    break;
+                }
+                any_dirty = true;
+            }
+        }
+
+        // Check if any extension mutated UI state or modal
+        for ext in &extensions {
+            if let Ok(mut s) = ext.shared.lock()
+                && s.ui_dirty
+            {
+                s.ui_dirty = false;
+                any_dirty = true;
+            }
+        }
+
+        if any_dirty {
+            event_sent.store(false, Ordering::Release);
+            publish_snapshot(
+                &config,
+                &extensions,
+                &mut active_modal,
+                &context_eval,
+                &mut revision,
+                &snapshot_slot,
+                &wake,
+            );
+        } else if event_sent.swap(false, Ordering::AcqRel)
+            && let Some(w) = &wake
+        {
+            w();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_command(
+    cmd: ExtensionCommand,
+    config: &ExtensionConfig,
+    storage: &LocalStorageService,
+    event_tx: &Sender<ExtensionHostEvent>,
+    event_sent: &Arc<AtomicBool>,
+    reg_cfg: &mut ExtensionRegistryConfig,
+    extensions: &mut Vec<ExtensionInstance>,
+    latest_player_json: &mut Option<String>,
+    active_modal: &mut Option<UiModalState>,
+    context_eval: &mut Option<ContextMenuEvalCache>,
+    discover_and_boot: &impl Fn(&mut Vec<ExtensionInstance>, &ExtensionRegistryConfig, Option<&str>),
+) -> bool {
+    let limit = config.limits.max_sync_exec;
+    let max_faults = config.limits.max_consecutive_faults;
+
+    match cmd {
+        ExtensionCommand::Shutdown => return true,
+        ExtensionCommand::SyncPlayerState(snap) => {
+            if let Ok(json) = serde_json::to_string(&snap) {
+                *latest_player_json = Some(json.clone());
+                for ext in extensions.iter_mut() {
+                    if matches!(ext.status, ExtensionStatus::Running)
+                        && let Err(err) = ext.call_dispatch("syncPlayerState", (json.clone(),), limit)
+                    {
+                        ext.record_fault(err, max_faults);
+                    }
+                }
+            }
+        }
+        ExtensionCommand::TriggerTopbar { ext_id, id } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch("triggerTopbar", (id,), limit)
+            {
+                ext.record_fault(err, max_faults);
+            }
+        }
+        ExtensionCommand::TriggerPlaybar { ext_id, id } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch("triggerPlaybar", (id,), limit)
+            {
+                ext.record_fault(err, max_faults);
+            }
+        }
+        ExtensionCommand::TriggerMenu { ext_id, id } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch("triggerMenu", (id,), limit)
+            {
+                ext.record_fault(err, max_faults);
+            }
+        }
+        ExtensionCommand::EvaluateContextMenu { uris, context_uri } => {
+            let uris_json = serde_json::to_string(&uris).unwrap_or_else(|_| "[]".into());
+            let ctx_str = context_uri.clone().unwrap_or_default();
+            let mut visible = HashSet::new();
+            for ext in extensions.iter_mut() {
+                if !matches!(ext.status, ExtensionStatus::Running) {
+                    continue;
+                }
+                match ext.call_dispatch(
+                    "evaluateContextMenu",
+                    (uris_json.clone(), ctx_str.clone()),
+                    limit,
+                ) {
+                    Ok(Some(json_ids)) => {
+                        if let Ok(ids) = serde_json::from_str::<Vec<u64>>(&json_ids) {
+                            for id in ids {
+                                visible.insert((ext.id.clone(), id));
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => ext.record_fault(err, max_faults),
+                }
+            }
+            *context_eval = Some(ContextMenuEvalCache {
+                uris,
+                context_uri,
+                visible,
+            });
+            for ext in extensions.iter() {
+                if let Ok(mut s) = ext.shared.lock() {
+                    s.ui_dirty = true;
+                }
+            }
+        }
+        ExtensionCommand::TriggerContextMenu {
+            ext_id,
+            id,
+            uris,
+            context_uri,
+        } => {
+            let uris_json = serde_json::to_string(&uris).unwrap_or_else(|_| "[]".into());
+            let ctx_str = context_uri.unwrap_or_default();
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) = ext.call_dispatch("triggerContextMenu", (id, uris_json, ctx_str), limit)
+            {
+                ext.record_fault(err, max_faults);
+            }
+            // Invalidate cached shouldAdd because clicks can mutate state (e.g. Trashbin add/remove)
+            *context_eval = None;
+        }
+        ExtensionCommand::TriggerShortcut(combo) => {
+            let normalized = combo.to_ascii_lowercase();
+            for ext in extensions.iter_mut() {
+                if !matches!(ext.status, ExtensionStatus::Running) {
+                    continue;
+                }
+                let has_combo = ext
+                    .shared
+                    .lock()
+                    .map(|s| s.shortcuts.iter().any(|c| c == &normalized))
+                    .unwrap_or(false);
+                if has_combo
+                    && let Err(err) = ext.call_dispatch("triggerShortcut", (normalized.clone(),), limit)
+                {
+                    ext.record_fault(err, max_faults);
+                }
+            }
+        }
+        ExtensionCommand::TriggerModalWidget {
+            ext_id,
+            node_id,
+            kind,
+            payload_json,
+        } => {
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id)
+                && matches!(ext.status, ExtensionStatus::Running)
+                && let Err(err) =
+                    ext.call_dispatch("triggerModalWidget", (node_id, kind, payload_json), limit)
+            {
+                ext.record_fault(err, max_faults);
+            }
+        }
+        ExtensionCommand::CloseModal => {
+            *active_modal = None;
+            for ext in extensions.iter() {
+                if let Ok(mut s) = ext.shared.lock() {
+                    s.ui_dirty = true;
+                }
+            }
+        }
+        ExtensionCommand::SetExtensionEnabled { ext_id, enabled } => {
+            if enabled {
+                reg_cfg.disabled_ids.remove(&ext_id);
+            } else {
+                reg_cfg.disabled_ids.insert(ext_id.clone());
+            }
+            reg_cfg.save_atomic(&config.registry_config_path);
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id) {
+                ext.enabled = enabled;
+                ext.boot(config, latest_player_json.as_deref());
+            }
+        }
+        ExtensionCommand::ReloadAll => {
+            *active_modal = None;
+            *context_eval = None;
+            discover_and_boot(extensions, reg_cfg, latest_player_json.as_deref());
+        }
+        ExtensionCommand::LoadInline { ext_id, source } => {
+            let id = sanitize_extension_id(&ext_id);
+            extensions.retain(|e| e.id != id);
+            let mut inst = ExtensionInstance::new_placeholder(
+                id.clone(),
+                PathBuf::from(format!("<inline:{id}>")),
+                Some(source),
+                true,
+                config,
+                storage.clone(),
+                event_tx.clone(),
+                Arc::clone(event_sent),
+            );
+            inst.boot(config, latest_player_json.as_deref());
+            extensions.push(inst);
+        }
+        ExtensionCommand::Flush(tx) => {
+            let _ = tx.send(());
+        }
+    }
+    false
+}
+
+fn earliest_timer(extensions: &[ExtensionInstance]) -> Option<Instant> {
+    extensions
+        .iter()
+        .filter(|e| matches!(e.status, ExtensionStatus::Running))
+        .filter_map(|e| {
+            e.shared
+                .lock()
+                .ok()
+                .and_then(|s| s.timers.iter().map(|t| t.next_fire).min())
+        })
+        .min()
+}
+
+fn publish_snapshot(
+    config: &ExtensionConfig,
+    extensions: &[ExtensionInstance],
+    active_modal: &mut Option<UiModalState>,
+    context_eval: &Option<ContextMenuEvalCache>,
+    revision: &mut u64,
+    slot: &Arc<RwLock<Arc<ExtensionUiSnapshot>>>,
+    wake: &Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    let mut topbar_buttons = Vec::new();
+    let mut playbar_buttons = Vec::new();
+    let mut menu_items = Vec::new();
+    let mut menu_submenus = Vec::new();
+    let mut context_items = Vec::new();
+    let mut context_submenus = Vec::new();
+    let mut shortcuts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut descriptors = Vec::with_capacity(extensions.len());
+
+    for ext in extensions {
+        descriptors.push(ext.descriptor());
+        if let Ok(mut s) = ext.shared.lock() {
+            if let Some(modal_upd) = s.modal_update.take() {
+                *active_modal = modal_upd;
+            }
+            if matches!(ext.status, ExtensionStatus::Running) {
+                topbar_buttons.extend(s.topbar_buttons.clone());
+                playbar_buttons.extend(s.playbar_buttons.clone());
+                menu_items.extend(s.menu_items.clone());
+                menu_submenus.extend(s.menu_submenus.clone());
+                context_items.extend(s.context_items.clone());
+                context_submenus.extend(s.context_submenus.clone());
+                for combo in &s.shortcuts {
+                    shortcuts
+                        .entry(combo.clone())
+                        .or_default()
+                        .push(ext.id.clone());
+                }
+            }
+        }
+    }
+
+    *revision = revision.saturating_add(1);
+    let snap = Arc::new(ExtensionUiSnapshot {
+        revision: *revision,
+        extensions_dir: config.extensions_dir.clone(),
+        extensions: descriptors,
+        topbar_buttons,
+        playbar_buttons,
+        menu_items,
+        menu_submenus,
+        context_items,
+        context_submenus,
+        shortcuts,
+        active_modal: active_modal.clone(),
+        context_eval: context_eval.clone(),
+    });
+    if let Ok(mut guard) = slot.write() {
+        *guard = snap;
+    }
+    if let Some(w) = wake {
+        w();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::{ArtistSnapshot, ExtensionManager, TrackSnapshot};
+
+    struct TestTempDir(PathBuf);
+    impl TestTempDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "spotifast-ext-test-{}-{}-{}",
+                std::process::id(),
+                tag,
+                id
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_manager(dir: &std::path::Path) -> ExtensionManager {
+        let cfg = ExtensionConfig {
+            extensions_dir: dir.join("extensions"),
+            registry_config_path: dir.join("extensions.json"),
+            storage_path: dir.join("extensions_storage.json"),
+            locale: "en".into(),
+            limits: ResourceLimits {
+                max_memory_bytes: 4 * 1024 * 1024,
+                max_stack_bytes: 256 * 1024,
+                max_sync_exec: Duration::from_millis(80),
+                ..Default::default()
+            },
+            network_policy: NetworkPolicy::DenyByDefault,
+        };
+        ExtensionManager::start(cfg, None)
+    }
+
+    fn sample_player(uri: &str, name: &str, explicit: bool, liked: bool) -> PlayerSnapshot {
+        PlayerSnapshot {
+            track: Some(TrackSnapshot {
+                kind: "track".into(),
+                uri: uri.into(),
+                uid: "uid1".into(),
+                name: name.into(),
+                duration_ms: 210_000,
+                album_name: "Fragments".into(),
+                album_uri: "spotify:album:alb0".into(),
+                artists: vec![ArtistSnapshot {
+                    name: "Bonobo".into(),
+                    uri: "spotify:artist:art0".into(),
+                }],
+                image_url: "https://example.invalid/cover.jpg".into(),
+                is_explicit: explicit,
+                is_local: false,
+                is_liked: liked,
+                is_video: false,
+            }),
+            context_uri: "spotify:playlist:pl1".into(),
+            is_paused: false,
+            position_ms: 42_000,
+            volume: 0.75,
+            muted: false,
+            shuffle: true,
+            repeat: 0,
+            next_tracks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn spicetify_uri_localstorage_player_and_ui_registration_work() {
+        let tmp = TestTempDir::new("smoke");
+        let mgr = test_manager(tmp.path());
+        mgr.send(ExtensionCommand::SyncPlayerState(sample_player(
+            "spotify:track:4iV5W9uYEdYUVa79Axb7Rh",
+            "Rosewood",
+            false,
+            true,
+        )));
+
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "api-smoke.js".into(),
+            source: r#"
+                const u = Spicetify.URI.fromString("https://open.spotify.com/track/4iV5W9uYEdYUVa79Axb7Rh");
+                if (!Spicetify.URI.isTrack(u) || u.toURI() !== "spotify:track:4iV5W9uYEdYUVa79Axb7Rh") {
+                    throw new Error("URI parse mismatch: " + u.toURI());
+                }
+                const hex = Spicetify.URI.idToHex(u.id);
+                if (Spicetify.URI.hexToId(hex) !== u.id) throw new Error("base62 roundtrip failed");
+
+                Spicetify.LocalStorage.set("smoke_key", Spicetify.Player.formatTime(125000));
+                if (localStorage.getItem("smoke_key") !== "2:05") throw new Error("LocalStorage mismatch");
+
+                // Legacy .track and modern .item both populated
+                if (Spicetify.Player.data.item.name !== "Rosewood" || Spicetify.Player.data.track.metadata.title !== "Rosewood") {
+                    throw new Error("Player.data mismatch");
+                }
+
+                const btn = new Spicetify.Topbar.Button("Ping", "play", () => {
+                    Spicetify.Player.seek(0.5);
+                    Spicetify.showNotification("Seeked halfway!");
+                });
+                const menu = new Spicetify.Menu.Item("Toggle Me", false, (self) => {
+                    self.setState(!self.isEnabled);
+                });
+                menu.register();
+
+                const ctxItem = new Spicetify.ContextMenu.Item(
+                    "Track Only",
+                    (uris) => Spicetify.Platform.ClipboardAPI.copy(uris[0]),
+                    (uris) => Spicetify.URI.isTrack(uris[0]),
+                    "copy"
+                );
+                ctxItem.register();
+
+                Spicetify.Player.addEventListener("songchange", (ev) => {
+                    if (ev.data.item.metadata.is_explicit === "true") {
+                        Spicetify.Player.next();
+                    }
+                });
+            "#
+            .into(),
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        let snap = mgr.snapshot();
+        assert_eq!(snap.extensions.len(), 1);
+        assert_eq!(snap.extensions[0].status, ExtensionStatus::Running);
+        assert_eq!(snap.topbar_buttons.len(), 1);
+        assert_eq!(snap.menu_items.len(), 1);
+        assert!(!snap.menu_items[0].is_enabled);
+        assert_eq!(snap.context_items.len(), 1);
+        assert_eq!(snap.context_items[0].uri_types, vec!["track"]);
+
+        // Trigger topbar button -> seek(0.5 of 210_000 = 105_000) + notification
+        mgr.send(ExtensionCommand::TriggerTopbar {
+            ext_id: "api-smoke.js".into(),
+            id: snap.topbar_buttons[0].id,
+        });
+        // Trigger menu item -> toggles is_enabled to true
+        mgr.send(ExtensionCommand::TriggerMenu {
+            ext_id: "api-smoke.js".into(),
+            id: snap.menu_items[0].id,
+        });
+        // Trigger context menu -> copies URI to clipboard
+        mgr.send(ExtensionCommand::TriggerContextMenu {
+            ext_id: "api-smoke.js".into(),
+            id: snap.context_items[0].id,
+            uris: vec!["spotify:track:abc123".into()],
+            context_uri: None,
+        });
+        // Trigger songchange with explicit track -> fires Player.next()
+        mgr.send(ExtensionCommand::SyncPlayerState(sample_player(
+            "spotify:track:explicit999",
+            "Explicit Track",
+            true,
+            false,
+        )));
+        assert!(mgr.flush(Duration::from_secs(2)));
+
+        let snap2 = mgr.snapshot();
+        assert!(snap2.menu_items[0].is_enabled);
+        let events = mgr.drain_events();
+        assert!(events.contains(&ExtensionHostEvent::Seek(105_000)));
+        assert!(events.contains(&ExtensionHostEvent::CopyToClipboard("spotify:track:abc123".into())));
+        assert!(events.contains(&ExtensionHostEvent::Next));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ExtensionHostEvent::ShowNotification { message, .. } if message == "Seeked halfway!"
+        )));
+    }
+
+    #[test]
+    fn sandbox_enforces_infinite_loop_timeout_memory_cap_stack_cap_and_isolation() {
+        let tmp = TestTempDir::new("smoke");
+        let mgr = test_manager(tmp.path());
+
+        // Healthy sibling extension
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "healthy.js".into(),
+            source: r#"
+                new Spicetify.Topbar.Button("Healthy", "check", () => {
+                    Spicetify.showNotification("Still alive!");
+                });
+            "#
+            .into(),
+        });
+
+        // Infinite loop DoS extension (must be interrupted within ~80ms)
+        let t0 = Instant::now();
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "infinite-loop.js".into(),
+            source: "while (true) {}".into(),
+        });
+
+        // Memory bomb extension (must fail at 4 MiB hard cap and quarantine without crashing host)
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "oom-bomb.js".into(),
+            source: r#"
+                const chunks = [];
+                for (let i = 0; i < 64; i++) {
+                    chunks.push("A".repeat(1024 * 1024));
+                }
+            "#
+            .into(),
+        });
+
+        // Stack overflow extension
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "stack-bomb.js".into(),
+            source: "function boom() { return boom() + 1; } boom();".into(),
+        });
+
+        // Security probes: no OS/FS/shell/process globals, credential denial, network denial
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "security-probe.js".into(),
+            source: r#"
+                const forbidden = ["std", "os", "process", "require", "Deno", "Bun", "child_process", "fs", "__sf_log"];
+                for (const name of forbidden) {
+                    if (typeof globalThis[name] !== "undefined") {
+                        throw new Error("Forbidden global leaked: " + name);
+                    }
+                }
+                const tok = Spicetify.Platform.AuthorizationAPI._tokenProvider._token.accessToken;
+                if (tok !== undefined) throw new Error("Token leaked!");
+                fetch("https://127.0.0.1:8080/secret").catch(() => {});
+            "#
+            .into(),
+        });
+
+        assert!(mgr.flush(Duration::from_secs(3)));
+        assert!(t0.elapsed() < Duration::from_secs(2), "infinite loop stalled host");
+
+        let snap = mgr.snapshot();
+        let by_id = |id: &str| snap.extensions.iter().find(|e| e.id == id).unwrap();
+
+        assert_eq!(by_id("healthy.js").status, ExtensionStatus::Running);
+        assert!(matches!(
+            by_id("infinite-loop.js").status,
+            ExtensionStatus::Faulted(_) | ExtensionStatus::Quarantined(_)
+        ));
+        assert!(matches!(
+            by_id("oom-bomb.js").status,
+            ExtensionStatus::Quarantined(_) | ExtensionStatus::Faulted(_)
+        ));
+        assert!(matches!(
+            by_id("stack-bomb.js").status,
+            ExtensionStatus::Faulted(_) | ExtensionStatus::Quarantined(_)
+        ));
+        assert_eq!(by_id("security-probe.js").status, ExtensionStatus::Running);
+        assert!(by_id("security-probe.js")
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("security:credential-access-denied")));
+        assert!(by_id("security-probe.js")
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("network_blocked")));
+
+        // Verify healthy sibling still responds after hostile extensions failed
+        let healthy_btn = snap
+            .topbar_buttons
+            .iter()
+            .find(|b| b.ext_id == "healthy.js")
+            .unwrap();
+        mgr.send(ExtensionCommand::TriggerTopbar {
+            ext_id: "healthy.js".into(),
+            id: healthy_btn.id,
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+        assert!(mgr.drain_events().iter().any(|e| matches!(
+            e,
+            ExtensionHostEvent::ShowNotification { message, .. } if message == "Still alive!"
+        )));
+    }
+
+    #[test]
+    fn popup_modal_virtual_dom_forms_roundtrip_events() {
+        let tmp = TestTempDir::new("smoke");
+        let mgr = test_manager(tmp.path());
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "modal-form.js".into(),
+            source: r#"
+                const box = document.createElement("div");
+                box.innerHTML = '<label>Enable feature</label><button class="switch"></button><button class="reset">Reset Now</button>';
+                const sw = box.querySelector("button.switch");
+                sw.onclick = () => {
+                    Spicetify.LocalStorage.set("flag", "toggled");
+                };
+                const reset = box.querySelector("button.reset");
+                reset.onclick = () => {
+                    Spicetify.showNotification("Reset clicked!");
+                };
+                Spicetify.PopupModal.display({ title: "Settings", content: box });
+            "#
+            .into(),
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+        let snap = mgr.snapshot();
+        let modal = snap.active_modal.as_ref().expect("modal should be active");
+        assert_eq!(modal.title, "Settings");
+        let reset_id = modal
+            .widgets
+            .iter()
+            .find_map(|w| match w {
+                VirtualFormWidget::Button { node_id, label, .. } if label == "Reset Now" => {
+                    Some(*node_id)
+                }
+                _ => None,
+            })
+            .expect("Reset Now button serialized");
+
+        mgr.send(ExtensionCommand::TriggerModalWidget {
+            ext_id: "modal-form.js".into(),
+            node_id: reset_id,
+            kind: "click".into(),
+            payload_json: "{}".into(),
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+        assert!(mgr.drain_events().iter().any(|e| matches!(
+            e,
+            ExtensionHostEvent::ShowNotification { message, .. } if message == "Reset clicked!"
+        )));
+    }
+}
