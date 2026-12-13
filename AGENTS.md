@@ -255,3 +255,32 @@ ordinary improvements.
 
 Skipping an applicable step ships a release that lies somewhere; the dropdown
 was forgotten once already.
+
+---
+
+## Experimental Fork Addendum — Phase 0.1 Native Spicetify Compatibility
+
+This branch (`exp/phase-0.1-spicetify-compat`, forked from upstream `main` at
+commit `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`) adds a modular, sandboxed
+JavaScript extension compatibility layer without replacing Spotifast's native
+`egui` UI or playback engines.
+
+- Keep all Spicetify compatibility code encapsulated under `src/extensions/`
+  gated by the `extensions` Cargo feature, with minimal hooks in
+  `src/entrypoint.rs`, `src/model.rs`, `src/app.rs`, and `src/ui/`.
+- Preserve upstream mergeability: do not refactor unrelated upstream modules,
+  do not edit the `github-automation: pull-requests` section above, and keep
+  `main` untouched at the upstream baseline commit.
+- Never block the `egui` UI thread on QuickJS execution or disk writes: the
+  extension host runs on a dedicated worker thread (`spotifast-ext-host`) and
+  publishes immutable `Arc<ExtensionUiSnapshot>` updates back to `src/app.rs`.
+- Never enable `rquickjs`'s `rust-alloc` feature (it disables QuickJS's built-in
+  `Runtime::set_memory_limit` accounting).
+- Never expose OAuth tokens, refresh tokens, `librespot` credentials, or
+  unrestricted filesystem/shell/network access to JavaScript extensions.
+- Never modify any existing host Spotify or Spicetify installation; always use
+  Spotifast's own config/state directories or `--demo-data` /
+  `--extensions-dir` overrides in tests and benchmarks.
+- Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
+  milestone.
+
