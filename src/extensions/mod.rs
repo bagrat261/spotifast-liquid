@@ -332,12 +332,112 @@ pub struct UiModalState {
 pub enum ExtensionStatus {
     Running,
     Disabled,
+    SuspendedIncompatible(String),
     Faulted(String),
     Quarantined(String),
 }
 
-/// Per-extension diagnostic & resource summary rendered in the Extensions Manager UI.
+/// Preview metadata staged for explicit user approval before installing a local `.js` extension.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingExtensionInstall {
+    pub source_path: PathBuf,
+    pub file_name: String,
+    pub size_bytes: usize,
+    pub sha256: String,
+    pub metadata: ExtensionMetadata,
+    pub detected_apis: Vec<String>,
+    pub detected_external_hosts: Vec<String>,
+    pub uses_react_dom: bool,
+}
+
+/// Inspects a local `.js` file on disk before presenting the explicit user approval card.
+pub fn inspect_local_extension_file(path: &std::path::Path) -> Result<PendingExtensionInstall, String> {
+    use sha2::{Digest, Sha256};
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() != Some("js") {
+        return Err("Only .js extension files can be installed.".into());
+    }
+    let raw_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid extension filename.".to_string())?;
+    let file_name = security::sanitize_extension_id(raw_name);
+    if !file_name.ends_with(".js") || file_name.len() < 4 {
+        return Err("Extension filename must end with .js".into());
+    }
+    let meta_fs = std::fs::metadata(path).map_err(|e| format!("Failed to read file metadata: {e}"))?;
+    const MAX_INSTALL_BYTES: u64 = 2 * 1024 * 1024;
+    if meta_fs.len() == 0 || meta_fs.len() > MAX_INSTALL_BYTES {
+        return Err(format!(
+            "Extension file size ({} bytes) must be between 1 byte and {} MiB.",
+            meta_fs.len(),
+            MAX_INSTALL_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read extension file: {e}"))?;
+    let source = String::from_utf8(bytes.clone())
+        .map_err(|_| "Extension file must be valid UTF-8 JavaScript.".to_string())?;
+    let digest = Sha256::digest(&bytes);
+    let sha256 = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let metadata = security::parse_extension_metadata(path, &source);
+
+    let mut detected_apis = Vec::new();
+    for api in [
+        "Spicetify.Player",
+        "Spicetify.Queue",
+        "Spicetify.Menu",
+        "Spicetify.ContextMenu",
+        "Spicetify.Topbar",
+        "Spicetify.Playbar",
+        "Spicetify.PopupModal",
+        "Spicetify.SettingsSection",
+        "Spicetify.CosmosAsync",
+        "Spicetify.GraphQL",
+        "Spicetify.Platform",
+        "Spicetify.Mousetrap",
+        "Spicetify.Keyboard",
+        "Spicetify.LocalStorage",
+        "Spicetify.React",
+        "Spicetify.ReactDOM",
+    ] {
+        if source.contains(api) {
+            detected_apis.push(api.to_string());
+        }
+    }
+
+    let mut host_set = std::collections::BTreeSet::new();
+    for segment in source.split("https://").skip(1) {
+        let host: String = segment
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+            .collect();
+        let lower = host.to_ascii_lowercase();
+        if lower.contains('.') && !lower.ends_with(".spotify.com") && lower != "spotify.com" {
+            host_set.insert(lower);
+        }
+    }
+    let uses_react_dom = source.contains("Spicetify.ReactDOM")
+        || source.contains("Spicetify.React.createElement")
+        || source.contains("ReactDOM.render");
+
+    Ok(PendingExtensionInstall {
+        source_path: path.to_path_buf(),
+        file_name,
+        size_bytes: bytes.len(),
+        sha256,
+        metadata,
+        detected_apis,
+        detected_external_hosts: host_set.into_iter().take(12).collect(),
+        uses_react_dom,
+    })
+}
+
+/// Per-extension diagnostic & resource summary rendered in the Extensions Manager UI.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionDescriptor {
     pub id: String,
     pub path: PathBuf,
@@ -345,7 +445,12 @@ pub struct ExtensionDescriptor {
     pub enabled: bool,
     pub status: ExtensionStatus,
     pub memory_bytes: usize,
+    pub total_cpu_time_us: u64,
+    pub cpu_percent_recent: f32,
+    pub timer_fires: u64,
     pub active_timers: usize,
+    pub backed_off_timers: usize,
+    pub redundant_dom_poll_streak: u32,
     pub in_flight_requests: usize,
     pub fault_count: u32,
     pub topbar_count: usize,
@@ -375,6 +480,11 @@ pub struct ContextMenuEvalCache {
 pub struct ExtensionUiSnapshot {
     pub revision: u64,
     pub extensions_dir: PathBuf,
+    pub global_enabled: bool,
+    pub safe_mode: bool,
+    pub safe_mode_reason: Option<String>,
+    pub auto_suspend_incompatible: bool,
+    pub hot_reload: bool,
     pub extensions: Vec<ExtensionDescriptor>,
     pub topbar_buttons: Vec<UiTopbarButton>,
     pub playbar_buttons: Vec<UiPlaybarButton>,
@@ -475,6 +585,14 @@ pub enum ExtensionCommand {
         permission: String,
         granted: bool,
     },
+    SetGlobalEnabled(bool),
+    SetSafeMode(bool),
+    SetAutoSuspend(bool),
+    SetHotReload(bool),
+    ResetExtension(String),
+    InstallLocalFile {
+        source_path: PathBuf,
+    },
     CompleteAsyncRequest {
         ext_id: String,
         req_id: u64,
@@ -569,6 +687,14 @@ pub enum ExtensionUiAction {
         permission: String,
         granted: bool,
     },
+    SetGlobalEnabled(bool),
+    SetSafeMode(bool),
+    SetAutoSuspend(bool),
+    SetHotReload(bool),
+    ResetExtension(String),
+    PickLocalExtension,
+    ApprovePendingInstall,
+    CancelPendingInstall,
     ReloadAll,
     OpenExtensionsFolder,
 }

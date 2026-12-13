@@ -41,6 +41,11 @@ struct Cli {
     #[arg(long)]
     disable_extensions: bool,
 
+    /// Start the extension host in Safe Mode (discover extensions without executing JS).
+    #[cfg(feature = "extensions")]
+    #[arg(long)]
+    extensions_safe_mode: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -616,7 +621,10 @@ pub(crate) fn run() -> eframe::Result<()> {
             .extensions_dir
             .clone()
             .or_else(|| std::env::var_os("SPOTIFAST_EXTENSIONS_DIR").map(std::path::PathBuf::from));
-        app.start_extensions(&waker, override_dir);
+        let safe_mode = cli.extensions_safe_mode
+            || std::env::var("SPOTIFAST_EXTENSIONS_SAFE_MODE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        app.start_extensions(&waker, override_dir, safe_mode);
     }
     #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {

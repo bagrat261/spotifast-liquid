@@ -1032,6 +1032,12 @@ pub struct App {
     pub extensions: Option<crate::extensions::ExtensionManager>,
     #[cfg(feature = "extensions")]
     last_ext_player_sync: Option<(crate::extensions::PlayerSnapshot, Instant)>,
+    #[cfg(feature = "extensions")]
+    pub(crate) pending_ext_install: Option<crate::extensions::PendingExtensionInstall>,
+    #[cfg(feature = "extensions")]
+    ext_install_pick: Option<std::sync::mpsc::Receiver<Option<Result<crate::extensions::PendingExtensionInstall, String>>>>,
+    #[cfg(feature = "extensions")]
+    ext_waker: Option<Waker>,
 }
 
 /// How many plays the Home shelf asks for: it shows sixteen cards.
@@ -1667,6 +1673,12 @@ impl App {
             extensions: None,
             #[cfg(feature = "extensions")]
             last_ext_player_sync: None,
+            #[cfg(feature = "extensions")]
+            pending_ext_install: None,
+            #[cfg(feature = "extensions")]
+            ext_install_pick: None,
+            #[cfg(feature = "extensions")]
+            ext_waker: None,
         };
         app.local.volume = app.settings.volume;
         if let Some(folder) = app.settings.local_files_folder() {
@@ -1693,10 +1705,17 @@ impl App {
 
     /// Starts the sandboxed QuickJS Spicetify extension host (Phase 0.1).
     #[cfg(feature = "extensions")]
-    pub fn start_extensions(&mut self, waker: &Waker, override_dir: Option<std::path::PathBuf>) {
+    pub fn start_extensions(
+        &mut self,
+        waker: &Waker,
+        override_dir: Option<std::path::PathBuf>,
+        safe_mode: bool,
+    ) {
         use crate::extensions::{ExtensionCommand, ExtensionConfig, ExtensionManager};
-        let config = ExtensionConfig::from_app_dirs(&self.dirs, override_dir, self.locale.tag());
+        let mut config = ExtensionConfig::from_app_dirs(&self.dirs, override_dir, self.locale.tag());
+        config.safe_mode_override = safe_mode;
         let wake_waker = waker.clone();
+        self.ext_waker = Some(waker.clone());
         let manager = ExtensionManager::start(
             config,
             Some(std::sync::Arc::new(move || wake_waker.wake())),
@@ -1927,6 +1946,24 @@ impl App {
     fn sync_extensions(&mut self) {
         use crate::extensions::{ExtensionCommand, ExtensionHostEvent};
 
+        // Poll non-blocking result from off-thread local `.js` extension file picker.
+        if let Some(rx) = &self.ext_install_pick {
+            match rx.try_recv() {
+                Ok(Some(Ok(preview))) => {
+                    self.pending_ext_install = Some(preview);
+                    self.ext_install_pick = None;
+                }
+                Ok(Some(Err(err))) => {
+                    self.toast_error(err);
+                    self.ext_install_pick = None;
+                }
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ext_install_pick = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         let events = match &self.extensions {
             Some(manager) => manager.drain_events(),
             None => return,
@@ -2137,6 +2174,40 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 self.open_folder(dir);
             }
+            ExtensionUiAction::PickLocalExtension => {
+                if self.ext_install_pick.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let waker = self.ext_waker.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("spotifast-ext-pick".into())
+                        .spawn(move || {
+                            let picked = rfd::FileDialog::new()
+                                .set_title("Install Spicetify Extension (.js)")
+                                .add_filter("JavaScript Extension", &["js"])
+                                .pick_file();
+                            let outcome = picked.map(|p| {
+                                crate::extensions::inspect_local_extension_file(&p)
+                            });
+                            let _ = tx.send(outcome);
+                            if let Some(w) = waker {
+                                w.wake();
+                            }
+                        });
+                    self.ext_install_pick = Some(rx);
+                }
+            }
+            ExtensionUiAction::ApprovePendingInstall => {
+                if let Some(pending) = self.pending_ext_install.take()
+                    && let Some(manager) = &self.extensions
+                {
+                    manager.send(ExtensionCommand::InstallLocalFile {
+                        source_path: pending.source_path,
+                    });
+                }
+            }
+            ExtensionUiAction::CancelPendingInstall => {
+                self.pending_ext_install = None;
+            }
             other => {
                 let Some(manager) = &self.extensions else {
                     return;
@@ -2203,8 +2274,16 @@ impl App {
                         permission,
                         granted,
                     },
+                    ExtensionUiAction::SetGlobalEnabled(v) => ExtensionCommand::SetGlobalEnabled(v),
+                    ExtensionUiAction::SetSafeMode(v) => ExtensionCommand::SetSafeMode(v),
+                    ExtensionUiAction::SetAutoSuspend(v) => ExtensionCommand::SetAutoSuspend(v),
+                    ExtensionUiAction::SetHotReload(v) => ExtensionCommand::SetHotReload(v),
+                    ExtensionUiAction::ResetExtension(id) => ExtensionCommand::ResetExtension(id),
                     ExtensionUiAction::ReloadAll => ExtensionCommand::ReloadAll,
-                    ExtensionUiAction::OpenExtensionsFolder => unreachable!(),
+                    ExtensionUiAction::OpenExtensionsFolder
+                    | ExtensionUiAction::PickLocalExtension
+                    | ExtensionUiAction::ApprovePendingInstall
+                    | ExtensionUiAction::CancelPendingInstall => unreachable!(),
                 };
                 manager.send(cmd);
             }

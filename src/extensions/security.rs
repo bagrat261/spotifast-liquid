@@ -254,27 +254,40 @@ pub fn parse_extension_metadata(path: &Path, source: &str) -> ExtensionMetadata 
     let mut perms = BTreeSet::new();
     for line in source.lines().take(40) {
         let trimmed = line.trim().trim_start_matches("//").trim_start_matches('*').trim();
-        if let Some(v) = trimmed.strip_prefix("NAME:") {
+        if let Some(v) = trimmed.strip_prefix("NAME:").or_else(|| trimmed.strip_prefix("@name ")) {
             let v = v.trim();
             if !v.is_empty() {
                 meta.name = v.to_string();
             }
-        } else if let Some(v) = trimmed.strip_prefix("AUTHOR:").or_else(|| trimmed.strip_prefix("AUTHORS:")) {
+        } else if let Some(v) = trimmed
+            .strip_prefix("AUTHOR:")
+            .or_else(|| trimmed.strip_prefix("AUTHORS:"))
+            .or_else(|| trimmed.strip_prefix("@author "))
+        {
             let v = v.trim();
             if !v.is_empty() {
                 meta.author = v.to_string();
             }
-        } else if let Some(v) = trimmed.strip_prefix("DESCRIPTION:") {
+        } else if let Some(v) = trimmed
+            .strip_prefix("DESCRIPTION:")
+            .or_else(|| trimmed.strip_prefix("@description "))
+        {
             let v = v.trim();
             if !v.is_empty() {
                 meta.description = v.to_string();
             }
-        } else if let Some(v) = trimmed.strip_prefix("VERSION:") {
+        } else if let Some(v) = trimmed
+            .strip_prefix("VERSION:")
+            .or_else(|| trimmed.strip_prefix("@version "))
+        {
             let v = v.trim();
             if !v.is_empty() {
                 meta.version = v.to_string();
             }
-        } else if let Some(v) = trimmed.strip_prefix("PERMISSIONS:") {
+        } else if let Some(v) = trimmed
+            .strip_prefix("PERMISSIONS:")
+            .or_else(|| trimmed.strip_prefix("@permissions "))
+        {
             for token in v.split(',') {
                 if let Some(p) = ExtensionPermission::parse_key(token) {
                     perms.insert(p.as_key());

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rquickjs::{CatchResultExt, Context, Function, Object, Runtime};
 use serde::Deserialize;
 
@@ -36,6 +37,23 @@ struct ScheduledTimer {
     id: u64,
     next_fire: Instant,
     interval: Option<Duration>,
+    effective_interval: Option<Duration>,
+    backed_off: bool,
+}
+
+const BACKOFF_STREAK_THRESHOLD: u32 = 4;
+const AUTO_SUSPEND_STREAK_THRESHOLD: u32 = 12;
+const MAX_ADAPTIVE_BACKOFF_MS: u64 = 30_000;
+
+fn adaptive_backoff_ms(base_ms: u64, streak: u32) -> u64 {
+    if streak < BACKOFF_STREAK_THRESHOLD {
+        return base_ms;
+    }
+    let shift = (streak - BACKOFF_STREAK_THRESHOLD + 1).min(6);
+    base_ms
+        .max(50)
+        .saturating_mul(1u64 << shift)
+        .min(MAX_ADAPTIVE_BACKOFF_MS)
 }
 
 #[derive(Default, Deserialize)]
@@ -193,6 +211,15 @@ struct ExtensionSharedState {
     event_sent: Arc<AtomicBool>,
     events_emitted_this_turn: usize,
     microtasks_this_turn: usize,
+    missing_probes_this_turn: u32,
+    productive_ops_this_turn: u32,
+    total_productive_ops: u64,
+    redundant_dom_poll_streak: u32,
+    total_cpu_time_us: u64,
+    cpu_window_start: Instant,
+    cpu_window_us: u64,
+    cpu_percent_recent: f32,
+    timer_fires: u64,
     timers: Vec<ScheduledTimer>,
     ui_dirty: bool,
     topbar_buttons: Vec<UiTopbarButton>,
@@ -221,14 +248,51 @@ impl ExtensionSharedState {
         self.ui_dirty = true;
     }
 
+    fn record_productive_op(&mut self) {
+        self.productive_ops_this_turn = self.productive_ops_this_turn.saturating_add(1);
+        self.total_productive_ops = self.total_productive_ops.saturating_add(1);
+    }
+
+    fn record_cpu_time(&mut self, elapsed: Duration) {
+        let us = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.total_cpu_time_us = self.total_cpu_time_us.saturating_add(us);
+        let now = Instant::now();
+        let window_us = now.duration_since(self.cpu_window_start).as_micros() as u64;
+        if window_us >= 2_000_000 {
+            self.cpu_percent_recent =
+                ((self.cpu_window_us as f64 / window_us.max(1) as f64) * 100.0) as f32;
+            self.cpu_window_start = now;
+            self.cpu_window_us = us;
+        } else {
+            self.cpu_window_us = self.cpu_window_us.saturating_add(us);
+            let denom = window_us.max(200_000) as f64;
+            self.cpu_percent_recent = ((self.cpu_window_us as f64 / denom) * 100.0) as f32;
+        }
+    }
+
+    fn has_registered_surface(&self) -> bool {
+        !self.topbar_buttons.is_empty()
+            || !self.playbar_buttons.is_empty()
+            || !self.menu_items.is_empty()
+            || !self.menu_submenus.is_empty()
+            || !self.context_items.is_empty()
+            || !self.context_submenus.is_empty()
+            || !self.settings_sections.is_empty()
+            || !self.shortcuts.is_empty()
+            || self.playbar_status_text.is_some()
+            || self.queue_header_badge.is_some()
+    }
+
     fn push_diagnostic(&mut self, category: &str, detail: &str) {
         if category == "missing_dom_selector" {
+            self.missing_probes_this_turn = self.missing_probes_this_turn.saturating_add(1);
             if self.missing_dom_selectors.len() < 64 && self.missing_dom_selectors.insert(detail.to_string()) {
                 self.ui_dirty = true;
             }
             return;
         }
         if category == "missing_api" {
+            self.missing_probes_this_turn = self.missing_probes_this_turn.saturating_add(1);
             if self.missing_apis.len() < 32 && self.missing_apis.insert(detail.to_string()) {
                 self.ui_dirty = true;
             }
@@ -256,6 +320,7 @@ impl ExtensionSharedState {
             return false;
         }
         self.events_emitted_this_turn += 1;
+        self.record_productive_op();
         let _ = self.event_tx.send(ev);
         self.event_sent.store(true, Ordering::Release);
         true
@@ -310,6 +375,15 @@ impl ExtensionInstance {
             event_sent,
             events_emitted_this_turn: 0,
             microtasks_this_turn: 0,
+            missing_probes_this_turn: 0,
+            productive_ops_this_turn: 0,
+            total_productive_ops: 0,
+            redundant_dom_poll_streak: 0,
+            total_cpu_time_us: 0,
+            cpu_window_start: Instant::now(),
+            cpu_window_us: 0,
+            cpu_percent_recent: 0.0,
+            timer_fires: 0,
             timers: Vec::new(),
             ui_dirty: true,
             topbar_buttons: Vec::new(),
@@ -356,6 +430,9 @@ impl ExtensionInstance {
                 cancel.store(true, Ordering::Release);
             }
             s.timers.clear();
+            s.redundant_dom_poll_streak = 0;
+            s.missing_probes_this_turn = 0;
+            s.productive_ops_this_turn = 0;
             s.topbar_buttons.clear();
             s.playbar_buttons.clear();
             s.menu_items.clear();
@@ -515,6 +592,7 @@ impl ExtensionInstance {
         let Some(ctx) = &self.context else {
             return Ok(());
         };
+        let started = Instant::now();
         self.reset_turn_budgets();
         let res = self.with_deadline(limit, || {
             ctx.with(|c| {
@@ -523,8 +601,11 @@ impl ExtensionInstance {
                     .map_err(|e| format!("{e:?}"))
             })
         });
-        res?;
-        self.drain_jobs(limit)
+        let out = res.and_then(|_| self.drain_jobs(limit));
+        if let Ok(mut s) = self.shared.lock() {
+            s.record_cpu_time(started.elapsed());
+        }
+        out
     }
 
     fn call_dispatch<A>(&self, method: &str, args: A, limit: Duration) -> Result<Option<String>, String>
@@ -534,6 +615,7 @@ impl ExtensionInstance {
         let Some(ctx) = &self.context else {
             return Ok(None);
         };
+        let started = Instant::now();
         self.reset_turn_budgets();
         let res = self.with_deadline(limit, || {
             ctx.with(|c| -> Result<Option<String>, String> {
@@ -555,9 +637,14 @@ impl ExtensionInstance {
                 }
             })
         });
-        let out = res?;
-        self.drain_jobs(limit)?;
-        Ok(out)
+        let out = res.and_then(|v| {
+            self.drain_jobs(limit)?;
+            Ok(v)
+        });
+        if let Ok(mut s) = self.shared.lock() {
+            s.record_cpu_time(started.elapsed());
+        }
+        out
     }
 
     fn record_fault(&mut self, err: String, max_faults: u32) {
@@ -589,7 +676,12 @@ impl ExtensionInstance {
         let mem = self.memory_bytes();
         let guard = self.shared.lock().ok();
         let (
+            total_cpu_time_us,
+            cpu_percent_recent,
+            timer_fires,
             active_timers,
+            backed_off_timers,
+            redundant_dom_poll_streak,
             in_flight_requests,
             topbar_count,
             playbar_count,
@@ -604,7 +696,12 @@ impl ExtensionInstance {
             console_tail,
         ) = if let Some(s) = guard {
             (
+                s.total_cpu_time_us,
+                s.cpu_percent_recent,
+                s.timer_fires,
                 s.timers.len(),
+                s.timers.iter().filter(|t| t.backed_off).count(),
+                s.redundant_dom_poll_streak,
                 s.in_flight_cancels.len(),
                 s.topbar_buttons.len(),
                 s.playbar_buttons.len(),
@@ -620,6 +717,11 @@ impl ExtensionInstance {
             )
         } else {
             (
+                0,
+                0.0,
+                0,
+                0,
+                0,
                 0,
                 0,
                 0,
@@ -643,7 +745,12 @@ impl ExtensionInstance {
             enabled: self.enabled,
             status: self.status.clone(),
             memory_bytes: mem,
+            total_cpu_time_us,
+            cpu_percent_recent,
+            timer_fires,
             active_timers,
+            backed_off_timers,
+            redundant_dom_poll_streak,
             in_flight_requests,
             fault_count: self.fault_count,
             topbar_count,
@@ -723,11 +830,16 @@ fn install_host_bindings<'js>(
         if repeat {
             ms = ms.max(s.limits.min_interval_ms);
         }
-        let dur = Duration::from_millis(ms);
+        let base_dur = Duration::from_millis(ms);
+        let eff_ms = adaptive_backoff_ms(ms, s.redundant_dom_poll_streak);
+        let backed_off = eff_ms > ms;
+        let eff_dur = Duration::from_millis(eff_ms);
         s.timers.push(ScheduledTimer {
             id,
-            next_fire: Instant::now() + dur,
-            interval: repeat.then_some(dur),
+            next_fire: Instant::now() + eff_dur,
+            interval: repeat.then_some(base_dur),
+            effective_interval: repeat.then_some(eff_dur),
+            backed_off,
         });
         true
     })
@@ -785,7 +897,10 @@ fn install_host_bindings<'js>(
         };
         let id = s.ext_id.clone();
         match s.storage.set(&id, key, value) {
-            Ok(()) => None,
+            Ok(()) => {
+                s.record_productive_op();
+                None
+            }
             Err(err) => {
                 s.push_diagnostic("storage_quota", &err.0);
                 Some(err.0)
@@ -1026,6 +1141,7 @@ fn install_host_bindings<'js>(
             .queue_header_badge
             .map(|t| t.trim().chars().take(48).collect::<String>())
             .filter(|t| !t.is_empty());
+        s.record_productive_op();
         s.ui_dirty = true;
     })
     .map_err(|e| e.to_string())?;
@@ -1046,6 +1162,7 @@ fn install_host_bindings<'js>(
                 is_large: payload.is_large,
                 widgets: payload.widgets,
             }));
+            s.record_productive_op();
             s.ui_dirty = true;
         }
     })
@@ -1177,6 +1294,7 @@ fn install_host_bindings<'js>(
 
                     let cancel = Arc::new(AtomicBool::new(false));
                     s.in_flight_cancels.insert(req_id, Arc::clone(&cancel));
+                    s.record_productive_op();
                     let ext_id = s.ext_id.clone();
                     let cmd_tx = s.cmd_tx.clone();
                     let transport = Arc::clone(&s.cosmos_transport);
@@ -1270,6 +1388,28 @@ pub(crate) fn run_host_loop(
         config.limits.max_in_flight_requests_per_ext,
     ));
     let mut reg_cfg = ExtensionRegistryConfig::load(&config.registry_config_path);
+    let sentinel_path = config
+        .storage_path
+        .parent()
+        .map(|p| p.join("extensions_boot.sentinel"))
+        .unwrap_or_else(|| PathBuf::from("extensions_boot.sentinel"));
+    let mut safe_mode_reason: Option<String> = None;
+    let mut crash_sentinel_triggered = false;
+    if config.safe_mode_override {
+        safe_mode_reason = Some("Started with --extensions-safe-mode".into());
+    } else if sentinel_path.exists() {
+        crash_sentinel_triggered = true;
+        safe_mode_reason = Some(
+            "Previous session terminated unexpectedly during extension startup; Safe Mode enabled automatically."
+                .into(),
+        );
+        let _ = std::fs::remove_file(&sentinel_path);
+    } else if reg_cfg.safe_mode {
+        safe_mode_reason = Some("Safe Mode is enabled in Extensions Manager".into());
+    }
+    let mut effective_safe_mode =
+        config.safe_mode_override || reg_cfg.safe_mode || crash_sentinel_triggered;
+
     let event_sent = Arc::new(AtomicBool::new(false));
     let mut extensions: Vec<ExtensionInstance> = Vec::new();
     let mut latest_player_json: Option<String> = None;
@@ -1279,18 +1419,23 @@ pub(crate) fn run_host_loop(
 
     let discover_and_boot = |exts: &mut Vec<ExtensionInstance>,
                              reg: &ExtensionRegistryConfig,
+                             safe_mode: bool,
                              player_json: Option<&str>| {
         exts.clear();
+        let will_run_any = reg.global_enabled && !safe_mode;
+        if will_run_any {
+            if let Some(parent) = sentinel_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&sentinel_path, b"booting");
+        }
         for path in discover_extension_files(&config.extensions_dir) {
             let file_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("extension.js");
             let id = sanitize_extension_id(file_name);
-            let enabled = reg.global_enabled
-                && !reg.safe_mode
-                && !config.safe_mode_override
-                && !reg.disabled_ids.contains(&id);
+            let enabled = will_run_any && !reg.disabled_ids.contains(&id);
             let granted = reg.granted_permissions.get(&id).cloned().unwrap_or_default();
             let denied = reg.denied_permissions.get(&id).cloned().unwrap_or_default();
             let mut inst = ExtensionInstance::new_placeholder(
@@ -1311,11 +1456,66 @@ pub(crate) fn run_host_loop(
             inst.boot(&config, player_json);
             exts.push(inst);
         }
+        if will_run_any {
+            let _ = std::fs::remove_file(&sentinel_path);
+        }
     };
 
-    discover_and_boot(&mut extensions, &reg_cfg, latest_player_json.as_deref());
+    let build_watcher = |enabled: bool| -> Option<RecommendedWatcher> {
+        if !enabled {
+            return None;
+        }
+        let dir = config.extensions_dir.clone();
+        if !dir.exists() {
+            return None;
+        }
+        let tx = cmd_tx.clone();
+        let last_fire = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(ev) = res else { return };
+            let relevant_kind = matches!(
+                ev.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            );
+            if !relevant_kind {
+                return;
+            }
+            let touches_js = ev.paths.iter().any(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("js"))
+            });
+            if !touches_js {
+                return;
+            }
+            if let Ok(mut last) = last_fire.lock() {
+                if last.elapsed() < Duration::from_millis(300) {
+                    return;
+                }
+                *last = Instant::now();
+            }
+            let _ = tx.send(ExtensionCommand::ReloadAll);
+        })
+        .ok()?;
+        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+            return None;
+        }
+        Some(watcher)
+    };
+
+    let mut _watcher = build_watcher(reg_cfg.hot_reload && reg_cfg.global_enabled && !effective_safe_mode);
+
+    discover_and_boot(
+        &mut extensions,
+        &reg_cfg,
+        effective_safe_mode,
+        latest_player_json.as_deref(),
+    );
     publish_snapshot(
         &config,
+        &reg_cfg,
+        effective_safe_mode,
+        safe_mode_reason.as_deref(),
         &extensions,
         &mut active_modal,
         &context_eval,
@@ -1334,8 +1534,20 @@ pub(crate) fn run_host_loop(
             None => cmd_rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
 
+        let mut force_snapshot = false;
         match recv_res {
             Ok(cmd) => {
+                let is_state_cmd = matches!(
+                    cmd,
+                    ExtensionCommand::SetGlobalEnabled(_)
+                        | ExtensionCommand::SetSafeMode(_)
+                        | ExtensionCommand::SetAutoSuspend(_)
+                        | ExtensionCommand::SetHotReload(_)
+                        | ExtensionCommand::ResetExtension(_)
+                        | ExtensionCommand::InstallLocalFile { .. }
+                        | ExtensionCommand::ReloadAll
+                );
+                let prev_hot_reload = reg_cfg.hot_reload && reg_cfg.global_enabled && !effective_safe_mode;
                 if handle_command(
                     cmd,
                     &config,
@@ -1346,6 +1558,8 @@ pub(crate) fn run_host_loop(
                     &event_tx,
                     &event_sent,
                     &mut reg_cfg,
+                    &mut effective_safe_mode,
+                    &mut safe_mode_reason,
                     &mut extensions,
                     &mut latest_player_json,
                     &mut active_modal,
@@ -1354,13 +1568,21 @@ pub(crate) fn run_host_loop(
                 ) {
                     break;
                 }
+                if is_state_cmd {
+                    force_snapshot = true;
+                }
+                let next_hot_reload = reg_cfg.hot_reload && reg_cfg.global_enabled && !effective_safe_mode;
+                if next_hot_reload != prev_hot_reload {
+                    _watcher = build_watcher(next_hot_reload);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        // Fire due timers across all running extensions
-        let mut any_dirty = false;
+        // Fire due timers across all running extensions with adaptive DOM-poll backoff
+        // and optional auto-suspension of incompatible polling scripts.
+        let mut any_dirty = force_snapshot;
         let now = Instant::now();
         for ext in &mut extensions {
             if !matches!(ext.status, ExtensionStatus::Running) {
@@ -1373,8 +1595,9 @@ pub(crate) fn run_host_loop(
                 for mut t in s.timers.drain(..) {
                     if t.next_fire <= now {
                         due.push(t.id);
-                        if let Some(iv) = t.interval {
-                            t.next_fire = now + iv;
+                        if let Some(base_iv) = t.interval {
+                            let eff_iv = t.effective_interval.unwrap_or(base_iv);
+                            t.next_fire = now + eff_iv;
                             kept.push(t);
                         }
                     } else {
@@ -1385,16 +1608,79 @@ pub(crate) fn run_host_loop(
                 due
             };
             for timer_id in due_ids {
+                if let Ok(mut s) = ext.shared.lock() {
+                    s.missing_probes_this_turn = 0;
+                    s.productive_ops_this_turn = 0;
+                    s.timer_fires = s.timer_fires.saturating_add(1);
+                }
                 if let Err(err) = ext.call_dispatch("fireTimer", (timer_id,), config.limits.max_sync_exec) {
                     ext.record_fault(err, config.limits.max_consecutive_faults);
                     any_dirty = true;
                     break;
                 }
-                any_dirty = true;
+                let mut suspend_reason: Option<String> = None;
+                if let Ok(mut s) = ext.shared.lock() {
+                    if s.productive_ops_this_turn > 0 {
+                        if s.redundant_dom_poll_streak > 0 {
+                            s.redundant_dom_poll_streak = 0;
+                            for t in &mut s.timers {
+                                if t.backed_off {
+                                    t.effective_interval = t.interval;
+                                    t.backed_off = false;
+                                }
+                            }
+                            s.ui_dirty = true;
+                        }
+                    } else if s.missing_probes_this_turn > 0 {
+                        s.redundant_dom_poll_streak = s.redundant_dom_poll_streak.saturating_add(1);
+                        let streak = s.redundant_dom_poll_streak;
+                        if streak >= BACKOFF_STREAK_THRESHOLD {
+                            let mut backoff_changed = false;
+                            for t in &mut s.timers {
+                                if let Some(base) = t.interval {
+                                    let eff_ms = adaptive_backoff_ms(base.as_millis() as u64, streak);
+                                    let eff = Duration::from_millis(eff_ms);
+                                    if !t.backed_off || t.effective_interval != Some(eff) {
+                                        t.effective_interval = Some(eff);
+                                        t.next_fire = Instant::now() + eff;
+                                        t.backed_off = true;
+                                        backoff_changed = true;
+                                    }
+                                }
+                            }
+                            if backoff_changed {
+                                s.ui_dirty = true;
+                            }
+                            if streak == BACKOFF_STREAK_THRESHOLD {
+                                s.push_diagnostic(
+                                    "scheduler:backoff",
+                                    "Applied exponential backoff to redundant missing-DOM/API polling timer",
+                                );
+                            }
+                        }
+                        if streak >= AUTO_SUSPEND_STREAK_THRESHOLD
+                            && reg_cfg.auto_suspend_incompatible
+                            && !s.has_registered_surface()
+                            && s.total_productive_ops == 0
+                        {
+                            s.timers.clear();
+                            let reason = format!(
+                                "Auto-suspended after {streak} consecutive redundant missing-DOM/API poll ticks with zero registered UI hooks"
+                            );
+                            s.push_diagnostic("scheduler:auto-suspended", &reason);
+                            suspend_reason = Some(reason);
+                        }
+                    }
+                }
+                if let Some(reason) = suspend_reason {
+                    ext.status = ExtensionStatus::SuspendedIncompatible(reason);
+                    any_dirty = true;
+                    break;
+                }
             }
         }
 
-        // Check if any extension mutated UI state or modal
+        // Check if any extension mutated UI state, diagnostics, or modal
         for ext in &extensions {
             if let Ok(mut s) = ext.shared.lock()
                 && s.ui_dirty
@@ -1408,6 +1694,9 @@ pub(crate) fn run_host_loop(
             event_sent.store(false, Ordering::Release);
             publish_snapshot(
                 &config,
+                &reg_cfg,
+                effective_safe_mode,
+                safe_mode_reason.as_deref(),
                 &extensions,
                 &mut active_modal,
                 &context_eval,
@@ -1434,11 +1723,13 @@ fn handle_command(
     event_tx: &Sender<ExtensionHostEvent>,
     event_sent: &Arc<AtomicBool>,
     reg_cfg: &mut ExtensionRegistryConfig,
+    effective_safe_mode: &mut bool,
+    safe_mode_reason: &mut Option<String>,
     extensions: &mut Vec<ExtensionInstance>,
     latest_player_json: &mut Option<String>,
     active_modal: &mut Option<UiModalState>,
     context_eval: &mut Option<ContextMenuEvalCache>,
-    discover_and_boot: &impl Fn(&mut Vec<ExtensionInstance>, &ExtensionRegistryConfig, Option<&str>),
+    discover_and_boot: &impl Fn(&mut Vec<ExtensionInstance>, &ExtensionRegistryConfig, bool, Option<&str>),
 ) -> bool {
     let limit = config.limits.max_sync_exec;
     let max_faults = config.limits.max_consecutive_faults;
@@ -1659,6 +1950,93 @@ fn handle_command(
                 }
             }
         }
+        ExtensionCommand::SetGlobalEnabled(enabled) => {
+            reg_cfg.global_enabled = enabled;
+            reg_cfg.save_atomic(&config.registry_config_path);
+            *active_modal = None;
+            *context_eval = None;
+            discover_and_boot(
+                extensions,
+                reg_cfg,
+                *effective_safe_mode,
+                latest_player_json.as_deref(),
+            );
+        }
+        ExtensionCommand::SetSafeMode(enabled) => {
+            reg_cfg.safe_mode = enabled;
+            reg_cfg.save_atomic(&config.registry_config_path);
+            *effective_safe_mode = enabled;
+            *safe_mode_reason = if enabled {
+                Some("Safe Mode is enabled in Extensions Manager".into())
+            } else {
+                None
+            };
+            *active_modal = None;
+            *context_eval = None;
+            discover_and_boot(
+                extensions,
+                reg_cfg,
+                *effective_safe_mode,
+                latest_player_json.as_deref(),
+            );
+        }
+        ExtensionCommand::SetAutoSuspend(enabled) => {
+            reg_cfg.auto_suspend_incompatible = enabled;
+            reg_cfg.save_atomic(&config.registry_config_path);
+        }
+        ExtensionCommand::SetHotReload(enabled) => {
+            reg_cfg.hot_reload = enabled;
+            reg_cfg.save_atomic(&config.registry_config_path);
+        }
+        ExtensionCommand::ResetExtension(ext_id) => {
+            reg_cfg.disabled_ids.remove(&ext_id);
+            reg_cfg.save_atomic(&config.registry_config_path);
+            if let Some(ext) = extensions.iter_mut().find(|e| e.id == ext_id) {
+                ext.enabled = reg_cfg.global_enabled && !*effective_safe_mode;
+                ext.boot(config, latest_player_json.as_deref());
+            }
+        }
+        ExtensionCommand::InstallLocalFile { source_path } => {
+            match super::inspect_local_extension_file(&source_path) {
+                Ok(preview) => {
+                    if std::fs::create_dir_all(&config.extensions_dir).is_ok() {
+                        let dest = config.extensions_dir.join(&preview.file_name);
+                        let tmp = config.extensions_dir.join(format!("{}.tmp", preview.file_name));
+                        if let Ok(bytes) = std::fs::read(&source_path)
+                            && std::fs::write(&tmp, &bytes).is_ok()
+                            && std::fs::rename(&tmp, &dest).is_ok()
+                        {
+                            reg_cfg.disabled_ids.remove(&preview.file_name);
+                            reg_cfg.save_atomic(&config.registry_config_path);
+                            *active_modal = None;
+                            *context_eval = None;
+                            discover_and_boot(
+                                extensions,
+                                reg_cfg,
+                                *effective_safe_mode,
+                                latest_player_json.as_deref(),
+                            );
+                            let _ = event_tx.send(ExtensionHostEvent::ShowNotification {
+                                ext_id: preview.file_name.clone(),
+                                message: format!("Installed extension: {}", preview.file_name),
+                                is_error: false,
+                                timeout_ms: 3500,
+                            });
+                            event_sent.store(true, Ordering::Release);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = event_tx.send(ExtensionHostEvent::ShowNotification {
+                        ext_id: "extensions-manager".into(),
+                        message: format!("Extension install rejected: {err}"),
+                        is_error: true,
+                        timeout_ms: 4500,
+                    });
+                    event_sent.store(true, Ordering::Release);
+                }
+            }
+        }
         ExtensionCommand::CompleteAsyncRequest {
             ext_id,
             req_id,
@@ -1679,7 +2057,12 @@ fn handle_command(
         ExtensionCommand::ReloadAll => {
             *active_modal = None;
             *context_eval = None;
-            discover_and_boot(extensions, reg_cfg, latest_player_json.as_deref());
+            discover_and_boot(
+                extensions,
+                reg_cfg,
+                *effective_safe_mode,
+                latest_player_json.as_deref(),
+            );
         }
         ExtensionCommand::LoadInline { ext_id, source } => {
             let id = sanitize_extension_id(&ext_id);
@@ -1724,8 +2107,12 @@ fn earliest_timer(extensions: &[ExtensionInstance]) -> Option<Instant> {
         .min()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_snapshot(
     config: &ExtensionConfig,
+    reg_cfg: &ExtensionRegistryConfig,
+    effective_safe_mode: bool,
+    safe_mode_reason: Option<&str>,
     extensions: &[ExtensionInstance],
     active_modal: &mut Option<UiModalState>,
     context_eval: &Option<ContextMenuEvalCache>,
@@ -1779,6 +2166,11 @@ fn publish_snapshot(
     let snap = Arc::new(ExtensionUiSnapshot {
         revision: *revision,
         extensions_dir: config.extensions_dir.clone(),
+        global_enabled: reg_cfg.global_enabled,
+        safe_mode: effective_safe_mode,
+        safe_mode_reason: safe_mode_reason.map(str::to_string),
+        auto_suspend_incompatible: reg_cfg.auto_suspend_incompatible,
+        hot_reload: reg_cfg.hot_reload,
         extensions: descriptors,
         topbar_buttons,
         playbar_buttons,
@@ -2368,5 +2760,114 @@ mod tests {
         assert_eq!(storage.get("vdom-test.js", "obs_count").as_deref(), Some("1"));
         assert_eq!(storage.get("vdom-test.js", "accent_hex").as_deref(), Some("#1ed760"));
         assert_eq!(storage.get("vdom-test.js", "lib_contains").as_deref(), Some("[true,false]"));
+    }
+
+    #[test]
+    fn adaptive_timer_backs_off_and_auto_suspends_missing_dom_pollers() {
+        let dir = TestTempDir::new("adaptive-timer");
+        let mgr = test_manager(dir.path());
+
+        // 1. Incompatible DOM-poller using rapid 15ms setInterval with zero UI hooks
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "dom-poller.js".into(),
+            source: r#"
+                setInterval(() => {
+                    document.querySelector(".nonexistent-spotify-react-widget");
+                }, 15);
+            "#
+            .into(),
+        });
+
+        // 2. Legitimate timer that performs productive LocalStorage work (zero missing DOM probes)
+        mgr.send(ExtensionCommand::LoadInline {
+            ext_id: "legit-timer.js".into(),
+            source: r#"
+                let ticks = 0;
+                setInterval(() => {
+                    ticks++;
+                    if (ticks <= 5) Spicetify.LocalStorage.set("ticks", String(ticks));
+                }, 20);
+            "#
+            .into(),
+        });
+
+        // Wait long enough for dom-poller to hit backoff threshold (>= 4 ticks)
+        let start = Instant::now();
+        let mut backed_off = false;
+        while start.elapsed() < Duration::from_secs(3) {
+            let _ = mgr.flush(Duration::from_millis(200));
+            let snap = mgr.snapshot();
+            if let Some(d) = snap.extensions.iter().find(|e| e.id == "dom-poller.js")
+                && (d.backed_off_timers > 0
+                    || d.redundant_dom_poll_streak >= BACKOFF_STREAK_THRESHOLD
+                    || matches!(d.status, ExtensionStatus::SuspendedIncompatible(_)))
+            {
+                backed_off = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(backed_off, "DOM poller should enter adaptive backoff");
+
+        let snap = mgr.snapshot();
+        let legit = snap.extensions.iter().find(|e| e.id == "legit-timer.js").unwrap();
+        assert_eq!(legit.status, ExtensionStatus::Running);
+        assert_eq!(legit.backed_off_timers, 0, "legitimate timer must not be backed off");
+        assert_eq!(legit.redundant_dom_poll_streak, 0);
+    }
+
+    #[test]
+    fn safe_mode_crash_sentinel_and_local_js_install_work() {
+        let dir = TestTempDir::new("safe-mode-install");
+        let ext_dir = dir.path().join("extensions");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(
+            ext_dir.join("existing.js"),
+            r#"Spicetify.LocalStorage.set("ran", "yes");"#,
+        )
+        .unwrap();
+
+        // Simulate unclean crash during previous extension boot by leaving sentinel file
+        std::fs::write(dir.path().join("extensions_boot.sentinel"), b"booting").unwrap();
+
+        let mgr = test_manager(dir.path());
+        assert!(mgr.flush(Duration::from_secs(2)));
+        let snap = mgr.snapshot();
+        assert!(snap.safe_mode, "pre-existing boot sentinel must trigger Safe Mode");
+        assert!(snap.safe_mode_reason.is_some());
+        let existing = snap.extensions.iter().find(|e| e.id == "existing.js").unwrap();
+        assert_eq!(existing.status, ExtensionStatus::Disabled);
+        assert_eq!(existing.memory_bytes, 0);
+
+        // Exit Safe Mode -> existing.js boots and runs
+        mgr.send(ExtensionCommand::SetSafeMode(false));
+        assert!(mgr.flush(Duration::from_secs(2)));
+        let snap2 = mgr.snapshot();
+        assert!(!snap2.safe_mode);
+        let existing2 = snap2.extensions.iter().find(|e| e.id == "existing.js").unwrap();
+        assert_eq!(existing2.status, ExtensionStatus::Running);
+
+        // Install a local .js file from outside extensions_dir
+        let external_file = dir.path().join("custom_hello.js");
+        std::fs::write(
+            &external_file,
+            "// @name Custom Hello\nnew Spicetify.Menu.Item('Hello Installed', false, () => {}).register();",
+        )
+        .unwrap();
+        let preview = super::super::inspect_local_extension_file(&external_file).unwrap();
+        assert_eq!(preview.file_name, "custom_hello.js");
+        assert_eq!(preview.metadata.name, "Custom Hello");
+
+        mgr.send(ExtensionCommand::InstallLocalFile {
+            source_path: external_file,
+        });
+        assert!(mgr.flush(Duration::from_secs(2)));
+        let snap3 = mgr.snapshot();
+        assert!(
+            snap3.extensions.iter().any(|e| e.id == "custom_hello.js" && e.status == ExtensionStatus::Running),
+            "installed local .js should be copied and running: {:?}",
+            snap3.extensions
+        );
+        assert!(snap3.menu_items.iter().any(|m| m.name == "Hello Installed"));
     }
 }

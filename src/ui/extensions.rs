@@ -499,7 +499,7 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
 
     let Some(manager) = &app.extensions else {
         ui.label(
-            RichText::new("Extension host is disabled for this session.")
+            RichText::new("Extension host is disabled for this session (--disable-extensions).")
                 .font(theme::regular(13.5))
                 .color(palette.secondary),
         );
@@ -512,12 +512,14 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
 
     let snap = manager.snapshot();
     let total_kib = snap.total_memory_bytes() as f64 / 1024.0;
+    let total_cpu_pct: f32 = snap.extensions.iter().map(|e| e.cpu_percent_recent).sum();
     ui.label(
         RichText::new(format!(
-            "{} enabled / {} discovered · QuickJS heap: {:.1} KiB",
+            "{} enabled / {} discovered · QuickJS heap: {:.1} KiB · Host CPU: {:.2}%",
             snap.enabled_count(),
             snap.extensions.len(),
             total_kib,
+            total_cpu_pct,
         ))
         .font(theme::regular(12.5))
         .color(palette.secondary),
@@ -528,8 +530,67 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
             .color(palette.dim),
     );
 
-    ui.add_space(10.0);
+    if snap.safe_mode {
+        ui.add_space(8.0);
+        Frame::new()
+            .fill(palette.surface_active)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Safe Mode Active — no extension JavaScript is executing")
+                        .font(theme::semibold(12.5))
+                        .color(palette.warning),
+                );
+                if let Some(reason) = &snap.safe_mode_reason {
+                    ui.label(
+                        RichText::new(reason)
+                            .font(theme::regular(11.5))
+                            .color(palette.secondary),
+                    );
+                }
+                ui.add_space(4.0);
+                if ui.button("Exit Safe Mode").clicked() {
+                    app.actions
+                        .push(Action::Extension(ExtensionUiAction::SetSafeMode(false)));
+                }
+            });
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        let mut global_enabled = snap.global_enabled;
+        if ui.checkbox(&mut global_enabled, "Enable extensions").changed() {
+            app.actions
+                .push(Action::Extension(ExtensionUiAction::SetGlobalEnabled(global_enabled)));
+        }
+        let mut safe_mode = snap.safe_mode;
+        if ui.checkbox(&mut safe_mode, "Safe mode").changed() {
+            app.actions
+                .push(Action::Extension(ExtensionUiAction::SetSafeMode(safe_mode)));
+        }
+        let mut auto_suspend = snap.auto_suspend_incompatible;
+        if ui
+            .checkbox(&mut auto_suspend, "Auto-suspend incompatible")
+            .changed()
+        {
+            app.actions
+                .push(Action::Extension(ExtensionUiAction::SetAutoSuspend(auto_suspend)));
+        }
+        let mut hot_reload = snap.hot_reload;
+        if ui.checkbox(&mut hot_reload, "Hot reload").changed() {
+            app.actions
+                .push(Action::Extension(ExtensionUiAction::SetHotReload(hot_reload)));
+        }
+    });
+
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
+        if theme::pill_button(ui, &palette, "Install .js…", false).clicked() {
+            app.actions
+                .push(Action::Extension(ExtensionUiAction::PickLocalExtension));
+        }
         if theme::pill_button(ui, &palette, "Open folder", false).clicked() {
             app.actions
                 .push(Action::Extension(ExtensionUiAction::OpenExtensionsFolder));
@@ -539,6 +600,92 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                 .push(Action::Extension(ExtensionUiAction::ReloadAll));
         }
     });
+
+    // Explicit user approval card before installing a local `.js` extension
+    if let Some(pending) = app.pending_ext_install.clone() {
+        ui.add_space(10.0);
+        Frame::new()
+            .fill(palette.surface_active)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("Approve Local Extension: {}", pending.file_name))
+                        .font(theme::semibold(13.5))
+                        .color(palette.text),
+                );
+                let title_line = if !pending.metadata.author.is_empty() {
+                    format!(
+                        "{} by {} · {:.1} KiB · SHA-256: {}…",
+                        pending.metadata.name,
+                        pending.metadata.author,
+                        pending.size_bytes as f64 / 1024.0,
+                        &pending.sha256[..16.min(pending.sha256.len())]
+                    )
+                } else {
+                    format!(
+                        "{} · {:.1} KiB · SHA-256: {}…",
+                        pending.metadata.name,
+                        pending.size_bytes as f64 / 1024.0,
+                        &pending.sha256[..16.min(pending.sha256.len())]
+                    )
+                };
+                ui.label(
+                    RichText::new(title_line)
+                        .font(theme::regular(11.5))
+                        .color(palette.secondary),
+                );
+                if !pending.metadata.description.is_empty() {
+                    ui.label(
+                        RichText::new(&pending.metadata.description)
+                            .font(theme::regular(11.5))
+                            .color(palette.secondary),
+                    );
+                }
+                if !pending.detected_apis.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "Detected APIs: {}",
+                            pending.detected_apis.join(", ")
+                        ))
+                        .font(theme::regular(11.0))
+                        .color(palette.dim),
+                    );
+                }
+                if !pending.detected_external_hosts.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "External HTTPS hosts referenced (blocked until explicitly granted): {}",
+                            pending.detected_external_hosts.join(", ")
+                        ))
+                        .font(theme::regular(11.0))
+                        .color(palette.warning),
+                    );
+                }
+                if pending.uses_react_dom {
+                    ui.label(
+                        RichText::new(
+                            "Warning: this script references Spicetify.React / ReactDOM and may not function in native mode.",
+                        )
+                        .font(theme::regular(11.0))
+                        .color(palette.warning),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if theme::pill_button(ui, &palette, "Approve & Install", true).clicked() {
+                        app.actions
+                            .push(Action::Extension(ExtensionUiAction::ApprovePendingInstall));
+                    }
+                    if theme::pill_button(ui, &palette, "Cancel", false).clicked() {
+                        app.actions
+                            .push(Action::Extension(ExtensionUiAction::CancelPendingInstall));
+                    }
+                });
+            });
+    }
+
     ui.add_space(12.0);
 
     if snap.extensions.is_empty() {
@@ -550,7 +697,7 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new(
-                        "Drop Spicetify .js extension files into the extensions folder and click Reload all.",
+                        "Click \"Install .js…\" or drop Spicetify .js extension files into the extensions folder.",
                     )
                     .font(theme::regular(13.0))
                     .color(palette.secondary),
@@ -558,7 +705,7 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
             });
     } else {
         egui::ScrollArea::vertical()
-            .max_height(320.0)
+            .max_height(340.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for ext in &snap.extensions {
@@ -578,20 +725,48 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                                         },
                                     ));
                                 }
+                                let title = if ext.metadata.name.is_empty() || ext.metadata.name == ext.id {
+                                    ext.id.clone()
+                                } else {
+                                    format!("{} ({})", ext.metadata.name, ext.id)
+                                };
                                 ui.label(
-                                    RichText::new(&ext.id)
+                                    RichText::new(title)
                                         .font(theme::semibold(13.5))
                                         .color(palette.text),
                                 );
                                 let (badge_text, badge_color) = match &ext.status {
-                                    ExtensionStatus::Running => ("Running", palette.accent),
+                                    ExtensionStatus::Running if ext.backed_off_timers > 0 => {
+                                        ("Polling Backoff", palette.warning)
+                                    }
+                                    ExtensionStatus::Running
+                                        if !ext.missing_apis.is_empty()
+                                            || !ext.missing_dom_selectors.is_empty() =>
+                                    {
+                                        ("Partial", palette.warning)
+                                    }
+                                    ExtensionStatus::Running => ("Compatible", palette.accent),
                                     ExtensionStatus::Disabled => ("Disabled", palette.dim),
+                                    ExtensionStatus::SuspendedIncompatible(_) => {
+                                        ("Suspended (Incompatible)", palette.warning)
+                                    }
                                     ExtensionStatus::Faulted(_) => ("Faulted", palette.warning),
                                     ExtensionStatus::Quarantined(_) => {
                                         ("Quarantined", palette.danger)
                                     }
                                 };
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if matches!(
+                                        ext.status,
+                                        ExtensionStatus::Faulted(_)
+                                            | ExtensionStatus::Quarantined(_)
+                                            | ExtensionStatus::SuspendedIncompatible(_)
+                                    ) && ui.small_button("Reset").clicked()
+                                    {
+                                        app.actions.push(Action::Extension(
+                                            ExtensionUiAction::ResetExtension(ext.id.clone()),
+                                        ));
+                                    }
                                     ui.label(
                                         RichText::new(badge_text)
                                             .font(theme::medium(11.5))
@@ -602,26 +777,37 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
 
                             ui.label(
                                 RichText::new(format!(
-                                    "Heap: {:.1} KiB · Timers: {} · Menus: {} · Context: {} · Topbar: {} · Playbar: {} · Keys: {}",
+                                    "CPU: {:.2} ms ({:.2}%) · Heap: {:.1} KiB · Timers: {} ({} backed off, {} fires) · Net: {} · UI: M{} C{} T{} P{} K{}",
+                                    ext.total_cpu_time_us as f64 / 1000.0,
+                                    ext.cpu_percent_recent,
                                     ext.memory_bytes as f64 / 1024.0,
                                     ext.active_timers,
+                                    ext.backed_off_timers,
+                                    ext.timer_fires,
+                                    ext.in_flight_requests,
                                     ext.menu_count,
                                     ext.context_menu_count,
                                     ext.topbar_count,
                                     ext.playbar_count,
                                     ext.shortcut_count,
                                 ))
-                                .font(theme::regular(11.5))
+                                .font(theme::regular(11.0))
                                 .color(palette.secondary),
                             );
 
                             if let ExtensionStatus::Faulted(err)
-                            | ExtensionStatus::Quarantined(err) = &ext.status
+                            | ExtensionStatus::Quarantined(err)
+                            | ExtensionStatus::SuspendedIncompatible(err) = &ext.status
                             {
+                                let col = if matches!(ext.status, ExtensionStatus::SuspendedIncompatible(_)) {
+                                    palette.warning
+                                } else {
+                                    palette.danger
+                                };
                                 ui.label(
                                     RichText::new(err)
                                         .font(theme::regular(11.5))
-                                        .color(palette.danger),
+                                        .color(col),
                                 );
                             }
 
@@ -643,8 +829,6 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                                 );
                             }
 
-                            render_settings_sections(app, ui, &snap.settings_sections, &ext.id);
-
                             if !ext.missing_dom_selectors.is_empty() {
                                 let preview: Vec<&str> = ext
                                     .missing_dom_selectors
@@ -663,12 +847,83 @@ pub fn manager_dialog(app: &mut App, ui: &mut Ui) {
                                 );
                             }
 
-                            if let Some(last_diag) = ext.diagnostics.last() {
-                                ui.label(
-                                    RichText::new(last_diag)
-                                        .font(theme::regular(11.0))
-                                        .color(palette.dim),
-                                );
+                            render_settings_sections(app, ui, &snap.settings_sections, &ext.id);
+
+                            // Per-extension permission review checkboxes
+                            let mut all_perms: Vec<String> = ext
+                                .requested_permissions
+                                .iter()
+                                .chain(ext.granted_permissions.iter())
+                                .cloned()
+                                .collect();
+                            all_perms.sort();
+                            all_perms.dedup();
+                            if !all_perms.is_empty() {
+                                egui::CollapsingHeader::new(
+                                    RichText::new(format!("Permissions ({})", all_perms.len()))
+                                        .font(theme::medium(11.5))
+                                        .color(palette.text),
+                                )
+                                .id_salt(("ext-perms", &ext.id))
+                                .show(ui, |ui| {
+                                    for perm_key in &all_perms {
+                                        let mut granted = ext.granted_permissions.contains(perm_key);
+                                        if ui.checkbox(&mut granted, perm_key).changed() {
+                                            app.actions.push(Action::Extension(
+                                                ExtensionUiAction::SetPermission {
+                                                    ext_id: ext.id.clone(),
+                                                    permission: perm_key.clone(),
+                                                    granted,
+                                                },
+                                            ));
+                                        }
+                                    }
+                                });
+                            }
+
+                            // Per-extension diagnostics & console logs + one-click Copy Diagnostics
+                            if !ext.diagnostics.is_empty() || !ext.console_tail.is_empty() {
+                                egui::CollapsingHeader::new(
+                                    RichText::new(format!(
+                                        "Logs & Diagnostics ({} diag, {} console)",
+                                        ext.diagnostics.len(),
+                                        ext.console_tail.len()
+                                    ))
+                                    .font(theme::medium(11.5))
+                                    .color(palette.secondary),
+                                )
+                                .id_salt(("ext-logs", &ext.id))
+                                .show(ui, |ui| {
+                                    if ui.small_button("Copy diagnostics").clicked() {
+                                        let report = format!(
+                                            "Extension: {}\nStatus: {:?}\nCPU: {:.2} ms ({:.2}%)\nHeap: {:.1} KiB\nMissing APIs: {:?}\nMissing DOM: {:?}\nDiagnostics:\n{}\nConsole:\n{}",
+                                            ext.id,
+                                            ext.status,
+                                            ext.total_cpu_time_us as f64 / 1000.0,
+                                            ext.cpu_percent_recent,
+                                            ext.memory_bytes as f64 / 1024.0,
+                                            ext.missing_apis,
+                                            ext.missing_dom_selectors,
+                                            ext.diagnostics.join("\n"),
+                                            ext.console_tail.join("\n"),
+                                        );
+                                        ui.ctx().copy_text(report);
+                                    }
+                                    for line in ext.diagnostics.iter().rev().take(8) {
+                                        ui.label(
+                                            RichText::new(line)
+                                                .font(theme::regular(10.5))
+                                                .color(palette.warning),
+                                        );
+                                    }
+                                    for line in ext.console_tail.iter().rev().take(8) {
+                                        ui.label(
+                                            RichText::new(line)
+                                                .font(theme::regular(10.5))
+                                                .color(palette.dim),
+                                        );
+                                    }
+                                });
                             }
                         });
                     ui.add_space(6.0);
