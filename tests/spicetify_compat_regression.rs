@@ -1338,3 +1338,71 @@ fn mock_backed_featureshuffle_and_playnext_album_lookup() {
         evs.iter().any(|e| matches!(e, ExtensionHostEvent::PlayNext(u) if u.len() == 2))
     }));
 }
+
+/// Optional empirical compatibility probe for external Phase 0.3 reference bundles
+/// (AGPL-3.0 / unlicensed upstream projects stored strictly outside Spotifast's git
+/// tree in `../spicetify-reference/`). Never embeds or copies external code into the
+/// repository; records actual QuickJS + Semantic VDOM execution outcomes without
+/// crashing or leaking host memory.
+#[test]
+fn optional_external_phase_0_3_liquid_lyrics_and_liquify_probe() {
+    let ref_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("spicetify-reference");
+    let targets = [
+        ("nmw-liquid-lyrics.js", ref_root.join("nmw-liquid-lyrics/liquid-lyrics.js")),
+        (
+            "abir-liquid-lyrics.js",
+            ref_root.join("abir-liquid-lyrics/Extension/Build/liquid-lyrics.js"),
+        ),
+        ("nmw-liquify-theme.js", ref_root.join("nmw-liquify/theme.js")),
+        ("spotify-lyrics.js", ref_root.join("spotify-lyrics/lyrics.js")),
+    ];
+    let present: Vec<_> = targets.into_iter().filter(|(_, p)| p.is_file()).collect();
+    if present.is_empty() {
+        return;
+    }
+
+    for (name, path) in present {
+        let ws = TempWorkspace::new(&format!("probe-{}", name.trim_end_matches(".js")));
+        std::fs::copy(&path, ws.extensions_dir().join(name)).unwrap();
+
+        let mgr = ExtensionManager::start(ws.config(), None);
+        mgr.send(ExtensionCommand::SyncPlayerState(sample_player(
+            "spotify:track:probe00000000000000001",
+            "Probe Song",
+            210_000,
+            false,
+            false,
+        )));
+        mgr.flush(Duration::from_secs(3));
+        // Let initial timers/microtasks run briefly to observe real DOM/API probes.
+        std::thread::sleep(Duration::from_millis(250));
+        mgr.flush(Duration::from_secs(2));
+
+        let snap = mgr.snapshot();
+        let ext = snap
+            .extensions
+            .iter()
+            .find(|e| e.id == name)
+            .expect("probe extension registered");
+        println!(
+            "PHASE_0_3_PROBE {name}: bytes={} status={:?} mem={}B timers={} backed_off={} menus={} playbar={} topbar={} missing_apis={:?} missing_dom={:?} diags={:?} logs_tail={:?}",
+            path.metadata().map(|m| m.len()).unwrap_or(0),
+            ext.status,
+            ext.memory_bytes,
+            ext.active_timers,
+            ext.backed_off_timers,
+            ext.menu_count,
+            ext.playbar_count,
+            ext.topbar_count,
+            ext.missing_apis,
+            ext.missing_dom_selectors,
+            ext.diagnostics,
+            ext.console_tail.iter().rev().take(6).collect::<Vec<_>>(),
+        );
+        // Sandbox must stay safe and bounded regardless of extension incompatibility.
+        assert!(ext.memory_bytes <= 8 * 1024 * 1024);
+    }
+}

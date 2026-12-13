@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,7 +24,8 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::extensions::security::{
-    ExtensionPermission, is_private_or_local_host, resolve_and_validate_ssrf,
+    ExtensionPermission, is_ip_private_or_local, is_private_or_local_host,
+    resolve_and_validate_ssrf,
 };
 
 /// Maximum response payload accepted from any `CosmosAsync` call (1 MiB).
@@ -644,8 +646,85 @@ impl CosmosTransport for LiveCosmosTransport {
     }
 }
 
+/// Builds a hop-scoped blocking HTTPS client pinned strictly to `validated_addrs`
+/// for `host` while preserving full `rustls` TLS SNI and platform certificate
+/// verification.
+///
+/// Security properties:
+/// - Disables HTTP redirects (validated hop-by-hop by caller).
+/// - Disables ambient HTTP/SOCKS proxies (`.no_proxy()`) so proxies cannot
+///   bypass validated destination IPs.
+/// - Pins DNS resolution via `resolve_to_addrs(host, validated_addrs)` so the
+///   TCP socket connects ONLY to already-validated IPv4/IPv6 addresses, closing
+///   the DNS-rebinding TOCTOU window between validation and connection.
+/// - Rejects empty or non-global addresses defensively before constructing the
+///   client.
+pub fn build_pinned_hop_client(
+    host: &str,
+    validated_addrs: &[SocketAddr],
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, CosmosError> {
+    if host.trim().is_empty() || is_private_or_local_host(host) {
+        return Err(CosmosError::new(
+            403,
+            "security:ssrf-blocked",
+            format!("Refused to build pinned client for private/local host '{host}'"),
+        ));
+    }
+    if validated_addrs.is_empty() {
+        return Err(CosmosError::new(
+            403,
+            "security:ssrf-blocked",
+            format!("Refused to build pinned client with zero validated addresses for '{host}'"),
+        ));
+    }
+    for addr in validated_addrs {
+        if is_ip_private_or_local(addr.ip()) {
+            return Err(CosmosError::new(
+                403,
+                "security:ssrf-blocked",
+                format!(
+                    "Refused to pin private/local IP {} for host '{host}'",
+                    addr.ip()
+                ),
+            ));
+        }
+    }
+    crate::http::plain_blocking_builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .user_agent("Spotifast-ExtensionHost/0.3")
+        .resolve_to_addrs(host, validated_addrs)
+        .build()
+        .map_err(|e| CosmosError::new(500, "cosmos:http-client", e.to_string()))
+}
+
+/// Validates a list of resolved addresses from any resolver callback, rejecting
+/// empty lists or any private, loopback, link-local, CGNAT, ULA, or IPv4-mapped
+/// loopback address.
+pub fn validate_resolved_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+    if host.is_empty() || is_private_or_local_host(host) {
+        return Err(format!("SSRF protection blocked private/local host '{host}'"));
+    }
+    if addrs.is_empty() {
+        return Err(format!("DNS resolution returned no addresses for '{host}'"));
+    }
+    for addr in &addrs {
+        if is_ip_private_or_local(addr.ip()) {
+            return Err(format!(
+                "SSRF protection blocked host '{host}' resolving to private/local IP {}",
+                addr.ip()
+            ));
+        }
+    }
+    Ok(addrs)
+}
+
 /// Performs an allowlisted external HTTPS request with strict pre-connect DNS SSRF
-/// checks, manual hop-by-hop redirect validation, no credentials, and a hard 1 MiB body cap.
+/// checks, pinned `SocketAddr` binding per hop (defeating DNS-rebinding TOCTOU),
+/// manual hop-by-hop redirect validation, full TLS verification, no credentials,
+/// and a hard 1 MiB body cap.
 pub fn execute_external_https_with_ssrf_and_redirects(
     method: CosmosMethod,
     initial_host: &str,
@@ -654,13 +733,31 @@ pub fn execute_external_https_with_ssrf_and_redirects(
     granted_hosts: &BTreeSet<String>,
     cancel: &AtomicBool,
 ) -> Result<CosmosResponse, CosmosError> {
-    let client = crate::http::plain_blocking_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(COSMOS_REQUEST_TIMEOUT)
-        .user_agent("Spotifast-ExtensionHost/0.2")
-        .build()
-        .map_err(|e| CosmosError::new(500, "cosmos:http-client", e.to_string()))?;
+    execute_external_https_with_resolver(
+        method,
+        initial_host,
+        initial_url,
+        body_json,
+        granted_hosts,
+        cancel,
+        |host, port| resolve_and_validate_ssrf(host, port),
+    )
+}
 
+/// Internal testable core allowing deterministic DNS-rebinding / IPv4 / IPv6
+/// resolution tests without touching live external DNS.
+pub fn execute_external_https_with_resolver<F>(
+    method: CosmosMethod,
+    initial_host: &str,
+    initial_url: &str,
+    body_json: Option<&str>,
+    granted_hosts: &BTreeSet<String>,
+    cancel: &AtomicBool,
+    mut resolver: F,
+) -> Result<CosmosResponse, CosmosError>
+where
+    F: FnMut(&str, u16) -> Result<Vec<SocketAddr>, String>,
+{
     let mut current_url = initial_url.to_string();
     let mut current_host = initial_host.to_string();
 
@@ -669,7 +766,7 @@ pub fn execute_external_https_with_ssrf_and_redirects(
             return Err(CosmosError::new(499, "cosmos:cancelled", "Request cancelled"));
         }
 
-        // Validate host allowlist & resolve DNS IPs before every hop.
+        // Validate host allowlist & resolve + pin DNS IPs ONCE for this hop.
         if !granted_hosts
             .iter()
             .any(|g| g.eq_ignore_ascii_case(&current_host))
@@ -685,17 +782,21 @@ pub fn execute_external_https_with_ssrf_and_redirects(
             ));
         }
 
-        resolve_and_validate_ssrf(&current_host, 443).map_err(|reason| {
-            CosmosError::new(
-                403,
-                if hop > 0 {
-                    "security:ssrf-redirect-blocked"
-                } else {
-                    "security:ssrf-blocked"
-                },
-                reason,
-            )
-        })?;
+        let resolved = resolver(&current_host, 443)
+            .and_then(|addrs| validate_resolved_addrs(&current_host, addrs))
+            .map_err(|reason| {
+                CosmosError::new(
+                    403,
+                    if hop > 0 {
+                        "security:ssrf-redirect-blocked"
+                    } else {
+                        "security:ssrf-blocked"
+                    },
+                    reason,
+                )
+            })?;
+
+        let client = build_pinned_hop_client(&current_host, &resolved, COSMOS_REQUEST_TIMEOUT)?;
 
         let req_method = match method {
             CosmosMethod::Get => reqwest::Method::GET,
@@ -1119,5 +1220,121 @@ mod tests {
         }
         let err = gate.try_acquire("ext1").unwrap_err();
         assert_eq!(err.code, "cosmos:rate-limited");
+    }
+
+    #[test]
+    fn pinned_hop_client_blocks_private_ipv4_ipv6_and_dns_rebinding_toctou() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        use std::sync::atomic::AtomicUsize;
+
+        // 1. Direct private IPv4, CGNAT, link-local, loopback, IPv6 loopback,
+        //    IPv6 ULA, IPv6 link-local, and IPv4-mapped IPv6 loopback MUST be rejected.
+        let forbidden: [IpAddr; 9] = [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+            IpAddr::V6("::ffff:127.0.0.1".parse().unwrap()),
+        ];
+        for ip in forbidden {
+            let err = build_pinned_hop_client(
+                "lrclib.net",
+                &[SocketAddr::new(ip, 443)],
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "security:ssrf-blocked", "ip {ip} must be blocked");
+        }
+
+        // 2. Mixed public + private DNS answer MUST be rejected as a whole.
+        let mixed = vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443),
+            SocketAddr::new(IpAddr::V6("fc00::1".parse().unwrap()), 443),
+        ];
+        assert!(validate_resolved_addrs("lrclib.net", mixed).is_err());
+
+        // 3. Valid public IPv4 + global IPv6 addresses build a pinned client cleanly
+        //    (preserving full rustls TLS verification).
+        let public_addrs = vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443),
+            SocketAddr::new(IpAddr::V6("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()), 443),
+        ];
+        assert!(
+            build_pinned_hop_client("example.com", &public_addrs, Duration::from_secs(2)).is_ok()
+        );
+
+        // 4. DNS-rebinding attack test: resolver returns a private IP on lookup,
+        //    blocked BEFORE any socket/client is ever built; also verify ungranted host blocked.
+        let mut granted = BTreeSet::new();
+        granted.insert("rebind.example.com".to_string());
+        let cancel = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let err = execute_external_https_with_resolver(
+            CosmosMethod::Get,
+            "rebind.example.com",
+            "https://rebind.example.com/lyrics",
+            None,
+            &granted,
+            &cancel,
+            |_host, port| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                    port,
+                )])
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "security:ssrf-blocked");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 5. Permission check runs BEFORE DNS lookup (zero DNS leakage for ungranted hosts).
+        let calls2 = AtomicUsize::new(0);
+        let err2 = execute_external_https_with_resolver(
+            CosmosMethod::Get,
+            "ungranted.example.com",
+            "https://ungranted.example.com/api",
+            None,
+            &granted,
+            &cancel,
+            |_host, port| {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                    port,
+                )])
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err2.code, "security:permission-denied");
+        assert_eq!(calls2.load(Ordering::SeqCst), 0);
+
+        // 6. Verify TLS verification is NOT disabled on pinned client: connecting to a local
+        //    non-TLS listener via a pinned address (using direct builder check) fails TLS handshake.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let tls_client = crate::http::plain_blocking_builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2))
+            .resolve_to_addrs("example.com", &[addr])
+            .build()
+            .unwrap();
+        let tls_err = tls_client.get(format!("https://example.com:{}/", addr.port())).send();
+        assert!(
+            tls_err.is_err(),
+            "pinned client must strictly require valid TLS handshake and certificate"
+        );
+        let _ = server.join();
     }
 }

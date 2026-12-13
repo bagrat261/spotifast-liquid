@@ -69,5 +69,13 @@ All 6 Phase 0.1 milestones are implemented, verified, tagged (`phase-0.1-final`)
   - Published `docs/USER_TESTING_GUIDE.md` and synchronized `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, and `docs/CURRENT_STATE.md`.
   - Verified full test suites (`1,957 passed` in `--lib` with only the pre-existing sandbox Explorer COM `thumbbar::win::tests::the_vtable_offsets_match_the_object_explorer_hands_over` `E_NOTIMPL` failure, `15/15` extension unit tests, `16/16` compatibility regression tests, `9/9` adversarial security tests) and all 3 upstream CI scripts (`check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
 
-## Phase 0.2 Status: Complete
-All 6 Phase 0.2 milestones are implemented, verified, benchmarked, and documented on `exp/phase-0.1-spicetify-compat` with `phase-0.1-final` preserved at `f862ace` and upstream `main` untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.
+## Phase 0.2 Status: Complete (`phase-0.2-final` @ `c7cabe8`)
+All 6 Phase 0.2 milestones are implemented, verified, benchmarked, tagged (`phase-0.2-final`), and documented on `exp/phase-0.1-spicetify-compat` with `phase-0.1-final` preserved at `f862ace` and upstream `main` untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.
+
+## Phase 0.3 Milestones (Advanced Lyrics, Liquid Glass & Extension Compatibility — `exp/phase-0.3-lyrics-liquid-glass`)
+
+- [x] **Phase 0.3 Milestone 1 — Security Hardening (DNS Pinning), Reference Analysis & License Audit**
+  - Tagged `phase-0.2-final` (`c7cabe8`), backed up `spotifast-phase-0.2-demo.exe`, and branched `exp/phase-0.3-lyrics-liquid-glass`.
+  - Closed the Phase 0.2 DNS-rebinding/TOCTOU window in `src/extensions/cosmos.rs` via hop-scoped `build_pinned_hop_client` (`reqwest::ClientBuilder::resolve_to_addrs` + `.no_proxy()` + full `rustls` TLS verification preserved) and hardened IPv6 SSRF checks in `src/extensions/security.rs` (NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible IPv6, site-local, documentation, discard).
+  - Cloned all 5 new reference repos outside git (`NMWplays/Liquid-Lyrics`, `NMWplays/Liquify`, `abirwalker/liquid-lyrics`, `Spikerko/spicy-lyrics`, `superhe11/SpotifyLyrics`) alongside `spicetify/cli` (`lyrics-plus`) & `spicetify/marketplace`; published `docs/PHASE_0_3_LICENSE_AUDIT.md` (strict AGPL-3.0 / All-Rights-Reserved clean-room boundary) and `docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md`.
+  - Added reusable Spicetify APIs (`PlayerAPI._state`/`_events`, `PlaybackAPI.getMuteHelper`, `LibraryAPI.containsSync`, `Spicetify.colorExtractor`) and empirically probed all 4 unmodified external bundles inside QuickJS + Semantic VDOM (`17/17` compat tests + `16/16` extension unit tests + `9/9` security tests passing).

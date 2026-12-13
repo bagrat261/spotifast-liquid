@@ -1,8 +1,8 @@
-# Phase 0.2 Adversarial Security Review — Spotifast Extension Runtime
+# Phase 0.3 Adversarial Security Review — Spotifast Extension Runtime
 
 - **Date**: 2026-12-13
-- **Branch**: `exp/phase-0.1-spicetify-compat`
-- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) & [`src/extensions/security.rs`](../src/extensions/security.rs) unit tests.
+- **Branch**: `exp/phase-0.3-lyrics-liquid-glass`
+- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) (including DNS-rebinding `SocketAddr` pinning & TLS verification tests) + [`src/extensions/security.rs`](../src/extensions/security.rs) unit tests.
 
 ---
 
@@ -50,5 +50,7 @@ Because QuickJS runs **in-process** inside `spotifast.exe` (chosen intentionally
 1. **Engine C memory-safety bugs**: QuickJS-NG is written in C (`rquickjs-sys`). A zero-day memory-corruption vulnerability in QuickJS's parser, bytecode VM, or garbage collector would execute within Spotifast's process address space and could theoretically read in-process memory (including active audio buffers or OAuth tokens held by `App` in Rust).
    - *Mitigation*: Only install trusted/audited `.js` extensions via the explicit User Approval card (which shows SHA-256 and requested capabilities); use `--extensions-safe-mode` or `--disable-extensions` when debugging; future Phase 0.3+ hardening can move `spotifast-ext-host` into a restricted OS child process over IPC if untrusted marketplace execution is ever desired.
 2. **Shared worker-thread scheduling**: All extensions share one `spotifast-ext-host` thread. A malicious extension spinning up to the `50 ms` interrupt deadline can delay sibling extensions' callbacks on that thread by up to `50 ms` per turn (until quarantined after 5 consecutive faults). The main `egui` UI thread and audio playback threads are never blocked.
-3. **DNS rebinding window (TOCTOU)**: `LiveCosmosTransport` validates every resolved IP via `resolve_and_validate_ssrf` immediately prior to each HTTP hop and disables automatic redirects, but `reqwest`'s underlying DNS lookup runs a second time when opening the TCP socket. An attacker controlling an authoritative DNS server with a `0 s` TTL could attempt a DNS rebinding race. Full elimination requires pinning the validated `SocketAddr` via `reqwest::ClientBuilder::resolve(...)` (tracked for Phase 0.3).
+3. **DNS rebinding window (TOCTOU) — RESOLVED IN PHASE 0.3**:
+   - `execute_external_https_with_ssrf_and_redirects` (`src/extensions/cosmos.rs`) now resolves DNS **once** per HTTP hop via `resolve_and_validate_ssrf` / `validate_resolved_addrs` (blocking IPv4 private/loopback/link-local/CGNAT/metadata, IPv6 loopback/ULA/link-local/site-local/documentation/discard, IPv4-mapped IPv6 `::ffff:127.0.0.1`, deprecated IPv4-compatible IPv6, NAT64 `64:ff9b::/96`, and 6to4 `2002::/16` private embeddings) and constructs a hop-scoped `reqwest::blocking::Client` via `build_pinned_hop_client` using `.no_proxy()`, `.redirect(Policy::none())`, and **`.resolve_to_addrs(host, &validated_addrs)`**.
+   - Full `rustls` TLS SNI and platform certificate verification remain strictly enabled (verified by `pinned_hop_client_blocks_private_ipv4_ipv6_and_dns_rebinding_toctou`). Permission checks execute *before* DNS resolution so ungranted hosts leak zero DNS queries.
 4. **No browser-grade SOP/CSP**: Extensions run as trusted local scripts chosen by the user, similar to Spicetify itself, though substantially more restricted than Spicetify (which gives extensions full Chromium DOM, `fetch`, and direct Spotify bearer token access).

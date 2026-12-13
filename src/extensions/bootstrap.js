@@ -2611,6 +2611,8 @@
       goForward() { host.historyNavigate("__forward__"); },
     },
     PlayerAPI: {
+      get _state() { return playerState; },
+      _events: originEvents,
       getState: () => playerState,
       getEvents: () => originEvents,
       pause: () => Spicetify.Player.pause(),
@@ -2645,6 +2647,10 @@
       _events: playbackEvents,
       getEvents: () => playbackEvents,
       get _volume() { return currentVolume; },
+      getMuteHelper: () => ({
+        getMuted: () => currentMuted,
+        setMuted: (m) => { Spicetify.Player.setMute(Boolean(m)); return Promise.resolve(); },
+      }),
       setVolume: (v) => { Spicetify.Player.setVolume(v); return Promise.resolve(); },
       raiseVolume: () => { Spicetify.Player.increaseVolume(); return Promise.resolve(); },
       lowerVolume: () => { Spicetify.Player.decreaseVolume(); return Promise.resolve(); },
@@ -2666,6 +2672,12 @@
         }
         libraryEvents.dispatchEvent(new CustomEvent("update", { detail: { uris } }));
         return Promise.resolve();
+      },
+      containsSync(uri) {
+        const s = String(uri || "");
+        const currentUri = playerState.item ? playerState.item.uri : "";
+        if (s === currentUri) return Spicetify.Player.getHeart() || likedUrisSet.has(s);
+        return likedUrisSet.has(s);
       },
       contains(...uris) {
         const currentUri = playerState.item ? playerState.item.uri : "";
@@ -2873,7 +2885,22 @@
     },
   };
 
-  // 13. Sanitized Spicetify.Config & Diagnostic Missing-API Proxy
+  // 13. Sanitized Spicetify.Config, colorExtractor & Diagnostic Missing-API Proxy
+  Spicetify.colorExtractor = async function (_uri) {
+    const accent = themeStyleVars.get("--spice-accent") || themeStyleVars.get("--spice-button") || "#1ed760";
+    const bg = themeStyleVars.get("--spice-main") || "#121212";
+    const card = themeStyleVars.get("--spice-card") || "#282828";
+    const text = themeStyleVars.get("--spice-text") || "#ffffff";
+    return {
+      VIBRANT: accent,
+      VIBRANT_NON_ALARMING: accent,
+      LIGHT_VIBRANT: text,
+      DARK_VIBRANT: bg,
+      DESATURATED: card,
+      PROMINENT: accent,
+    };
+  };
+
   Spicetify.Config = {
     version: "0.18.0-spotifast",
     current_theme: "Spotifast Native",
