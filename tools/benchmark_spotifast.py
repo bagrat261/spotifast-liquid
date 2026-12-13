@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-Reproducible Windows benchmark harness for Spotifast (baseline & extension scaling).
+Reproducible Windows benchmark harness for Spotifast (Phase 0.2).
 
 Measures:
   - Binary size (bytes / MiB)
-  - Startup latency (ms) until the process creates a visible top-level Win32 window (N trials)
+  - Cold startup latency (ms) until the process creates a visible top-level Win32 window (median + p95)
   - Idle resource usage (--demo --demo-show playing-next: paused demo playback)
-  - Active playback resource usage (--demo --demo-show player-bar-spectrum: playing + visualizer)
+  - Active demo playback resource usage (--demo --demo-show player-bar-spectrum: playing + visualizer)
+  - Total process-tree Working Set & Private Bytes (CreateToolhelp32Snapshot + GetProcessMemoryInfo)
+  - Strict per-PID GPU utilization ONLY (returns null/unavailable if Windows per-PID GPU Engine PDH
+    counters are inaccessible — NEVER reports system-wide GPU utilization as application-specific)
+  - Optional long-running memory stability soak test (--soak-seconds N)
 
-All metrics are sampled from live OS process handles (Win32 GetProcessMemoryInfo,
-GetProcessTimes, EnumWindows) and Windows Performance Counters (GPU Engine).
 Each run uses an isolated --demo-data temporary directory so host user files
-and any existing Spotify/Spicetify installation are never touched.
+and any existing official Spotify/Spicetify installation are never touched.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import json
+import math
 import os
 import platform
 import shutil
@@ -31,9 +34,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Win32 structures and APIs
+# Win32 constants & structures
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_VM_READ = 0x0010
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
 class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
@@ -56,11 +61,53 @@ class FILETIME(ctypes.Structure):
     _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
 
 
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
 kernel32 = ctypes.windll.kernel32
 psapi = ctypes.windll.psapi
 user32 = ctypes.windll.user32
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    k = (len(ordered) - 1) * (pct / 100.0)
+    lo = math.floor(k)
+    hi = math.ceil(k)
+    if lo == hi:
+        return ordered[lo]
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
+
+
+def summarize(values: list[float], digits: int = 2) -> dict:
+    if not values:
+        return {"samples": [], "median": None, "p95": None, "min": None, "max": None}
+    return {
+        "samples": [round(v, digits) for v in values],
+        "median": round(statistics.median(values), digits),
+        "p95": round(percentile(values, 95.0), digits),
+        "mean": round(statistics.mean(values), digits),
+        "min": round(min(values), digits),
+        "max": round(max(values), digits),
+    }
 
 
 def has_visible_window(pid: int) -> bool:
@@ -88,36 +135,100 @@ def filetime_to_seconds(ft: FILETIME) -> float:
     return ticks / 10_000_000.0
 
 
-def query_process_stats(handle) -> tuple[float, float, float]:
-    """Returns (working_set_mib, private_mib, total_cpu_seconds)."""
-    pmc = PROCESS_MEMORY_COUNTERS_EX()
-    pmc.cb = ctypes.sizeof(pmc)
-    if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
-        raise OSError("GetProcessMemoryInfo failed")
-    creation = FILETIME()
-    exit_ft = FILETIME()
-    kernel = FILETIME()
-    user = FILETIME()
-    if not kernel32.GetProcessTimes(
-        handle,
-        ctypes.byref(creation),
-        ctypes.byref(exit_ft),
-        ctypes.byref(kernel),
-        ctypes.byref(user),
-    ):
-        raise OSError("GetProcessTimes failed")
-    ws_mib = pmc.WorkingSetSize / (1024.0 * 1024.0)
-    priv_mib = pmc.PrivateUsage / (1024.0 * 1024.0)
-    cpu_sec = filetime_to_seconds(kernel) + filetime_to_seconds(user)
-    return ws_mib, priv_mib, cpu_sec
+def query_single_pid_stats(pid: int) -> tuple[float, float, float] | None:
+    """Returns (working_set_mib, private_mib, total_cpu_seconds) for one PID."""
+    handle = kernel32.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid
+    )
+    if not handle:
+        return None
+    try:
+        pmc = PROCESS_MEMORY_COUNTERS_EX()
+        pmc.cb = ctypes.sizeof(pmc)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+            return None
+        creation = FILETIME()
+        exit_ft = FILETIME()
+        kernel = FILETIME()
+        user = FILETIME()
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(creation),
+            ctypes.byref(exit_ft),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        ws_mib = pmc.WorkingSetSize / (1024.0 * 1024.0)
+        priv_mib = pmc.PrivateUsage / (1024.0 * 1024.0)
+        cpu_sec = filetime_to_seconds(kernel) + filetime_to_seconds(user)
+        return ws_mib, priv_mib, cpu_sec
+    finally:
+        kernel32.CloseHandle(handle)
 
 
-def query_gpu_utilization(pid: int) -> tuple[float | None, float | None, str]:
+def collect_process_tree_pids(root_pid: int) -> list[int]:
+    """Enumerates root_pid and all live descendant processes via CreateToolhelp32Snapshot."""
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE:
+        return [root_pid]
+    children_by_parent: dict[int, list[int]] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                children_by_parent.setdefault(entry.th32ParentProcessID, []).append(
+                    entry.th32ProcessID
+                )
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+
+    seen: set[int] = set()
+    queue = [root_pid]
+    ordered: list[int] = []
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        ordered.append(cur)
+        for ch in children_by_parent.get(cur, []):
+            if ch not in seen:
+                queue.append(ch)
+    return ordered
+
+
+def query_process_tree_stats(root_pid: int) -> tuple[float, float, float, float, float, int]:
     """
-    Queries Windows GPU utilization.
-    Tries per-PID Windows PDH GPU Engine counter first; falls back to system-level
-    nvidia-smi GPU utilization + VRAM MiB when PDH GPU counters are unavailable in sandbox.
-    Returns (gpu_util_percent, gpu_mem_mib, source).
+    Returns (root_ws_mib, root_priv_mib, root_cpu_sec, tree_ws_mib, tree_priv_mib, proc_count).
+    """
+    root_stats = query_single_pid_stats(root_pid)
+    if root_stats is None:
+        raise OSError(f"Unable to query root PID {root_pid}")
+    root_ws, root_priv, root_cpu = root_stats
+    pids = collect_process_tree_pids(root_pid)
+    tree_ws = root_ws
+    tree_priv = root_priv
+    alive_count = 1
+    for pid in pids:
+        if pid == root_pid:
+            continue
+        st = query_single_pid_stats(pid)
+        if st is not None:
+            tree_ws += st[0]
+            tree_priv += st[1]
+            alive_count += 1
+    return root_ws, root_priv, root_cpu, tree_ws, tree_priv, alive_count
+
+
+def query_per_pid_gpu_utilization(pid: int) -> tuple[float | None, str]:
+    """
+    Queries Windows per-PID GPU Engine PDH counters strictly for `pid`.
+    NEVER falls back to system-wide GPU utilization (e.g. nvidia-smi) so we never
+    misreport system-wide GPU load as application-specific utilization.
     """
     ps_cmd = (
         f"$c = Get-Counter '\\GPU Engine(*pid_{pid}*)\\Utilization Percentage' "
@@ -134,30 +245,10 @@ def query_gpu_utilization(pid: int) -> tuple[float | None, float | None, str]:
         )
         out = res.stdout.strip().replace(",", ".")
         if out and out != "NA":
-            return float(out), None, "windows-pdh-per-pid"
+            return float(out), "windows-pdh-per-pid"
     except Exception:
         pass
-
-    try:
-        res = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=utilization.gpu,memory.used",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            first_line = res.stdout.strip().splitlines()[0]
-            parts = [p.strip() for p in first_line.split(",")]
-            if len(parts) >= 2:
-                return float(parts[0]), float(parts[1]), "nvidia-smi-system-gpu"
-    except Exception:
-        pass
-
-    return None, None, "unavailable"
+    return None, "per-pid-pdh-unavailable"
 
 
 def terminate_process(proc: subprocess.Popen) -> None:
@@ -223,11 +314,12 @@ def measure_startup(
                 terminate_process(proc)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-        time.sleep(0.4)
+        time.sleep(0.35)
 
     return {
         "trials_ms": samples_ms,
         "median_ms": round(statistics.median(samples_ms), 2),
+        "p95_ms": round(percentile(samples_ms, 95.0), 2),
         "min_ms": round(min(samples_ms), 2),
         "max_ms": round(max(samples_ms), 2),
     }
@@ -237,7 +329,7 @@ def measure_steady_state(
     exe: Path,
     demo_show: str,
     extra_args: list[str],
-    settle_s: float = 3.0,
+    settle_s: float = 4.0,
     duration_s: int = 10,
 ) -> dict:
     tmp_dir = Path(tempfile.mkdtemp(prefix="spotifast-bench-run-"))
@@ -247,9 +339,7 @@ def measure_steady_state(
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-        handle = None
         try:
-            # Wait for window before settling
             deadline = time.perf_counter() + 15.0
             while time.perf_counter() < deadline:
                 if proc.poll() is not None:
@@ -258,22 +348,18 @@ def measure_steady_state(
                     break
                 time.sleep(0.05)
 
-            handle = kernel32.OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, proc.pid
-            )
-            if not handle:
-                raise OSError("OpenProcess failed")
-
             time.sleep(settle_s)
 
             ws_samples: list[float] = []
             priv_samples: list[float] = []
+            tree_ws_samples: list[float] = []
+            tree_priv_samples: list[float] = []
             cpu_pct_samples: list[float] = []
             gpu_pct_samples: list[float] = []
-            gpu_mem_samples: list[float] = []
-            gpu_source = "unavailable"
+            gpu_source = "per-pid-pdh-unavailable"
+            max_proc_count = 1
 
-            prev_ws, prev_priv, prev_cpu = query_process_stats(handle)
+            _, _, prev_cpu, _, _, _ = query_process_tree_stats(proc.pid)
             prev_t = time.perf_counter()
 
             for i in range(duration_s):
@@ -281,69 +367,113 @@ def measure_steady_state(
                 if proc.poll() is not None:
                     raise RuntimeError(f"Process exited during sampling: {proc.returncode}")
                 now_t = time.perf_counter()
-                ws, priv, cpu = query_process_stats(handle)
+                ws, priv, cpu, tree_ws, tree_priv, pcount = query_process_tree_stats(proc.pid)
                 dt = max(now_t - prev_t, 1e-6)
                 cpu_pct = ((cpu - prev_cpu) / dt) * 100.0 / logical_cpus
-                ws_samples.append(round(ws, 2))
-                priv_samples.append(round(priv, 2))
-                cpu_pct_samples.append(round(max(cpu_pct, 0.0), 3))
+                ws_samples.append(ws)
+                priv_samples.append(priv)
+                tree_ws_samples.append(tree_ws)
+                tree_priv_samples.append(tree_priv)
+                cpu_pct_samples.append(max(cpu_pct, 0.0))
+                max_proc_count = max(max_proc_count, pcount)
                 prev_cpu = cpu
                 prev_t = now_t
 
-                if i in (2, 5, 8):
-                    gpu_util, gpu_mem, src = query_gpu_utilization(proc.pid)
+                if i in (2, 6):
+                    gpu_util, src = query_per_pid_gpu_utilization(proc.pid)
+                    gpu_source = src
                     if gpu_util is not None:
-                        gpu_pct_samples.append(round(gpu_util, 3))
-                        gpu_source = src
-                    if gpu_mem is not None:
-                        gpu_mem_samples.append(round(gpu_mem, 1))
+                        gpu_pct_samples.append(gpu_util)
 
             return {
                 "demo_show": demo_show,
+                "workload_note": "Demo mode (offline simulated playback; not authenticated Spotify audio streaming)",
                 "sample_count": len(ws_samples),
-                "working_set_mib": {
-                    "samples": ws_samples,
-                    "median": round(statistics.median(ws_samples), 2),
-                    "max": round(max(ws_samples), 2),
-                },
-                "private_bytes_mib": {
-                    "samples": priv_samples,
-                    "median": round(statistics.median(priv_samples), 2),
-                    "max": round(max(priv_samples), 2),
-                },
-                "cpu_percent_total_system": {
-                    "samples": cpu_pct_samples,
-                    "median": round(statistics.median(cpu_pct_samples), 3),
-                    "mean": round(statistics.mean(cpu_pct_samples), 3),
-                    "max": round(max(cpu_pct_samples), 3),
-                },
-                "gpu_engine_percent": {
+                "process_tree_max_count": max_proc_count,
+                "working_set_mib": summarize(ws_samples, 2),
+                "private_bytes_mib": summarize(priv_samples, 2),
+                "process_tree_working_set_mib": summarize(tree_ws_samples, 2),
+                "process_tree_private_bytes_mib": summarize(tree_priv_samples, 2),
+                "cpu_percent_total_system": summarize(cpu_pct_samples, 3),
+                "gpu_per_pid_percent": {
                     "source": gpu_source,
-                    "samples": gpu_pct_samples,
-                    "median": round(statistics.median(gpu_pct_samples), 3)
-                    if gpu_pct_samples
-                    else None,
-                    "max": round(max(gpu_pct_samples), 3) if gpu_pct_samples else None,
-                    "vram_used_mib_median": round(statistics.median(gpu_mem_samples), 1)
-                    if gpu_mem_samples
-                    else None,
+                    **summarize(gpu_pct_samples, 3),
                 },
             }
         finally:
-            if handle:
-                kernel32.CloseHandle(handle)
+            terminate_process(proc)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def measure_soak(
+    exe: Path,
+    extra_args: list[str],
+    soak_s: int,
+) -> dict:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="spotifast-bench-soak-"))
+    logical_cpus = os.cpu_count() or 1
+    try:
+        cmd = build_command(exe, tmp_dir, "playing-next", extra_args)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        try:
+            deadline = time.perf_counter() + 15.0
+            while time.perf_counter() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Process exited early during soak: {proc.returncode}")
+                if has_visible_window(proc.pid):
+                    break
+                time.sleep(0.05)
+
+            time.sleep(4.0)
+            ws_samples: list[float] = []
+            priv_samples: list[float] = []
+            cpu_samples: list[float] = []
+            _, _, prev_cpu, _, _, _ = query_process_tree_stats(proc.pid)
+            prev_t = time.perf_counter()
+
+            for _ in range(soak_s):
+                time.sleep(1.0)
+                if proc.poll() is not None:
+                    raise RuntimeError(f"Process exited during soak: {proc.returncode}")
+                now_t = time.perf_counter()
+                ws, priv, cpu, _, _, _ = query_process_tree_stats(proc.pid)
+                dt = max(now_t - prev_t, 1e-6)
+                cpu_samples.append(max(((cpu - prev_cpu) / dt) * 100.0 / logical_cpus, 0.0))
+                ws_samples.append(ws)
+                priv_samples.append(priv)
+                prev_cpu = cpu
+                prev_t = now_t
+
+            return {
+                "duration_seconds": soak_s,
+                "working_set_start_mib": round(ws_samples[0], 2),
+                "working_set_end_mib": round(ws_samples[-1], 2),
+                "working_set_delta_mib": round(ws_samples[-1] - ws_samples[0], 2),
+                "working_set_mib": summarize(ws_samples, 2),
+                "private_bytes_start_mib": round(priv_samples[0], 2),
+                "private_bytes_end_mib": round(priv_samples[-1], 2),
+                "private_bytes_delta_mib": round(priv_samples[-1] - priv_samples[0], 2),
+                "private_bytes_mib": summarize(priv_samples, 2),
+                "cpu_percent_total_system": summarize(cpu_samples, 3),
+            }
+        finally:
             terminate_process(proc)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Benchmark Spotifast release binary")
+    parser = argparse.ArgumentParser(description="Benchmark Spotifast release binary (Phase 0.2)")
     parser.add_argument("--exe", required=True, type=Path, help="Path to spotifast.exe")
     parser.add_argument("--label", required=True, help="Scenario label")
     parser.add_argument("--output", required=True, type=Path, help="JSON output file")
     parser.add_argument("--trials", type=int, default=5, help="Startup trial count")
     parser.add_argument("--duration", type=int, default=10, help="Steady-state seconds")
+    parser.add_argument("--settle", type=float, default=4.0, help="Settle seconds before sampling")
+    parser.add_argument("--soak-seconds", type=int, default=0, help="Optional long-running soak test duration")
     parser.add_argument(
         "--extra-arg",
         action="append",
@@ -361,31 +491,38 @@ def main() -> int:
     print(f"[{args.label}] Benchmarking {exe} ({bin_bytes / (1024*1024):.2f} MiB)...")
 
     startup = measure_startup(exe, args.extra_arg, trials=args.trials)
-    print(f"  Startup median: {startup['median_ms']} ms (trials: {startup['trials_ms']})")
+    print(f"  Startup: median={startup['median_ms']} ms, p95={startup['p95_ms']} ms (trials: {startup['trials_ms']})")
 
     idle = measure_steady_state(
-        exe, "playing-next", args.extra_arg, settle_s=3.0, duration_s=args.duration
+        exe, "playing-next", args.extra_arg, settle_s=args.settle, duration_s=args.duration
     )
     print(
-        f"  Idle (paused): WS={idle['working_set_mib']['median']} MiB, "
-        f"Priv={idle['private_bytes_mib']['median']} MiB, "
-        f"CPU={idle['cpu_percent_total_system']['median']}%, "
-        f"GPU={idle['gpu_engine_percent']['median']}%"
+        f"  Idle (paused): WS={idle['working_set_mib']['median']} MiB (p95 {idle['working_set_mib']['p95']}), "
+        f"TreePriv={idle['process_tree_private_bytes_mib']['median']} MiB, "
+        f"CPU={idle['cpu_percent_total_system']['median']}% (p95 {idle['cpu_percent_total_system']['p95']}%), "
+        f"GPU(per-PID)={idle['gpu_per_pid_percent']['median']} ({idle['gpu_per_pid_percent']['source']})"
     )
 
     playback = measure_steady_state(
         exe,
         "player-bar-spectrum",
         args.extra_arg,
-        settle_s=3.0,
+        settle_s=args.settle,
         duration_s=args.duration,
     )
     print(
-        f"  Playback (demo spectrum): WS={playback['working_set_mib']['median']} MiB, "
-        f"Priv={playback['private_bytes_mib']['median']} MiB, "
-        f"CPU={playback['cpu_percent_total_system']['median']}%, "
-        f"GPU={playback['gpu_engine_percent']['median']}%"
+        f"  Playback (demo spectrum): WS={playback['working_set_mib']['median']} MiB (p95 {playback['working_set_mib']['p95']}), "
+        f"TreePriv={playback['process_tree_private_bytes_mib']['median']} MiB, "
+        f"CPU={playback['cpu_percent_total_system']['median']}% (p95 {playback['cpu_percent_total_system']['p95']}%)"
     )
+
+    soak = None
+    if args.soak_seconds > 0:
+        soak = measure_soak(exe, args.extra_arg, args.soak_seconds)
+        print(
+            f"  Soak ({args.soak_seconds}s): Priv {soak['private_bytes_start_mib']} -> {soak['private_bytes_end_mib']} MiB "
+            f"(delta {soak['private_bytes_delta_mib']:+.2f} MiB), CPU median={soak['cpu_percent_total_system']['median']}%"
+        )
 
     result = {
         "label": args.label,
@@ -402,6 +539,7 @@ def main() -> int:
         "startup": startup,
         "idle": idle,
         "playback_demo": playback,
+        "soak": soak,
     }
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

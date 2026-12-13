@@ -2606,15 +2606,29 @@ mod tests {
             .into(),
         });
 
-        // Wait for async mock transport threads to settle
-        std::thread::sleep(Duration::from_millis(80));
-        assert!(mgr.flush(Duration::from_secs(2)));
-
-        let storage = LocalStorageService::open(
+        // Wait for async mock transport threads to settle (bounded poll for CI/parallel-test load)
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut storage = LocalStorageService::open(
             dir.path().join("extensions_storage.json"),
             512 * 1024,
             4 * 1024 * 1024,
         );
+        while Instant::now() < deadline {
+            assert!(mgr.flush(Duration::from_secs(2)));
+            storage = LocalStorageService::open(
+                dir.path().join("extensions_storage.json"),
+                512 * 1024,
+                4 * 1024 * 1024,
+            );
+            if storage.get("cosmos-test.js", "wiki_denied").is_some()
+                && storage.get("cosmos-test.js", "track_name").is_some()
+                && storage.get("cosmos-test.js", "audio_feat").is_some()
+                && storage.get("cosmos-test.js", "gql_name").is_some()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(
             storage.get("cosmos-test.js", "wiki_denied").as_deref(),
             Some("security:permission-denied")
@@ -2645,13 +2659,21 @@ mod tests {
             ext_id: "cosmos-test.js".into(),
             id: menu_id,
         });
-        std::thread::sleep(Duration::from_millis(80));
-        assert!(mgr.flush(Duration::from_secs(2)));
 
-        assert!(mgr.drain_events().iter().any(|e| matches!(
-            e,
-            ExtensionHostEvent::ShowNotification { message, .. } if message == "WIKI:Hello Wiki"
-        )));
+        let notif_deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_wiki = false;
+        while Instant::now() < notif_deadline {
+            assert!(mgr.flush(Duration::from_secs(2)));
+            if mgr.drain_events().iter().any(|e| matches!(
+                e,
+                ExtensionHostEvent::ShowNotification { message, .. } if message == "WIKI:Hello Wiki"
+            )) {
+                saw_wiki = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saw_wiki, "expected WIKI:Hello Wiki notification");
     }
 
     #[test]

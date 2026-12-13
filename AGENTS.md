@@ -283,11 +283,18 @@ JavaScript extension compatibility layer without replacing Spotifast's native
   `--extensions-dir` overrides in tests and benchmarks.
 - Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
   milestone.
-- Phase 0.1 status: All 6 milestones complete on `exp/phase-0.1-spicetify-compat`
-  (native `src/extensions/` QuickJS-NG host + `src/ui/extensions.rs` generic
-  `egui` integration + 8 unmodified MIT fixtures in
-  `tests/fixtures/spicetify_extensions/` + `tests/spicetify_compat_regression.rs`
-  + 0/1/5/10 scaling benchmarks in `docs/TESTING_AND_BENCHMARKS.md`). Do not
-  add fields to `src/settings.rs` (checked by
+- Phase 0.1 (`phase-0.1-final` @ `f862ace`) and Phase 0.2 are complete on
+  `exp/phase-0.1-spicetify-compat` (`main` untouched at `f2c2d40a`). Phase 0.2
+  adds `src/extensions/cosmos.rs` (capability-scoped `CosmosAsync` + mediated
+  `GraphQL` with DNS/redirect SSRF guards & rate/size caps), per-extension
+  isolated `LocalStorage`, extended `Spicetify.*` APIs (`SettingsSection`,
+  `Platform.{PlayerAPI,PlaybackAPI,LibraryAPI,PlaylistAPI,History}`), a zero-
+  WebView Semantic Virtual DOM bridge, adaptive timer backoff/auto-suspension
+  (`0.065%` median idle CPU at 10 compatible extensions), `notify` hot reload,
+  `--extensions-safe-mode` + crash sentinel, local `.js` installer with
+  explicit User Approval UI, 29 unmodified test fixtures (23 MIT + 6 segregated
+  test-only LGPL-2.1), `tests/spicetify_security_adversarial.rs` (9/9 vectors),
+  and `docs/PHASE_0_2_BENCHMARKS.md` / `docs/USER_TESTING_GUIDE.md`. Do not add
+  fields to `src/settings.rs` (checked by
   `.github/scripts/check-new-settings.py --base main`).
 

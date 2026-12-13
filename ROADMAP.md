@@ -15,19 +15,21 @@ This document tracks the phased plan for introducing reusable, native Spicetify 
 
 ---
 
-## Phase 0.2 — Mediated Web API Proxy & Native Settings Ecosystem *(Recommended Next)*
+## Phase 0.2 — Advanced Native Spicetify Compatibility *(Completed)*
 
-- [ ] **Capability-Scoped `CosmosAsync` / `GraphQL` Proxy**: Route approved Spotify metadata, audio-features, library, and playlist endpoints through Spotifast's existing Rust `ApiClient` on Tokio without ever exposing OAuth bearer tokens to JS.
-- [ ] **Per-Extension Permission Manifest & Consent UI**: Allow users to explicitly grant/revoke network domains (e.g., `*.wikipedia.org`, `api.lrclib.net`) and playback/playlist write scopes in `Dialog::Extensions`, while preserving SSRF IP/DNS blocking in Rust.
-- [ ] **Declarative Settings & Richer Modal Bridge**: Add native `Spicetify.SettingsSection` (`spcr-settings`-compatible) support and structured table/key-value rendering in `PopupModal` (unlocking `songstats`, `wikify`, and extension settings screens cleanly in `egui`).
-- [ ] **Fine-Grained Queue & Library Integration**: Connect `Platform.PlayerAPI.insertIntoQueue` directly to Spotifast's local `Action::PlayNext` (insert-at-head) and live queue/liked-songs synchronization.
-- [ ] **Hot-Reload File Watcher**: Debounced reload of `<dirs.config>/extensions/*.js` on save for rapid extension authoring.
+- [x] **Phase 0.1 Verification & Isolation Hardening**: Audited Phase 0.1 (`docs/PHASE_0_1_VERIFICATION.md`), partitioned `LocalStorage` strictly per extension (`namespaces[ext_id][key]`), replaced `250 ms` idle polling with zero-wakeup `cmd_rx.recv()`, added microtask/Promise storm & event flood caps (`4,096`/turn + `25 ms` deadline + `128` events/turn), and froze dispatch & credential surfaces.
+- [x] **Capability-Scoped `CosmosAsync` & Mediated `GraphQL` (`src/extensions/cosmos.rs`)**: Asynchronous `GET`/`POST`/`PUT`/`DELETE` over allowlisted Spotify Web API paths & explicit external HTTPS permissions, token-bucket rate limits & concurrency caps, `1 MiB` streaming body limit, `10 s` timeout/cancellation, DNS + manual redirect SSRF blocking, zero OAuth token exposure, and honest `403 compat:spotify-dev-mode-restricted` responses.
+- [x] **Extended APIs & Semantic Virtual DOM Bridge (`docs/VIRTUAL_DOM_EVALUATION.md`)**: `Platform.{PlayerAPI,PlaybackAPI,LibraryAPI,PlaylistAPI,History}`, `SettingsSection` (`spcr-settings`), `PopupModal` (`<textarea>`, `<table>`/`.stats-table` -> `egui::Grid`, `.setting-row`), bounded `MutationObserver`, semantic transport/volume/queue anchors, `document.styleSheets` `Palette` reflection, and missing-API diagnostic proxy — zero WebView/Electron.
+- [x] **Adaptive Timer Scheduling, Hot Reload, Safe Mode & Manager UI**: Eliminated idle timer `egui` repaints, added bounded exponential backoff (`<= 30 s`) & optional auto-suspension (`SuspendedIncompatible`), per-extension CPU/Heap telemetry, debounced `notify` hot reload, `--extensions-safe-mode` + boot crash sentinel, and local `.js` installer (`Install .js…`) with explicit User Approval UI.
+- [x] **29-Extension Unmodified Corpus & 9-Vector Adversarial Security Suite**: Verified 29 unmodified extensions (23 MIT + 6 segregated LGPL-2.1 test fixtures; **10 Fully Functional + 5 Partially Functional = 15/29**) and all 9 adversarial security vectors (`docs/COMPATIBILITY_MATRIX.md`, `docs/SECURITY_REVIEW.md`).
+- [x] **0/1/5/10/20 Scaling & Soak Benchmarks + Release Build**: Verified `0.065%` median idle CPU at 10 compatible extensions (`0.000%` over 45 s soak) and `0.051%` median / `0.384%` p95 on the Phase 0.1 10-mixed set (`docs/PHASE_0_2_BENCHMARKS.md`, `docs/USER_TESTING_GUIDE.md`).
 
 ---
 
-## Phase 0.3 — Optional On-Demand WebView Helper for React Custom Apps *(Gated by Benchmarks)*
+## Phase 0.3 — Optional On-Demand WebView Helper & Live Spotify API Mediator *(Future / Gated)*
 
-- [ ] **Separate Opt-In Helper Binary (`spotifast-webview-host`)**: Spawn an isolated system WebView (`WebView2` / `WKWebView` / `WebKitGTK`) child process *only* when a user opens a React Custom App (e.g. `spicetify-marketplace`, `lyrics-plus`), communicating over local authenticated JSON-RPC without credentials.
+- [ ] **Authenticated Live Rust `SpotifyMediatorFn` Wiring**: Wire Spotifast's existing Rust `ApiClient` into `LiveCosmosTransport` for authenticated allowlisted read/write catalog/playlist calls (still never exposing OAuth tokens to JS and honoring Spotify Dev Mode restrictions) plus `reqwest::ClientBuilder::resolve(...)` IP pinning to close the DNS rebinding TOCTOU window.
+- [ ] **Optional Separate Opt-In Helper Binary (`spotifast-webview-host`)**: Spawn an isolated system WebView (`WebView2` / `WKWebView` / `WebKitGTK`) child process *only* when a user opens a React Custom App (e.g. `spicetify-marketplace`, `lyrics-plus`), communicating over local authenticated JSON-RPC without credentials.
 - [ ] **Strict Benchmark Acceptance Gates**:
   - 0 MiB main-process RAM delta and < 5 ms startup delta when no Custom App is open.
   - 100% of helper process RSS reclaimed immediately upon closing the Custom App window.

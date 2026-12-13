@@ -1,4 +1,4 @@
-# Current Project State — Spotifast Phase 0.1 (Native Spicetify Compatibility)
+# Current Project State — Spotifast Phase 0.2 (Advanced Native Spicetify Compatibility)
 
 - **Branch**: `exp/phase-0.1-spicetify-compat`
 - **Upstream Base**: `crmne/spotifast` `main` @ `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17` (`v0.18.0`, MIT)
@@ -63,4 +63,11 @@ All 6 Phase 0.1 milestones are implemented, verified, tagged (`phase-0.1-final`)
   - Expanded `tests/spicetify_compat_regression.rs` (**16/16 passing** in `1.08 s`) with SHA-256 integrity checks across all 29 fixtures and behavioral tests distinguishing **live native tests** (`skipOrPlayLikedSongs`, `seekSong`, `playNext`, `volumePercentage`, `queueTime`, `autoSkipExplicit`, `autoSkipVideo`, `trashbin`, `writeify`, `formatColors`, `keyboardShortcut`, `keyboardShortcutMy`, plus honest diagnostics/backoff/blocking on the remaining 14) from **mock-backed `CosmosAsync` tests** (`wikify`, `songstats`, `featureshuffle`, `playNext` album GraphQL).
   - Updated `docs/COMPATIBILITY_MATRIX.md` with the 5-tier classification across all 29 extensions (**10 Fully Functional + 5 Partially Functional = 15/29 [51.7%]**, up from 2/8 in Phase 0.1).
   - Implemented `tests/spicetify_security_adversarial.rs` (**9/9 passing** in `0.39 s`) covering all 9 threat vectors; discovered and fixed 3 real security gaps (unhandled-rejection Promise storm budget enforcement, `sanitize_extension_id` path-segment isolation, and interactive repeat-fault quarantine escalation) and documented in-process sandbox boundaries in `docs/SECURITY_REVIEW.md`.
-- [ ] **Phase 0.2 Milestone 6 — 0/1/5/10/20 Scaling & Soak Benchmarks, User Testing Guide & Final Docs**
+- [x] **Phase 0.2 Milestone 6 — 0/1/5/10/20 Scaling & Soak Benchmarks, User Testing Guide & Final Docs**
+  - Built release executable `target/release/spotifast.exe` (`43,494,400` bytes / `41.48 MiB`, `+1.93 MiB` vs unmodified `39.55 MiB`) and verified `--features extensions` and `--features demo` checks with zero warnings in extension code.
+  - Upgraded `tools/benchmark_spotifast.py` (median & p95, `CreateToolhelp32Snapshot` process-tree memory, strict per-PID GPU PDH reporting without system-wide fallback, and 45 s soak test) and ran all 9 comparative scenarios (`docs/benchmarks/phase_0_2_benchmarks.json`, `docs/PHASE_0_2_BENCHMARKS.md`): **10 compatible extensions achieved `0.065%` median idle CPU** (`0.000%` over 45 s soak, `+0.68 MiB` private delta, 1 OS process) — **7.7× below the 0.5% target**; Phase 0.1's 10-mixed set dropped **8.5×** from `0.435%` to `0.051%` median idle CPU (`0.384%` p95).
+  - Published `docs/USER_TESTING_GUIDE.md` and synchronized `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, and `docs/CURRENT_STATE.md`.
+  - Verified full test suites (`1,957 passed` in `--lib` with only the pre-existing sandbox Explorer COM `thumbbar::win::tests::the_vtable_offsets_match_the_object_explorer_hands_over` `E_NOTIMPL` failure, `15/15` extension unit tests, `16/16` compatibility regression tests, `9/9` adversarial security tests) and all 3 upstream CI scripts (`check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
+
+## Phase 0.2 Status: Complete
+All 6 Phase 0.2 milestones are implemented, verified, benchmarked, and documented on `exp/phase-0.1-spicetify-compat` with `phase-0.1-final` preserved at `f862ace` and upstream `main` untouched at `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`.

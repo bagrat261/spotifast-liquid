@@ -198,51 +198,61 @@ remains the fallback.
 Sonos speakers use the Spotify Connect session for playback control. Enable
 local playback first, then select the speaker in the device picker.
 
-## Experimental Fork — Phase 0.1 Native Spicetify Compatibility
+## Experimental Fork — Phase 0.1 & Phase 0.2 Native Spicetify Compatibility
 
-> **Status & Compliance Notice**: This branch (`exp/phase-0.1-spicetify-compat`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`) is an **experimental research prototype** for native Spicetify extension compatibility. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and integration compliance review. It contains zero proprietary Spotify code or assets, zero ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
+> **Status & Compliance Notice**: This branch (`exp/phase-0.1-spicetify-compat`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, Phase 0.1 preserved at tag `phase-0.1-final` @ `f862ace`) is an **experimental research prototype** for native Spicetify extension compatibility. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and integration compliance review. It contains zero proprietary Spotify code or assets, zero ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
 
 ### What Was Added (Preserving Native Spotifast)
 
-Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, lyrics, equalizer, and Spotify Connect remain intact and unmodified. Behind the optional Cargo feature `extensions` (enabled by default), Phase 0.1 adds:
+Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, lyrics, equalizer, and Spotify Connect remain intact and unmodified. Behind the optional Cargo feature `extensions` (enabled by default, zero Chromium/WebView/Electron), Phase 0.2 delivers:
 
-- **Sandboxed QuickJS-NG Runtime (`src/extensions/`)**: Each enabled `.js` extension runs in its own isolated `rquickjs 0.15` `Runtime` and `Context` on a dedicated background thread (`spotifast-ext-host`) with hard limits (`8 MiB` heap, `512 KiB` stack, `50 ms` sync execution deadline + 3-strike quarantine, `64` timers >= `10 ms`, `2 MiB`/`8 MiB` `LocalStorage` quota, zero filesystem/shell/process globals, hard credential traps `[security:credential-access-denied]`, and deny-by-default SSRF network policy).
-- **Initial Spicetify-Compatible API**: `Spicetify.Player` (modern `.data.item` & legacy `.data.track` + events + transport/volume/seek), `Queue` & `addToQueue`, `URI`, `LocalStorage`, `Menu`, `ContextMenu` / `ContextMenuV2`, `Topbar.Button`, `Playbar.{Button, Widget}`, `PopupModal` (text + generic virtual-DOM form widgets), `showNotification`, `Mousetrap` / `Keyboard`, `Locale`, `SVGIcons`, `Events`, and safe `Platform` subset.
-- **Generic Native `egui` Integration (`src/ui/extensions.rs`)**: Renders extension buttons, Account Menu entries, right-click Context Menu items, `PopupModal` dialogs, global shortcuts, and an interactive **Extensions Manager** (`Account Menu -> Extensions`) with zero layout impact when 0 extensions are enabled.
+- **Hardened Sandboxed QuickJS-NG Runtime (`src/extensions/`)**: Isolated `rquickjs 0.15` `Runtime` + `Context` per extension on `spotifast-ext-host`, strict per-extension `LocalStorage` partitioning (`namespaces[ext_id][key]`), `8 MiB` heap / `512 KiB` stack / `50 ms` sync / `25 ms` & `4,096`-callback microtask limits, `128` events/turn cap, `64` timers >= `10 ms`, frozen dispatch & credential traps, adaptive missing-DOM exponential backoff (`<= 30 s`), and optional auto-suspension (`SuspendedIncompatible`).
+- **Capability-Scoped `CosmosAsync` & Mediated `GraphQL` (`src/extensions/cosmos.rs`)**: Async `GET`/`POST`/`PUT`/`DELETE` over an explicit Spotify Web API allowlist + per-extension external HTTPS consent (`net:https:<host>`), token-bucket rate limits & concurrency caps, `1 MiB` response cap, `10 s` timeout & unload cancellation, DNS + manual HTTP redirect SSRF protection (blocking private/loopback/IPv6-mapped/metadata & internal `spclient` hosts), zero OAuth token access, and honest `403 compat:spotify-dev-mode-restricted` handling for deprecated endpoints.
+- **Extended `Spicetify.*` APIs & Semantic Virtual DOM Bridge (`src/extensions/bootstrap.js`, `src/ui/`)**: Full `Platform.{PlayerAPI,PlaybackAPI,LibraryAPI,PlaylistAPI,History,ClipboardAPI}`, `SettingsSection` (`spcr-settings`), `PopupModal` (`<textarea>`, `<table>`/`.stats-table` -> `egui::Grid`, `.setting-row` toggles), semantic native UI anchors (`[data-testid="control-button-skip-back"]`, `.main-nowPlayingBar-volumeBar` -> playbar status, `#queue-panel`/`--queue-remaining` -> Queue header badge, `document.styleSheets` `Palette` reflection), bounded `MutationObserver`, and missing-API diagnostic proxy.
+- **Native Extensions Manager (`Dialog::Extensions`)**: Global enable switch, Safe Mode (`--extensions-safe-mode` + crash-recovery boot sentinel), Auto-suspend incompatible toggle, debounced `notify` hot reload, local `.js` installation (`Install .js…`) with explicit User Approval preview card, per-extension permissions & `SettingsSection` controls, CPU/Heap metrics, and one-click Copy Diagnostics.
 
-### CLI Usage (Demo & Extension Testing)
+### CLI Usage (Demo, Safe Mode & Testing)
 
 ```sh
-# Launch Spotifast in offline demo mode with an isolated extensions directory
-cargo run --no-default-features --features extensions,demo -- --demo --extensions-dir /path/to/extensions
+# Launch release executable in demo mode with an isolated extensions directory
+./target/release/spotifast.exe --demo --extensions-dir ./tests/fixtures/spicetify_extensions
 
-# Disable the extension host completely
-cargo run --no-default-features --features extensions,demo -- --demo --disable-extensions
+# Launch in Safe Mode (discover extensions without executing JS)
+./target/release/spotifast.exe --demo --extensions-safe-mode
 
-# Run automated unmodified Spicetify compatibility regression tests
+# Disable the extension host completely for this session
+./target/release/spotifast.exe --demo --disable-extensions
+
+# Run automated compatibility (29 unmodified extensions) & adversarial security (9 vectors) suites
 cargo test --no-default-features --features extensions,demo --test spicetify_compat_regression
+cargo test --no-default-features --features extensions,demo --test spicetify_security_adversarial
 ```
 
-### Measured Performance Summary (Windows x86_64 Release Demo)
+### Measured Performance Summary (Windows x86_64 Release Demo — Median / p95)
 
-| Configuration | Binary Size | Startup Median | Idle WS / Priv | Idle CPU | Playback WS / Priv |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Unmodified Spotifast `v0.18.0` | `39.55 MiB` | `566.34 ms` | `113.43 / 111.90 MiB` | `0.000%` | `117.85 / 115.08 MiB` |
-| Phase 0.1 (`0` extensions) | `41.17 MiB` (`+1.62 MiB`) | `432.19 ms` | `113.13 / 113.65 MiB` | `0.000%` | `117.35 / 113.38 MiB` |
-| Phase 0.1 (`1` extension) | `41.17 MiB` | `515.29 ms` | `119.99 / 112.18 MiB` | `0.033%` | `120.67 / 115.23 MiB` |
-| Phase 0.1 (`5` extensions) | `41.17 MiB` | `424.27 ms` | `123.50 / 122.95 MiB` | `0.130%` | `125.01 / 120.22 MiB` |
-| Phase 0.1 (`10` extensions) | `41.17 MiB` | `488.25 ms` | `127.92 / 122.11 MiB` | `1.074%` | `127.52 / 124.42 MiB` |
+| Configuration | Binary Size | Startup Median / p95 | Idle WS Median | Idle Tree Priv | Idle CPU Median / p95 | Demo Playback CPU Median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unmodified Spotifast `v0.18.0` | `39.55 MiB` | `438.36 / 759.99 ms` | `113.67 MiB` | `117.87 MiB` | `0.000% / 0.000%` | `0.308%` |
+| Phase 0.1 (`f862ace`, 10 mixed ext) | `41.17 MiB` | `436.09 / 442.16 ms` | `127.55 MiB` | `125.00 MiB` | `0.435% / 0.972%` | `0.633%` |
+| Phase 0.2 (`0` extensions) | `41.48 MiB` | `444.79 / 687.17 ms` | `114.52 MiB` | `115.70 MiB` | `0.000% / 0.000%` | `0.325%` |
+| Phase 0.2 (`1` extension) | `41.48 MiB` | `468.06 / 508.14 ms` | `121.23 MiB` | `117.10 MiB` | `0.000% / 0.751%` | `0.395%` |
+| Phase 0.2 (`5` compatible ext) | `41.48 MiB` | `455.53 / 470.46 ms` | `125.08 MiB` | `120.69 MiB` | `0.000% / 0.628%` | `0.390%` |
+| Phase 0.2 (`10` compatible ext) | `41.48 MiB` | `450.40 / 485.62 ms` | `130.63 MiB` | `124.65 MiB` | **`0.065%`** `/ 0.667%` | `0.390%` |
+| Phase 0.2 (`10` mixed — Phase 0.1 set) | `41.48 MiB` | `461.33 / 477.79 ms` | `130.53 MiB` | `125.96 MiB` | **`0.051%` / `0.384%`** | `0.515%` |
+| Phase 0.2 (`20` extensions) | `41.48 MiB` | `525.31 / 666.20 ms` | `139.79 MiB` | `136.10 MiB` | `0.065% / 0.586%` | `0.130%` |
 
-### Phase 0.1 Technical Documentation
+*(45 s soak test with 10 compatible extensions: `+0.68 MiB` private delta, `0.000%` median CPU, 1 OS process in tree.)*
 
+### Technical Documentation (Phase 0.1 & Phase 0.2)
+
+- [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) — Manual launch, Safe Mode, local `.js` installation & log collection
+- [`docs/PHASE_0_2_BENCHMARKS.md`](docs/PHASE_0_2_BENCHMARKS.md) — Phase 0.2 side-by-side scaling (0/1/5/10/20) & 45 s soak benchmarks (`docs/benchmarks/phase_0_2_benchmarks.json`)
+- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 29 unmodified Spicetify extensions behavioral verification & 5-tier classification
+- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) — 9-vector adversarial security review & in-process sandboxing boundaries
+- [`docs/VIRTUAL_DOM_EVALUATION.md`](docs/VIRTUAL_DOM_EVALUATION.md) — Semantic Virtual DOM bridge evaluation (zero WebView)
+- [`docs/PHASE_0_1_VERIFICATION.md`](docs/PHASE_0_1_VERIFICATION.md) — Phase 0.1 audit & isolation hardening findings
 - [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) — Milestone progress ledger
-- [`docs/BASELINE_BENCHMARKS.md`](docs/BASELINE_BENCHMARKS.md) — Unmodified `v0.18.0` baseline telemetry
-- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 36-extension dependency audit & compatibility tiers
-- [`docs/JS_ENGINE_EVALUATION.md`](docs/JS_ENGINE_EVALUATION.md) — Embedded JavaScript engine comparison (`rquickjs` vs alternatives)
-- [`docs/EXTENSION_RUNTIME_ARCHITECTURE.md`](docs/EXTENSION_RUNTIME_ARCHITECTURE.md) — Threading, sandboxing, and native `egui` bridge architecture
-- [`docs/WEBVIEW_EVALUATION.md`](docs/WEBVIEW_EVALUATION.md) — Optional on-demand system WebView vs web main UI analysis
-- [`docs/ARCHITECTURE_RECOMMENDATION.md`](docs/ARCHITECTURE_RECOMMENDATION.md) — Phase 0.2 / 0.3 architectural recommendation
-- [`docs/TESTING_AND_BENCHMARKS.md`](docs/TESTING_AND_BENCHMARKS.md) — Unmodified extension results & 0/1/5/10 scaling benchmarks
+- [`docs/EXTENSION_RUNTIME_ARCHITECTURE.md`](docs/EXTENSION_RUNTIME_ARCHITECTURE.md) · [`docs/JS_ENGINE_EVALUATION.md`](docs/JS_ENGINE_EVALUATION.md) · [`docs/WEBVIEW_EVALUATION.md`](docs/WEBVIEW_EVALUATION.md) · [`docs/ARCHITECTURE_RECOMMENDATION.md`](docs/ARCHITECTURE_RECOMMENDATION.md)
 - [`ROADMAP.md`](ROADMAP.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) · [`AGENTS.md`](AGENTS.md) · [`GEMINI.md`](GEMINI.md)
 
 ## Acknowledgements

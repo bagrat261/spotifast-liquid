@@ -39,9 +39,17 @@ cargo test --offline --no-default-features --features extensions,demo --lib
 cargo build --offline --release --no-default-features --features extensions,demo
 ```
 
-## Phase 0.1 Completion Snapshot
+## Phase 0.2 Completion Snapshot
 
-- **Milestones 1–6**: Complete on `exp/phase-0.1-spicetify-compat` (`main` untouched at `f2c2d40a`).
-- **Key modules**: `src/extensions/{mod,host,security,storage}.rs`, `src/extensions/bootstrap.js`, `src/ui/extensions.rs`.
-- **Regression suite**: `tests/spicetify_compat_regression.rs` (8 unmodified MIT Spicetify fixtures in `tests/fixtures/spicetify_extensions/` + external official `spicetify/cli` smoke test).
-- **Measured footprint**: `+1.62 MiB` release binary delta (`41.17 MiB` vs `39.55 MiB`), `505.6 KiB` avg QuickJS heap per extension, `0.000%` idle CPU at 0 extensions, `+14.49 MiB` WS (`+10.21 MiB` Private) at 10 extensions (`docs/TESTING_AND_BENCHMARKS.md`).
+- **Phase 0.1 (`phase-0.1-final` @ `f862ace`) + Phase 0.2 (Milestones 2.1–2.6)**: Complete on `exp/phase-0.1-spicetify-compat` (`main` untouched at `f2c2d40a`, zero new Cargo dependencies beyond Phase 0.1's `rquickjs`).
+- **Key modules**: `src/extensions/{mod,host,cosmos,security,storage}.rs`, `src/extensions/bootstrap.js`, `src/ui/extensions.rs`, `src/ui/{player_bar,queue}.rs`.
+- **Automated test suites**:
+  - `--lib extensions`: **15/15 passing**
+  - `--test spicetify_compat_regression`: **16/16 passing** across **29 unmodified upstream extensions** (23 MIT + 6 segregated LGPL-2.1 test-only fixtures; 10 Fully Functional + 5 Partially Functional = 15/29)
+  - `--test spicetify_security_adversarial`: **9/9 threat vectors passing** (`docs/SECURITY_REVIEW.md`)
+- **Measured Phase 0.2 release footprint (`target/release/spotifast.exe`, `41.48 MiB`, `+1.93 MiB` vs unmodified `39.55 MiB`)**:
+  - `0` extensions: `444.79 ms` startup, `114.52 MiB` WS, `0.000%` idle CPU
+  - `10` compatible extensions: `450.40 ms` startup, `130.63 MiB` WS (`+1.61 MiB`/ext), **`0.065%` median idle CPU** (`0.000%` over 45 s soak, `+0.68 MiB` private delta, 1 OS process)
+  - `10` mixed extensions (Phase 0.1 set): `0.051%` median / `0.384%` p95 idle CPU (**8.5× reduction** vs Phase 0.1's `0.435%` / `0.972%`)
+  - `20` extensions: `525.31 ms` startup, `139.79 MiB` WS (`+1.26 MiB`/ext), `0.065%` median idle CPU (`docs/PHASE_0_2_BENCHMARKS.md`)
+- **User testing**: `docs/USER_TESTING_GUIDE.md` documents exact executable path, `--demo`, `--extensions-dir`, `--extensions-safe-mode`, `--disable-extensions`, local `.js` approval flow, and diagnostic log export.
