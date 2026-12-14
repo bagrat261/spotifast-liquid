@@ -1139,6 +1139,8 @@ pub enum Dialog {
     LiquidGlass,
     /// Native Phase 0.4 lyrics synchronization editor (line/word timing, tap-to-sync, export).
     LyricsEditor,
+    /// Native Phase 0.4 Theme Manager (Original, Liquid Glass Dark/OLED/Light, custom schemes, import/export).
+    ThemeManager,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

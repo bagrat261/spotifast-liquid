@@ -182,6 +182,8 @@ impl LiquidGlassPrefs {
 pub struct ExperimentalUiPrefs {
     pub lyrics: AdvancedLyricsPrefs,
     pub liquid_glass: LiquidGlassPrefs,
+    /// User-saved custom color schemes from the Native Theme Manager.
+    pub saved_themes: Vec<crate::theme_import::SavedThemeScheme>,
 }
 
 impl ExperimentalUiPrefs {

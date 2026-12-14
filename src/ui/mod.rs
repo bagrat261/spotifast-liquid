@@ -30,6 +30,7 @@ pub mod show;
 pub mod sidebar;
 pub mod skin_cards;
 mod soloist;
+pub mod theme_manager;
 pub mod topbar;
 mod update;
 pub mod widgets;

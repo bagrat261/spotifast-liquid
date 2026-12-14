@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use egui::Color32;
+use serde::{Deserialize, Serialize};
 
+use crate::experimental_prefs::{LiquidGlassPrefs, LiquidGlassVariant};
 use crate::theme::Palette;
 
 /// Maximum theme file size accepted for local import (2 MiB).
@@ -456,6 +458,166 @@ fn looks_like_webpack_hash_selector(line: &str) -> bool {
 
 fn relative_luma(c: Color32) -> f32 {
     (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0
+}
+
+/// Reusable saved or built-in custom theme scheme for the Native Theme Manager.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedThemeScheme {
+    pub name: String,
+    pub palette: Palette,
+    pub liquid_glass: bool,
+    pub variant: LiquidGlassVariant,
+    pub transparency: f32,
+    pub corner_radius: f32,
+    pub blur_strength: f32,
+}
+
+/// Four clean-room MIT curated color schemes shipped with the Native Theme Manager.
+pub fn builtin_custom_schemes() -> Vec<SavedThemeScheme> {
+    let mut emerald = Palette::dark();
+    emerald.accent = Color32::from_rgb(0x1E, 0xD7, 0x60);
+    emerald.accent_hover = Color32::from_rgb(0x3B, 0xE4, 0x77);
+    emerald.window = Color32::from_rgb(0x0B, 0x12, 0x10);
+    emerald.panel = Color32::from_rgb(0x10, 0x1A, 0x17);
+
+    let mut aurora = Palette::dark();
+    aurora.accent = Color32::from_rgb(0xA8, 0x55, 0xF7);
+    aurora.accent_hover = Color32::from_rgb(0xC0, 0x84, 0xFC);
+    aurora.window = Color32::from_rgb(0x0F, 0x0D, 0x1A);
+    aurora.panel = Color32::from_rgb(0x17, 0x14, 0x26);
+
+    let mut nordic = Palette::dark();
+    nordic.accent = Color32::from_rgb(0x88, 0xC0, 0xD0);
+    nordic.accent_hover = Color32::from_rgb(0x8F, 0xBC, 0xBB);
+    nordic.window = Color32::from_rgb(0x2E, 0x34, 0x40);
+    nordic.panel = Color32::from_rgb(0x24, 0x29, 0x33);
+    nordic.surface = Color32::from_rgb(0x3B, 0x42, 0x52);
+
+    let mut frost = Palette::light();
+    frost.accent = Color32::from_rgb(0x02, 0x84, 0xC7);
+    frost.accent_hover = Color32::from_rgb(0x03, 0x69, 0xA1);
+    frost.window = Color32::from_rgb(0xF1, 0xF5, 0xF9);
+    frost.panel = Color32::from_rgb(0xE2, 0xE8, 0xF0);
+
+    vec![
+        SavedThemeScheme {
+            name: "Midnight Emerald".into(),
+            palette: emerald,
+            liquid_glass: true,
+            variant: LiquidGlassVariant::Dark,
+            transparency: 0.72,
+            corner_radius: 16.0,
+            blur_strength: 0.65,
+        },
+        SavedThemeScheme {
+            name: "Aurora Violet".into(),
+            palette: aurora,
+            liquid_glass: true,
+            variant: LiquidGlassVariant::Oled,
+            transparency: 0.78,
+            corner_radius: 18.0,
+            blur_strength: 0.72,
+        },
+        SavedThemeScheme {
+            name: "Nordic Slate".into(),
+            palette: nordic,
+            liquid_glass: true,
+            variant: LiquidGlassVariant::Dark,
+            transparency: 0.76,
+            corner_radius: 14.0,
+            blur_strength: 0.60,
+        },
+        SavedThemeScheme {
+            name: "Daylight Frost".into(),
+            palette: frost,
+            liquid_glass: true,
+            variant: LiquidGlassVariant::Light,
+            transparency: 0.74,
+            corner_radius: 16.0,
+            blur_strength: 0.68,
+        },
+    ]
+}
+
+fn hex6(c: Color32) -> String {
+    format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+/// Exports the active Spotifast theme & palette as a Spicetify-compatible `color.ini`.
+pub fn export_spicetify_color_ini(scheme_name: &str, palette: &Palette, lg: &LiquidGlassPrefs) -> String {
+    let clean_name: String = scheme_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == ' ')
+        .collect();
+    let header = if clean_name.trim().is_empty() {
+        "SpotifastCustom"
+    } else {
+        clean_name.trim()
+    };
+    format!(
+        "; Exported by Spotifast Native Theme Manager (MIT clean-room)\n\
+         ; Liquid Glass native parameters: enabled={}, variant={:?}, opacity={:.2}, radius={:.0}px, frost={:.2}\n\
+         [{header}]\n\
+         text               = {}\n\
+         subtext            = {}\n\
+         main               = {}\n\
+         sidebar            = {}\n\
+         player             = {}\n\
+         card               = {}\n\
+         shadow             = {}\n\
+         selected-row       = {}\n\
+         button             = {}\n\
+         button-active      = {}\n\
+         button-disabled    = {}\n\
+         notification       = {}\n\
+         notification-error = {}\n",
+        lg.enabled,
+        lg.variant,
+        lg.transparency,
+        lg.corner_radius,
+        lg.blur_strength,
+        hex6(palette.text),
+        hex6(palette.secondary),
+        hex6(palette.window),
+        hex6(palette.panel),
+        hex6(palette.panel),
+        hex6(palette.surface),
+        hex6(palette.shadow),
+        hex6(palette.surface_active),
+        hex6(palette.accent),
+        hex6(palette.accent_hover),
+        hex6(palette.dim),
+        hex6(palette.overlay),
+        hex6(palette.danger),
+    )
+}
+
+/// Exports the active theme as a full Spotifast JSON theme preset.
+pub fn export_spotifast_theme_json(
+    name: &str,
+    palette: &Palette,
+    lg: &LiquidGlassPrefs,
+) -> Result<String, String> {
+    let scheme = SavedThemeScheme {
+        name: name.to_string(),
+        palette: *palette,
+        liquid_glass: lg.enabled,
+        variant: lg.variant,
+        transparency: lg.transparency,
+        corner_radius: lg.corner_radius,
+        blur_strength: lg.blur_strength,
+    };
+    serde_json::to_string_pretty(&scheme).map_err(|e| format!("Failed to serialize theme JSON: {e}"))
+}
+
+/// Parses a Spotifast JSON theme preset exported by `export_spotifast_theme_json`.
+pub fn import_spotifast_theme_json(content: &str) -> Result<SavedThemeScheme, String> {
+    let mut scheme: SavedThemeScheme = serde_json::from_str(content)
+        .map_err(|e| format!("Invalid Spotifast theme JSON: {e}"))?;
+    scheme.transparency = scheme.transparency.clamp(0.35, 0.92);
+    scheme.corner_radius = scheme.corner_radius.clamp(4.0, 28.0);
+    scheme.blur_strength = scheme.blur_strength.clamp(0.0, 1.0);
+    Ok(scheme)
 }
 
 #[cfg(test)]

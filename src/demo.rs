@@ -1488,7 +1488,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 Page::Show(id) => app.show_pages.get_mut(&id).unwrap().show = Loadable::Loading,
                 _ => {}
             },
-            "liquid-glass-dark" | "liquid-glass-oled" | "liquid-glass-light" | "liquid-glass-dialog" => {
+            "liquid-glass-dark" | "liquid-glass-oled" | "liquid-glass-light" | "liquid-glass-dialog" | "theme-manager" => {
                 app.exp_prefs.liquid_glass.enabled = true;
                 app.exp_prefs.liquid_glass.variant = match surface {
                     "liquid-glass-light" => crate::experimental_prefs::LiquidGlassVariant::Light,
@@ -1509,6 +1509,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 );
                 if surface == "liquid-glass-dialog" {
                     app.dialog = Some(Dialog::LiquidGlass);
+                } else if surface == "theme-manager" {
+                    app.theme_manager_snapshot = Some(app.exp_prefs.liquid_glass.clone());
+                    app.dialog = Some(Dialog::ThemeManager);
                 }
             }
             "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" | "lyrics-editor" => {

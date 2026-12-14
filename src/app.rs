@@ -803,6 +803,12 @@ pub struct App {
     pending_theme_import: Option<
         std::sync::mpsc::Receiver<Result<crate::theme_import::ImportedThemeBundle, String>>,
     >,
+    /// Live-preview rollback snapshot captured when opening `Dialog::ThemeManager`.
+    pub theme_manager_snapshot: Option<crate::experimental_prefs::LiquidGlassPrefs>,
+    /// Draft scheme name text field inside `Dialog::ThemeManager`.
+    pub theme_manager_new_name: String,
+    /// Off-UI-thread receiver for theme export (`color.ini` / `theme.json`).
+    pending_theme_export: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Optional benchmark frame-time recorder path (`--bench-frame-times`).
     pub frame_time_log_path: Option<std::path::PathBuf>,
     frame_times_ms: Vec<f64>,
@@ -1589,6 +1595,9 @@ impl App {
             lyrics_editor: None,
             pending_lyrics_export: None,
             pending_theme_import: None,
+            theme_manager_snapshot: None,
+            theme_manager_new_name: String::new(),
+            pending_theme_export: None,
             frame_time_log_path: None,
             frame_times_ms: Vec::new(),
             last_frame_instant: None,
@@ -3665,6 +3674,55 @@ impl App {
         });
     }
 
+    /// Exports the active theme as either a Spicetify `color.ini` or Spotifast JSON preset off the UI thread.
+    pub fn export_active_theme(&mut self, as_json: bool, ctx: &egui::Context) {
+        let name = self
+            .exp_prefs
+            .liquid_glass
+            .imported_theme_name
+            .clone()
+            .unwrap_or_else(|| "SpotifastTheme".to_string());
+        let pal = self
+            .exp_prefs
+            .liquid_glass
+            .imported_palette
+            .unwrap_or(self.palette);
+        let lg = self.exp_prefs.liquid_glass.clone();
+        let (content, default_file, filter_label, ext) = if as_json {
+            match crate::theme_import::export_spotifast_theme_json(&name, &pal, &lg) {
+                Ok(json) => (json, format!("{name}.json"), "Spotifast Theme JSON", "json"),
+                Err(err) => {
+                    self.toast_error(err);
+                    return;
+                }
+            }
+        } else {
+            (
+                crate::theme_import::export_spicetify_color_ini(&name, &pal, &lg),
+                "color.ini".to_string(),
+                "Spicetify color.ini",
+                "ini",
+            )
+        };
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_theme_export = Some(rx);
+        std::thread::spawn(move || {
+            let chosen = rfd::FileDialog::new()
+                .set_title("Export Theme")
+                .set_file_name(&default_file)
+                .add_filter(filter_label, &[ext])
+                .save_file();
+            if let Some(path) = chosen {
+                let res = std::fs::write(&path, content)
+                    .map(|_| format!("Exported theme to {}", path.display()))
+                    .map_err(|e| format!("Failed to export theme: {e}"));
+                let _ = tx.send(res);
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
     /// Opens a native file dialog off the UI thread to import a Spicetify `color.ini`
     /// or `user.css` theme file.
     pub fn pick_and_import_spicetify_theme(&mut self, ctx: &egui::Context) {
@@ -3736,6 +3794,22 @@ impl App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.pending_lyrics_import = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.pending_theme_export {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.pending_theme_export = None;
+                    self.toast(msg);
+                }
+                Ok(Err(err)) => {
+                    self.pending_theme_export = None;
+                    self.toast_error(err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_theme_export = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }

@@ -32,7 +32,7 @@ pub fn effective_palette_from_base(
     base: Palette,
 ) -> Palette {
     if !lg.enabled {
-        return base;
+        return lg.imported_palette.unwrap_or(base);
     }
     let dark = lg.is_dark(base.dark);
     let mut p = if let Some(imported) = lg.imported_palette {
