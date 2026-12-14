@@ -77,117 +77,128 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             // --- 1. Core Built-In Presets ---
             card(ui, &palette, "Built-In Appearances (Live Preview)", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let is_orig = !app.exp_prefs.liquid_glass.enabled
-                        && app.exp_prefs.liquid_glass.imported_palette.is_none();
-                    if preset_tile(
-                        ui,
-                        &palette,
-                        "Original Spotifast",
-                        "Untouched native look",
-                        [
-                            Color32::from_rgb(0x12, 0x12, 0x12),
-                            Color32::from_rgb(0x1E, 0xD7, 0x60),
-                        ],
-                        is_orig,
-                    ) {
-                        app.exp_prefs.liquid_glass.enabled = false;
-                        app.exp_prefs.liquid_glass.imported_theme_name = None;
-                        app.exp_prefs.liquid_glass.imported_palette = None;
-                        app.exp_prefs.liquid_glass.imported_diagnostics.clear();
-                        changed = true;
-                    }
+                egui::Grid::new("theme-manager-builtin-grid")
+                    .num_columns(4)
+                    .spacing([10.0, 10.0])
+                    .show(ui, |ui| {
+                        let is_orig = !app.exp_prefs.liquid_glass.enabled
+                            && app.exp_prefs.liquid_glass.imported_palette.is_none();
+                        if preset_tile(
+                            ui,
+                            &palette,
+                            "Original Spotifast",
+                            "Untouched native look",
+                            [
+                                Color32::from_rgb(0x12, 0x12, 0x12),
+                                Color32::from_rgb(0x1E, 0xD7, 0x60),
+                            ],
+                            is_orig,
+                        ) {
+                            app.exp_prefs.liquid_glass.enabled = false;
+                            app.exp_prefs.liquid_glass.imported_theme_name = None;
+                            app.exp_prefs.liquid_glass.imported_palette = None;
+                            app.exp_prefs.liquid_glass.imported_diagnostics.clear();
+                            changed = true;
+                        }
 
-                    let is_dark = app.exp_prefs.liquid_glass.enabled
-                        && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Dark
-                        && app.exp_prefs.liquid_glass.imported_palette.is_none();
-                    if preset_tile(
-                        ui,
-                        &palette,
-                        "Liquid Glass Dark",
-                        "Frosted obsidian + GPU glow",
-                        [
-                            Color32::from_rgb(0x12, 0x18, 0x26),
-                            Color32::from_rgb(0x38, 0xBD, 0xF8),
-                        ],
-                        is_dark,
-                    ) {
-                        app.exp_prefs.liquid_glass.enabled = true;
-                        app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Dark;
-                        app.exp_prefs.liquid_glass.imported_palette = None;
-                        app.exp_prefs.liquid_glass.imported_theme_name = None;
-                        changed = true;
-                    }
+                        let is_dark = app.exp_prefs.liquid_glass.enabled
+                            && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Dark
+                            && app.exp_prefs.liquid_glass.imported_palette.is_none();
+                        if preset_tile(
+                            ui,
+                            &palette,
+                            "Liquid Glass Dark",
+                            "Frosted obsidian + glow",
+                            [
+                                Color32::from_rgb(0x12, 0x18, 0x26),
+                                Color32::from_rgb(0x38, 0xBD, 0xF8),
+                            ],
+                            is_dark,
+                        ) {
+                            app.exp_prefs.liquid_glass.enabled = true;
+                            app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Dark;
+                            app.exp_prefs.liquid_glass.imported_palette = None;
+                            app.exp_prefs.liquid_glass.imported_theme_name = None;
+                            changed = true;
+                        }
 
-                    let is_oled = app.exp_prefs.liquid_glass.enabled
-                        && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Oled
-                        && app.exp_prefs.liquid_glass.imported_palette.is_none();
-                    if preset_tile(
-                        ui,
-                        &palette,
-                        "Liquid Glass OLED",
-                        "True #000000 black + aurora",
-                        [
-                            Color32::BLACK,
-                            Color32::from_rgb(0xA8, 0x55, 0xF7),
-                        ],
-                        is_oled,
-                    ) {
-                        app.exp_prefs.liquid_glass.enabled = true;
-                        app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Oled;
-                        app.exp_prefs.liquid_glass.imported_palette = None;
-                        app.exp_prefs.liquid_glass.imported_theme_name = None;
-                        changed = true;
-                    }
+                        let is_oled = app.exp_prefs.liquid_glass.enabled
+                            && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Oled
+                            && app.exp_prefs.liquid_glass.imported_palette.is_none();
+                        if preset_tile(
+                            ui,
+                            &palette,
+                            "Liquid Glass OLED",
+                            "True #000000 + aurora",
+                            [
+                                Color32::BLACK,
+                                Color32::from_rgb(0xA8, 0x55, 0xF7),
+                            ],
+                            is_oled,
+                        ) {
+                            app.exp_prefs.liquid_glass.enabled = true;
+                            app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Oled;
+                            app.exp_prefs.liquid_glass.imported_palette = None;
+                            app.exp_prefs.liquid_glass.imported_theme_name = None;
+                            changed = true;
+                        }
 
-                    let is_light = app.exp_prefs.liquid_glass.enabled
-                        && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Light
-                        && app.exp_prefs.liquid_glass.imported_palette.is_none();
-                    if preset_tile(
-                        ui,
-                        &palette,
-                        "Liquid Glass Light",
-                        "Luminous airy frosted glass",
-                        [
-                            Color32::from_rgb(0xF1, 0xF5, 0xF9),
-                            Color32::from_rgb(0x02, 0x84, 0xC7),
-                        ],
-                        is_light,
-                    ) {
-                        app.exp_prefs.liquid_glass.enabled = true;
-                        app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Light;
-                        app.exp_prefs.liquid_glass.imported_palette = None;
-                        app.exp_prefs.liquid_glass.imported_theme_name = None;
-                        changed = true;
-                    }
-                });
+                        let is_light = app.exp_prefs.liquid_glass.enabled
+                            && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Light
+                            && app.exp_prefs.liquid_glass.imported_palette.is_none();
+                        if preset_tile(
+                            ui,
+                            &palette,
+                            "Liquid Glass Light",
+                            "Luminous frosted glass",
+                            [
+                                Color32::from_rgb(0xF1, 0xF5, 0xF9),
+                                Color32::from_rgb(0x02, 0x84, 0xC7),
+                            ],
+                            is_light,
+                        ) {
+                            app.exp_prefs.liquid_glass.enabled = true;
+                            app.exp_prefs.liquid_glass.variant = LiquidGlassVariant::Light;
+                            app.exp_prefs.liquid_glass.imported_palette = None;
+                            app.exp_prefs.liquid_glass.imported_theme_name = None;
+                            changed = true;
+                        }
+                        ui.end_row();
+                    });
             });
 
             ui.add_space(10.0);
 
             // --- 2. Curated & Saved Custom Color Schemes ---
             card(ui, &palette, "Curated & Custom Color Schemes", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for scheme in builtin_custom_schemes() {
-                        let active = app
-                            .exp_prefs
-                            .liquid_glass
-                            .imported_theme_name
-                            .as_deref()
-                            == Some(scheme.name.as_str());
-                        if preset_tile(
-                            ui,
-                            &palette,
-                            &scheme.name,
-                            if scheme.palette.dark { "Dark custom" } else { "Light custom" },
-                            [scheme.palette.window, scheme.palette.accent],
-                            active,
-                        ) {
-                            apply_saved_scheme(&mut app.exp_prefs.liquid_glass, &scheme);
-                            changed = true;
+                egui::Grid::new("theme-manager-schemes-grid")
+                    .num_columns(4)
+                    .spacing([10.0, 10.0])
+                    .show(ui, |ui| {
+                        let schemes = builtin_custom_schemes();
+                        for (idx, scheme) in schemes.into_iter().enumerate() {
+                            let active = app
+                                .exp_prefs
+                                .liquid_glass
+                                .imported_theme_name
+                                .as_deref()
+                                == Some(scheme.name.as_str());
+                            if preset_tile(
+                                ui,
+                                &palette,
+                                &scheme.name,
+                                if scheme.palette.dark { "Dark custom" } else { "Light custom" },
+                                [scheme.palette.window, scheme.palette.accent],
+                                active,
+                            ) {
+                                apply_saved_scheme(&mut app.exp_prefs.liquid_glass, &scheme);
+                                changed = true;
+                            }
+                            if idx % 4 == 3 {
+                                ui.end_row();
+                            }
                         }
-                    }
-                });
+                    });
 
                 if !app.exp_prefs.saved_themes.is_empty() {
                     ui.add_space(6.0);
@@ -417,40 +428,54 @@ fn preset_tile(
     swatches: [Color32; 2],
     selected: bool,
 ) -> bool {
-    let resp = Frame::new()
-        .fill(if selected {
+    let tile_size = egui::vec2(148.0, 68.0);
+    let (rect, response) = ui.allocate_exact_size(tile_size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
             palette.surface_active
+        } else if response.hovered() {
+            palette.surface_hover
         } else {
             palette.window
-        })
-        .stroke(Stroke::new(
+        };
+        let stroke = Stroke::new(
             if selected { 1.5 } else { 1.0 },
             if selected { palette.accent } else { palette.outline },
-        ))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(140.0);
-            ui.horizontal(|ui| {
-                for sw in swatches {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(4), sw);
-                    ui.painter().rect_stroke(
-                        r,
-                        CornerRadius::same(4),
-                        Stroke::new(0.8, palette.outline),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            });
-            ui.add_space(4.0);
-            theme::text(ui, title, theme::semibold(12.5), palette.text);
-            theme::text(ui, subtitle, theme::regular(11.0), palette.secondary);
-        })
-        .response;
-    ui.interact(resp.rect, ui.make_persistent_id(("theme-tile", title)), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        );
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(10), fill);
+        painter.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+
+        for (i, sw) in swatches.iter().enumerate() {
+            let sw_rect = egui::Rect::from_min_size(
+                rect.left_top() + egui::vec2(10.0 + i as f32 * 20.0, 10.0),
+                egui::vec2(14.0, 14.0),
+            );
+            painter.rect_filled(sw_rect, CornerRadius::same(4), *sw);
+            painter.rect_stroke(
+                sw_rect,
+                CornerRadius::same(4),
+                Stroke::new(0.8, palette.outline),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.text(
+            rect.left_top() + egui::vec2(10.0, 31.0),
+            egui::Align2::LEFT_TOP,
+            title,
+            theme::semibold(12.0),
+            palette.text,
+        );
+        painter.text(
+            rect.left_top() + egui::vec2(10.0, 48.0),
+            egui::Align2::LEFT_TOP,
+            subtitle,
+            theme::regular(10.5),
+            palette.secondary,
+        );
+    }
+    response.clicked()
 }
 
 fn color_swatch_edit(ui: &mut Ui, label: &str, color: &mut Color32) -> bool {

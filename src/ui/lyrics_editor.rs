@@ -248,6 +248,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .max_height(330.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let row_outer_w = 752.0_f32.min(ui.available_width());
+            ui.set_max_width(row_outer_w);
             let line_count = session.working.lines.len();
             for idx in 0..line_count {
                 let is_selected = session.selected_line == idx;
@@ -270,8 +272,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                        let inner_w = (row_outer_w - 16.0).max(480.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
                             if ui
                                 .selectable_label(is_selected, format!("{:02}", idx + 1))
                                 .clicked()
@@ -321,11 +326,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             }
 
                             let mut line_text = line_snapshot.text.clone();
-                            let edit_w = (ui.available_width() - 155.0).max(120.0);
+                            let edit_w = (ui.available_width() - 172.0).clamp(150.0, 275.0);
                             if ui
-                                .add_sized(
-                                    [edit_w, 22.0],
-                                    egui::TextEdit::singleline(&mut line_text),
+                                .add(
+                                    egui::TextEdit::singleline(&mut line_text)
+                                        .desired_width(edit_w),
                                 )
                                 .changed()
                             {
@@ -354,46 +359,52 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         // Inline Word-by-Word Timestamp Editor for the selected line
                         if is_selected && !line_snapshot.words.is_empty() {
                             ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                for (widx, word) in line_snapshot.words.iter().enumerate() {
-                                    let w_sel = session.selected_word == Some(widx);
-                                    Frame::new()
-                                        .fill(if w_sel {
-                                            palette.accent.gamma_multiply(0.25)
-                                        } else {
-                                            palette.window
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0,
-                                            if w_sel { palette.accent } else { palette.outline },
-                                        ))
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(Margin::symmetric(6, 3))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .selectable_label(w_sel, &word.text)
-                                                    .clicked()
-                                                {
-                                                    session.selected_word = Some(widx);
-                                                }
-                                                let mut ws = word.start_ms;
-                                                if ui
-                                                    .add(
-                                                        egui::DragValue::new(&mut ws)
-                                                            .range(0..=3_600_000)
-                                                            .speed(10)
-                                                            .suffix("ms"),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    pending_word_edit =
-                                                        Some((idx, widx, ws, word.end_ms));
-                                                }
+                            egui::Grid::new(("lyrics-editor-words", idx))
+                                .num_columns(4)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (widx, word) in line_snapshot.words.iter().enumerate() {
+                                        let w_sel = session.selected_word == Some(widx);
+                                        Frame::new()
+                                            .fill(if w_sel {
+                                                palette.accent.gamma_multiply(0.25)
+                                            } else {
+                                                palette.window
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if w_sel { palette.accent } else { palette.outline },
+                                            ))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(6, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .selectable_label(w_sel, &word.text)
+                                                        .clicked()
+                                                    {
+                                                        session.selected_word = Some(widx);
+                                                    }
+                                                    let mut ws = word.start_ms;
+                                                    if ui
+                                                        .add(
+                                                            egui::DragValue::new(&mut ws)
+                                                                .range(0..=3_600_000)
+                                                                .speed(10)
+                                                                .suffix("ms"),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        pending_word_edit =
+                                                            Some((idx, widx, ws, word.end_ms));
+                                                    }
+                                                });
                                             });
-                                        });
-                                }
-                            });
+                                        if widx % 4 == 3 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
                         }
                     });
                 ui.add_space(3.0);

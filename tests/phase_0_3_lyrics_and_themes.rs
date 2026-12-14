@@ -363,6 +363,7 @@ fn bounded_cache_and_theme_switching_and_spicetify_import() {
             corner_radius: 100.0, // clamped to 28.0
             ..Default::default()
         },
+        saved_themes: Vec::new(),
     };
     prefs.lyrics.sanitize();
     prefs.liquid_glass.sanitize();

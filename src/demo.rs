@@ -14317,4 +14317,36 @@ mod tests {
             app.backend.shutdown();
         }
     }
+
+    #[test]
+    fn phase_0_4_lyrics_editor_theme_manager_oled_and_marketplace_render_cleanly() {
+        let mut surfaces = vec![
+            "liquid-glass-oled",
+            "lyrics-editor",
+            "theme-manager",
+        ];
+        #[cfg(feature = "extensions")]
+        surfaces.push("marketplace");
+
+        for surface in surfaces {
+            let (ctx, mut app) = accessible_app(&format!("p04-{surface}"));
+            apply_flags(&mut app, None, Some(surface));
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(1.0),
+                ..Default::default()
+            };
+            let mut out1 = ctx.run_ui(input.clone(), |ui| app.frame_ui(ui));
+            out1.textures_delta.clear();
+            assert!(!out1.shapes.is_empty(), "{surface} must paint shapes");
+            input.time = Some(1.05);
+            let mut out2 = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            out2.textures_delta.clear();
+            assert!(!out2.shapes.is_empty(), "{surface} frame 2 must paint shapes");
+            app.backend.shutdown();
+        }
+    }
 }

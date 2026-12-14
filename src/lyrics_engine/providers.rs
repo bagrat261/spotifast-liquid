@@ -280,7 +280,7 @@ pub struct LyricsLookupOutcome {
 /// Builds a token-free HTTP client dedicated to third-party lyrics providers.
 /// Never carries Spotify OAuth headers, cookies, or session credentials.
 pub fn build_lyrics_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::http::plain_builder()
         .user_agent(LYRICS_USER_AGENT)
         .timeout(PROVIDER_HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(3))
