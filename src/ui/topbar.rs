@@ -521,6 +521,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                         #[cfg(feature = "extensions")]
                         super::extensions::account_menu_items(ui, app);
+                        #[cfg(feature = "extensions")]
+                        super::marketplace::profile_menu_item(ui, app);
                         super::theme_manager::profile_menu_item(ui, app);
                         super::liquid_glass::profile_menu_item(ui, app);
                         super::widgets::menu_separator(ui, &palette);

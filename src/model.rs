@@ -1135,6 +1135,9 @@ pub enum Dialog {
     #[cfg(feature = "extensions")]
     /// Spicetify-compatible JavaScript extensions manager.
     Extensions,
+    #[cfg(feature = "extensions")]
+    /// Native Phase 0.4 Extension & Theme Marketplace.
+    Marketplace,
     /// Experimental Phase 0.3 Liquid Glass theme & Advanced Lyrics settings.
     LiquidGlass,
     /// Native Phase 0.4 lyrics synchronization editor (line/word timing, tap-to-sync, export).

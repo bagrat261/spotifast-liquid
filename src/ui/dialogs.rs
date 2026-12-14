@@ -22,6 +22,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let done = std::cell::Cell::new(false);
     let inner_width = match dialog {
+        #[cfg(feature = "extensions")]
+        Dialog::Marketplace => 820.0,
         Dialog::LyricsEditor => 780.0,
         Dialog::ThemeManager => 680.0,
         Dialog::LiquidGlass => 500.0,
@@ -33,10 +35,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .close_button(false)
         .centered()
         .entrance(fastframe_ui::DialogEntrance::Fade);
-    if matches!(
-        dialog,
-        Dialog::Shortcuts | Dialog::LiquidGlass | Dialog::LyricsEditor | Dialog::ThemeManager
-    ) {
+    let has_done_footer = match dialog {
+        Dialog::Shortcuts | Dialog::LiquidGlass | Dialog::LyricsEditor | Dialog::ThemeManager => {
+            true
+        }
+        #[cfg(feature = "extensions")]
+        Dialog::Marketplace => true,
+        _ => false,
+    };
+    if has_done_footer {
         // The shortcuts list is longer than a short window is tall. Done
         // sits in the dialog's footer, which stays in view while the list
         // scrolls above it.
@@ -208,6 +215,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 #[cfg(feature = "extensions")]
                 Dialog::Extensions => super::extensions::manager_dialog(app, ui),
+                #[cfg(feature = "extensions")]
+                Dialog::Marketplace => super::marketplace::show(app, ui),
                 Dialog::LiquidGlass => super::liquid_glass::settings_dialog(app, ui),
                 Dialog::LyricsEditor => super::lyrics_editor::show(app, ui),
                 Dialog::ThemeManager => super::theme_manager::show(app, ui),

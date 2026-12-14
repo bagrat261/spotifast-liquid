@@ -1514,6 +1514,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.dialog = Some(Dialog::ThemeManager);
                 }
             }
+            #[cfg(feature = "extensions")]
+            "marketplace" => {
+                app.dialog = Some(Dialog::Marketplace);
+            }
             "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" | "lyrics-editor" => {
                 let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
                 let basic = rich.to_basic();

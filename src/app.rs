@@ -1078,6 +1078,23 @@ pub struct App {
     ext_install_pick: Option<std::sync::mpsc::Receiver<Option<Result<crate::extensions::PendingExtensionInstall, String>>>>,
     #[cfg(feature = "extensions")]
     ext_waker: Option<Waker>,
+    #[cfg(feature = "extensions")]
+    pub marketplace_state: crate::extensions::marketplace::MarketplaceState,
+    #[cfg(feature = "extensions")]
+    pub marketplace_ui: crate::ui::marketplace::MarketplaceUiState,
+    #[cfg(feature = "extensions")]
+    pub pending_marketplace_approval: Option<crate::extensions::marketplace::PendingMarketplaceApproval>,
+    #[cfg(feature = "extensions")]
+    pub marketplace_busy_label: Option<String>,
+    #[cfg(feature = "extensions")]
+    marketplace_fetch_rx: Option<std::sync::mpsc::Receiver<MarketplaceFetchOutcome>>,
+}
+
+#[cfg(feature = "extensions")]
+enum MarketplaceFetchOutcome {
+    ExtensionStaged(Result<crate::extensions::marketplace::PendingMarketplaceApproval, String>),
+    ThemeImported(Result<crate::theme_import::ImportedThemeBundle, String>),
+    ManifestImported(Result<Vec<crate::extensions::marketplace::MarketplaceEntry>, String>),
 }
 
 /// How many plays the Home shelf asks for: it shows sixteen cards.
@@ -1377,6 +1394,8 @@ impl App {
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
         let exp_prefs = crate::experimental_prefs::ExperimentalUiPrefs::load(&dirs.config);
+        #[cfg(feature = "extensions")]
+        let marketplace_state = crate::extensions::marketplace::MarketplaceState::load(&dirs.state);
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
             storage_usage: crate::storage::Usage::default(),
@@ -1739,6 +1758,16 @@ impl App {
             ext_install_pick: None,
             #[cfg(feature = "extensions")]
             ext_waker: None,
+            #[cfg(feature = "extensions")]
+            marketplace_state,
+            #[cfg(feature = "extensions")]
+            marketplace_ui: crate::ui::marketplace::MarketplaceUiState::default(),
+            #[cfg(feature = "extensions")]
+            pending_marketplace_approval: None,
+            #[cfg(feature = "extensions")]
+            marketplace_busy_label: None,
+            #[cfg(feature = "extensions")]
+            marketplace_fetch_rx: None,
         };
         app.local.volume = app.settings.volume;
         if let Some(folder) = app.settings.local_files_folder() {
@@ -2005,6 +2034,105 @@ impl App {
     #[cfg(feature = "extensions")]
     fn sync_extensions(&mut self) {
         use crate::extensions::{ExtensionCommand, ExtensionHostEvent};
+
+        // Poll non-blocking result from Marketplace background fetch/import threads.
+        if let Some(rx) = &self.marketplace_fetch_rx {
+            match rx.try_recv() {
+                Ok(MarketplaceFetchOutcome::ExtensionStaged(Ok(pending))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    self.pending_marketplace_approval = Some(pending);
+                }
+                Ok(MarketplaceFetchOutcome::ExtensionStaged(Err(err))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    self.toast_error(format!("Marketplace download blocked: {err}"));
+                }
+                Ok(MarketplaceFetchOutcome::ThemeImported(Ok(bundle))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    let label = format!("{} [{}]", bundle.name, bundle.scheme);
+                    let scheme = crate::theme_import::SavedThemeScheme {
+                        name: label.clone(),
+                        palette: bundle.palette,
+                        liquid_glass: true,
+                        variant: if bundle.palette.dark {
+                            crate::experimental_prefs::LiquidGlassVariant::Dark
+                        } else {
+                            crate::experimental_prefs::LiquidGlassVariant::Light
+                        },
+                        transparency: bundle.suggested_transparency.unwrap_or(0.76),
+                        corner_radius: bundle.suggested_corner_radius.unwrap_or(16.0),
+                        blur_strength: bundle.suggested_blur.unwrap_or(0.65),
+                    };
+                    if let Some(existing) = self
+                        .exp_prefs
+                        .saved_themes
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(&scheme.name))
+                    {
+                        *existing = scheme;
+                    } else {
+                        self.exp_prefs.saved_themes.push(scheme);
+                    }
+                    self.exp_prefs.liquid_glass.imported_theme_name = Some(label.clone());
+                    self.exp_prefs.liquid_glass.imported_palette = Some(bundle.palette);
+                    self.exp_prefs.liquid_glass.imported_diagnostics = bundle.diagnostics;
+                    if let Some(b) = bundle.suggested_blur {
+                        self.exp_prefs.liquid_glass.blur_strength = b;
+                    }
+                    if let Some(r) = bundle.suggested_corner_radius {
+                        self.exp_prefs.liquid_glass.corner_radius = r;
+                    }
+                    if let Some(t) = bundle.suggested_transparency {
+                        self.exp_prefs.liquid_glass.transparency = t;
+                    }
+                    self.exp_prefs.liquid_glass.enabled = true;
+                    self.exp_prefs.liquid_glass.sanitize();
+                    self.save_experimental_prefs();
+                    self.toast(format!("Imported Marketplace theme: {label}"));
+                }
+                Ok(MarketplaceFetchOutcome::ThemeImported(Err(err))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    self.toast_error(format!("Marketplace theme import failed: {err}"));
+                }
+                Ok(MarketplaceFetchOutcome::ManifestImported(Ok(entries))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    let added = entries.len();
+                    for entry in entries {
+                        if let Some(slot) = self
+                            .marketplace_state
+                            .imported_entries
+                            .iter_mut()
+                            .find(|e| e.id == entry.id)
+                        {
+                            *slot = entry;
+                        } else {
+                            self.marketplace_state.imported_entries.push(entry);
+                        }
+                    }
+                    if let Err(err) = self.marketplace_state.save(&self.dirs.state) {
+                        self.toast_error(err);
+                    } else {
+                        self.toast(format!(
+                            "Imported {added} Untested entries from Spicetify manifest.json"
+                        ));
+                    }
+                }
+                Ok(MarketplaceFetchOutcome::ManifestImported(Err(err))) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                    self.toast_error(format!("Manifest import failed: {err}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.marketplace_busy_label = None;
+                    self.marketplace_fetch_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
 
         // Poll non-blocking result from off-thread local `.js` extension file picker.
         if let Some(rx) = &self.ext_install_pick {
@@ -2346,6 +2474,358 @@ impl App {
                     | ExtensionUiAction::CancelPendingInstall => unreachable!(),
                 };
                 manager.send(cmd);
+            }
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn start_marketplace_manifest_import(&mut self, url: String) {
+        use crate::extensions::marketplace::{
+            MAX_MANIFEST_BYTES, fetch_marketplace_https_bytes, parse_github_manifest_coords,
+            parse_spicetify_manifest,
+        };
+
+        if self.marketplace_fetch_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.marketplace_fetch_rx = Some(rx);
+        self.marketplace_busy_label = Some(format!("Fetching Spicetify manifest from {url}…"));
+        let waker = self.ext_waker.clone();
+        let _ = std::thread::Builder::new()
+            .name("spotifast-mkt-manifest".into())
+            .spawn(move || {
+                let res = fetch_marketplace_https_bytes(&url, MAX_MANIFEST_BYTES)
+                    .and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map_err(|_| "Manifest is not valid UTF-8 JSON".to_string())
+                    })
+                    .and_then(|text| {
+                        let (owner, repo, branch) = parse_github_manifest_coords(&url);
+                        parse_spicetify_manifest(
+                            &text,
+                            owner.as_deref(),
+                            repo.as_deref(),
+                            branch.as_deref(),
+                        )
+                    });
+                let _ = tx.send(MarketplaceFetchOutcome::ManifestImported(res));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn begin_marketplace_install(
+        &mut self,
+        entry: crate::extensions::marketplace::MarketplaceEntry,
+        is_update: bool,
+    ) {
+        use crate::extensions::marketplace::{
+            MAX_MARKETPLACE_PACKAGE_BYTES, MAX_ZIP_ENTRIES, MAX_ZIP_UNCOMPRESSED_BYTES,
+            MarketplaceKind, PackageSource, compute_sha256_hex, fetch_marketplace_https_bytes,
+            safe_extract_zip_entries, stage_extension_for_approval,
+        };
+
+        if is_update
+            && let Some(existing) = self.marketplace_state.installed.get(&entry.id)
+            && existing.pinned
+        {
+            self.toast_error(format!(
+                "{} is version-pinned at v{}. Unpin it first to allow updates.",
+                existing.name, existing.version
+            ));
+            return;
+        }
+
+        match &entry.source {
+            PackageSource::BuiltinExtension {
+                file_name,
+                source,
+                update_version,
+                update_source,
+            } => {
+                let (ver, src_str) = if is_update
+                    && let (Some(uv), Some(us)) = (update_version.as_deref(), update_source.as_deref())
+                {
+                    (uv, us)
+                } else {
+                    (entry.version.as_str(), source.as_str())
+                };
+                let bytes = src_str.as_bytes().to_vec();
+                let expected = compute_sha256_hex(&bytes);
+                match stage_extension_for_approval(
+                    &entry,
+                    file_name,
+                    ver,
+                    bytes,
+                    Some(&expected),
+                    is_update,
+                    "Built-in Spotifast MIT starter catalog",
+                ) {
+                    Ok(pending) => self.pending_marketplace_approval = Some(pending),
+                    Err(err) => self.toast_error(err),
+                }
+            }
+            PackageSource::RemoteHttps {
+                url,
+                file_name,
+                expected_sha256,
+            } => {
+                if self.marketplace_fetch_rx.is_some() {
+                    return;
+                }
+                let url_clone = url.clone();
+                let file_name_clone = file_name.clone();
+                let expected_clone = expected_sha256.clone();
+                let entry_clone = entry.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.marketplace_fetch_rx = Some(rx);
+                self.marketplace_busy_label = Some(format!("Downloading {} for review…", entry.name));
+                let waker = self.ext_waker.clone();
+                let _ = std::thread::Builder::new()
+                    .name("spotifast-mkt-fetch".into())
+                    .spawn(move || {
+                        let outcome = match fetch_marketplace_https_bytes(
+                            &url_clone,
+                            MAX_MARKETPLACE_PACKAGE_BYTES,
+                        ) {
+                            Err(e) => {
+                                if entry_clone.kind == MarketplaceKind::Theme {
+                                    MarketplaceFetchOutcome::ThemeImported(Err(e))
+                                } else {
+                                    MarketplaceFetchOutcome::ExtensionStaged(Err(e))
+                                }
+                            }
+                            Ok(raw_bytes) => {
+                                if entry_clone.kind == MarketplaceKind::Theme {
+                                    let res = String::from_utf8(raw_bytes)
+                                        .map_err(|_| "Theme file is not valid UTF-8".to_string())
+                                        .and_then(|text| {
+                                            if file_name_clone.to_ascii_lowercase().ends_with(".css") {
+                                                crate::theme_import::parse_spicetify_css_variables(
+                                                    &text,
+                                                    &entry_clone.name,
+                                                )
+                                            } else {
+                                                crate::theme_import::parse_spicetify_color_ini(
+                                                    &text,
+                                                    &entry_clone.name,
+                                                    None,
+                                                )
+                                            }
+                                        });
+                                    MarketplaceFetchOutcome::ThemeImported(res)
+                                } else {
+                                    // Support safe ZIP bundles or direct .js scripts; NEVER execute yet!
+                                    let resolved = if file_name_clone.to_ascii_lowercase().ends_with(".zip") {
+                                        safe_extract_zip_entries(
+                                            &raw_bytes,
+                                            MAX_ZIP_UNCOMPRESSED_BYTES,
+                                            MAX_ZIP_ENTRIES,
+                                        )
+                                        .and_then(|files| {
+                                            files
+                                                .into_iter()
+                                                .find(|(p, _)| {
+                                                    p.extension()
+                                                        .and_then(|e| e.to_str())
+                                                        .is_some_and(|e| e.eq_ignore_ascii_case("js"))
+                                                })
+                                                .ok_or_else(|| {
+                                                    "ZIP package contains no .js extension file".to_string()
+                                                })
+                                                .map(|(p, b)| {
+                                                    let name = p
+                                                        .file_name()
+                                                        .and_then(|s| s.to_str())
+                                                        .unwrap_or("extension.js")
+                                                        .to_string();
+                                                    (name, b)
+                                                })
+                                        })
+                                    } else {
+                                        Ok((file_name_clone, raw_bytes))
+                                    };
+                                    let res = resolved.and_then(|(js_name, js_bytes)| {
+                                        stage_extension_for_approval(
+                                            &entry_clone,
+                                            &js_name,
+                                            &entry_clone.version,
+                                            js_bytes,
+                                            expected_clone.as_deref(),
+                                            is_update,
+                                            &url_clone,
+                                        )
+                                    });
+                                    MarketplaceFetchOutcome::ExtensionStaged(res)
+                                }
+                            }
+                        };
+                        let _ = tx.send(outcome);
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                    });
+            }
+            PackageSource::BuiltinTheme { .. } | PackageSource::NativeOnly(_) => {}
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn approve_pending_marketplace_install(&mut self) {
+        use crate::extensions::ExtensionCommand;
+        use crate::extensions::marketplace::commit_approved_extension;
+
+        let Some(pending) = self.pending_marketplace_approval.take() else {
+            return;
+        };
+        let Some(manager) = &self.extensions else {
+            self.toast_error("Extension host is disabled for this session.");
+            return;
+        };
+        let ext_dir = manager.extensions_dir().clone();
+        let safe_mode = manager.snapshot().safe_mode;
+        match commit_approved_extension(pending, &ext_dir, &self.dirs.state, &mut self.marketplace_state) {
+            Ok(installed) => {
+                manager.send(ExtensionCommand::ReloadAll);
+                if safe_mode {
+                    self.toast(format!(
+                        "Installed {} v{} (Safe Mode active — script will not execute until Safe Mode is disabled)",
+                        installed.name, installed.version
+                    ));
+                } else {
+                    self.toast(format!("Installed {} v{}", installed.name, installed.version));
+                }
+            }
+            Err(err) => self.toast_error(err),
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn toggle_marketplace_pin(&mut self, entry_id: &str) {
+        let next = !self
+            .marketplace_state
+            .installed
+            .get(entry_id)
+            .is_some_and(|p| p.pinned);
+        match crate::extensions::marketplace::set_package_pinned(
+            entry_id,
+            next,
+            &self.dirs.state,
+            &mut self.marketplace_state,
+        ) {
+            Ok(true) => self.toast("Version pinned — automatic/manual updates blocked until unpinned"),
+            Ok(false) => self.toast("Version unpinned"),
+            Err(err) => self.toast_error(err),
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn rollback_marketplace_package(&mut self, entry_id: &str) {
+        use crate::extensions::ExtensionCommand;
+
+        let Some(manager) = &self.extensions else {
+            self.toast_error("Extension host is disabled for this session.");
+            return;
+        };
+        let ext_dir = manager.extensions_dir().clone();
+        match crate::extensions::marketplace::rollback_installed_package(
+            entry_id,
+            &ext_dir,
+            &self.dirs.state,
+            &mut self.marketplace_state,
+        ) {
+            Ok(restored) => {
+                manager.send(ExtensionCommand::ReloadAll);
+                self.toast(format!(
+                    "Rolled back {} to verified v{}",
+                    restored.name, restored.version
+                ));
+            }
+            Err(err) => self.toast_error(err),
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn uninstall_marketplace_package(&mut self, entry_id: &str) {
+        use crate::extensions::ExtensionCommand;
+
+        let Some(manager) = &self.extensions else {
+            self.toast_error("Extension host is disabled for this session.");
+            return;
+        };
+        let ext_dir = manager.extensions_dir().clone();
+        match crate::extensions::marketplace::uninstall_package(
+            entry_id,
+            &ext_dir,
+            &self.dirs.state,
+            &mut self.marketplace_state,
+        ) {
+            Ok(removed) => {
+                manager.send(ExtensionCommand::ReloadAll);
+                self.toast(format!("Uninstalled {}", removed.name));
+            }
+            Err(err) => self.toast_error(err),
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    pub fn apply_marketplace_builtin_theme(
+        &mut self,
+        name: &str,
+        preset_id: &str,
+        color_ini: Option<&str>,
+    ) {
+        if preset_id == "liquid-glass-oled" {
+            self.exp_prefs.liquid_glass.enabled = true;
+            self.exp_prefs.liquid_glass.variant =
+                crate::experimental_prefs::LiquidGlassVariant::Oled;
+            self.exp_prefs.liquid_glass.imported_theme_name = None;
+            self.exp_prefs.liquid_glass.imported_palette = None;
+            self.exp_prefs.liquid_glass.imported_diagnostics.clear();
+            self.exp_prefs.liquid_glass.sanitize();
+            self.save_experimental_prefs();
+            self.toast("Applied native Liquid Glass OLED theme");
+            return;
+        }
+        if let Some(ini) = color_ini {
+            match crate::theme_import::parse_spicetify_color_ini(ini, name, None) {
+                Ok(bundle) => {
+                    let label = format!("{} [{}]", bundle.name, bundle.scheme);
+                    let scheme = crate::theme_import::SavedThemeScheme {
+                        name: label.clone(),
+                        palette: bundle.palette,
+                        liquid_glass: true,
+                        variant: if bundle.palette.dark {
+                            crate::experimental_prefs::LiquidGlassVariant::Dark
+                        } else {
+                            crate::experimental_prefs::LiquidGlassVariant::Light
+                        },
+                        transparency: 0.74,
+                        corner_radius: 16.0,
+                        blur_strength: 0.64,
+                    };
+                    if let Some(existing) = self
+                        .exp_prefs
+                        .saved_themes
+                        .iter_mut()
+                        .find(|s| s.name.eq_ignore_ascii_case(&scheme.name))
+                    {
+                        *existing = scheme;
+                    } else {
+                        self.exp_prefs.saved_themes.push(scheme);
+                    }
+                    self.exp_prefs.liquid_glass.imported_theme_name = Some(label.clone());
+                    self.exp_prefs.liquid_glass.imported_palette = Some(bundle.palette);
+                    self.exp_prefs.liquid_glass.imported_diagnostics = bundle.diagnostics;
+                    self.exp_prefs.liquid_glass.enabled = true;
+                    self.exp_prefs.liquid_glass.sanitize();
+                    self.save_experimental_prefs();
+                    self.toast(format!("Applied Marketplace theme: {label}"));
+                }
+                Err(err) => self.toast_error(format!("Theme apply failed: {err}")),
             }
         }
     }

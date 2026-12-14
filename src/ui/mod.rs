@@ -19,6 +19,8 @@ pub mod liquid_shader;
 pub mod login;
 pub mod lyrics_editor;
 mod lyrics;
+#[cfg(feature = "extensions")]
+pub mod marketplace;
 pub mod new_releases;
 pub mod player_bar;
 mod prerelease;

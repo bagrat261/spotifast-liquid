@@ -12,6 +12,7 @@
 
 pub mod cosmos;
 pub mod host;
+pub mod marketplace;
 pub mod security;
 pub mod storage;
 
@@ -350,40 +351,31 @@ pub struct PendingExtensionInstall {
     pub uses_react_dom: bool,
 }
 
-/// Inspects a local `.js` file on disk before presenting the explicit user approval card.
-pub fn inspect_local_extension_file(path: &std::path::Path) -> Result<PendingExtensionInstall, String> {
+/// Inspects raw UTF-8 extension JS bytes in memory before presenting an explicit user approval card.
+pub fn inspect_extension_bytes(
+    raw_name: &str,
+    bytes: &[u8],
+    source_path: PathBuf,
+) -> Result<PendingExtensionInstall, String> {
     use sha2::{Digest, Sha256};
 
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    if ext.as_deref() != Some("js") {
-        return Err("Only .js extension files can be installed.".into());
-    }
-    let raw_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "Invalid extension filename.".to_string())?;
     let file_name = security::sanitize_extension_id(raw_name);
     if !file_name.ends_with(".js") || file_name.len() < 4 {
         return Err("Extension filename must end with .js".into());
     }
-    let meta_fs = std::fs::metadata(path).map_err(|e| format!("Failed to read file metadata: {e}"))?;
-    const MAX_INSTALL_BYTES: u64 = 2 * 1024 * 1024;
-    if meta_fs.len() == 0 || meta_fs.len() > MAX_INSTALL_BYTES {
+    const MAX_INSTALL_BYTES: usize = 2 * 1024 * 1024;
+    if bytes.is_empty() || bytes.len() > MAX_INSTALL_BYTES {
         return Err(format!(
             "Extension file size ({} bytes) must be between 1 byte and {} MiB.",
-            meta_fs.len(),
+            bytes.len(),
             MAX_INSTALL_BYTES / (1024 * 1024)
         ));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read extension file: {e}"))?;
-    let source = String::from_utf8(bytes.clone())
+    let source = String::from_utf8(bytes.to_vec())
         .map_err(|_| "Extension file must be valid UTF-8 JavaScript.".to_string())?;
-    let digest = Sha256::digest(&bytes);
+    let digest = Sha256::digest(bytes);
     let sha256 = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let metadata = security::parse_extension_metadata(path, &source);
+    let metadata = security::parse_extension_metadata(&source_path, &source);
 
     let mut detected_apis = Vec::new();
     for api in [
@@ -425,7 +417,7 @@ pub fn inspect_local_extension_file(path: &std::path::Path) -> Result<PendingExt
         || source.contains("ReactDOM.render");
 
     Ok(PendingExtensionInstall {
-        source_path: path.to_path_buf(),
+        source_path,
         file_name,
         size_bytes: bytes.len(),
         sha256,
@@ -434,6 +426,32 @@ pub fn inspect_local_extension_file(path: &std::path::Path) -> Result<PendingExt
         detected_external_hosts: host_set.into_iter().take(12).collect(),
         uses_react_dom,
     })
+}
+
+/// Inspects a local `.js` file on disk before presenting the explicit user approval card.
+pub fn inspect_local_extension_file(path: &std::path::Path) -> Result<PendingExtensionInstall, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() != Some("js") {
+        return Err("Only .js extension files can be installed.".into());
+    }
+    let raw_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid extension filename.".to_string())?;
+    let meta_fs = std::fs::metadata(path).map_err(|e| format!("Failed to read file metadata: {e}"))?;
+    const MAX_INSTALL_BYTES: u64 = 2 * 1024 * 1024;
+    if meta_fs.len() == 0 || meta_fs.len() > MAX_INSTALL_BYTES {
+        return Err(format!(
+            "Extension file size ({} bytes) must be between 1 byte and {} MiB.",
+            meta_fs.len(),
+            MAX_INSTALL_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read extension file: {e}"))?;
+    inspect_extension_bytes(raw_name, &bytes, path.to_path_buf())
 }
 
 /// Per-extension diagnostic & resource summary rendered in the Extensions Manager UI.
