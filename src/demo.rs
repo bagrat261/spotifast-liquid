@@ -1488,12 +1488,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 Page::Show(id) => app.show_pages.get_mut(&id).unwrap().show = Loadable::Loading,
                 _ => {}
             },
-            "liquid-glass-dark" | "liquid-glass-light" | "liquid-glass-dialog" => {
+            "liquid-glass-dark" | "liquid-glass-oled" | "liquid-glass-light" | "liquid-glass-dialog" => {
                 app.exp_prefs.liquid_glass.enabled = true;
-                app.exp_prefs.liquid_glass.variant = if surface == "liquid-glass-light" {
-                    crate::experimental_prefs::LiquidGlassVariant::Light
-                } else {
-                    crate::experimental_prefs::LiquidGlassVariant::Dark
+                app.exp_prefs.liquid_glass.variant = match surface {
+                    "liquid-glass-light" => crate::experimental_prefs::LiquidGlassVariant::Light,
+                    "liquid-glass-oled" => crate::experimental_prefs::LiquidGlassVariant::Oled,
+                    _ => crate::experimental_prefs::LiquidGlassVariant::Dark,
                 };
                 app.exp_prefs.liquid_glass.floating_player_bar = true;
                 app.exp_prefs.liquid_glass.animated_background = true;

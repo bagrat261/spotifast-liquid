@@ -44,6 +44,8 @@ pub struct AdvancedLyricsPrefs {
     pub low_power: bool,
     /// Expanded width mode for the right-side lyrics panel.
     pub sidebar_expanded: bool,
+    /// OLED-friendly true-black dark appearance for karaoke backdrops.
+    pub oled_mode: bool,
     /// Global synchronization offset applied to every track in addition to per-track offset (`-5000..=5000 ms`).
     pub global_offset_ms: i32,
     /// Unified automatic lyrics provider ordering, tolerances, and local folder settings.
@@ -66,6 +68,7 @@ impl Default for AdvancedLyricsPrefs {
             fps_cap: 60,
             low_power: false,
             sidebar_expanded: false,
+            oled_mode: false,
             global_offset_ms: 0,
             providers: crate::lyrics_engine::LyricsProviderConfig::default(),
         }
@@ -94,12 +97,13 @@ impl AdvancedLyricsPrefs {
     }
 }
 
-/// Dark/Light surface mode for the experimental native Liquid Glass theme.
+/// Dark/Light/OLED surface mode for the experimental native Liquid Glass theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiquidGlassVariant {
     #[default]
     FollowPalette,
     Dark,
+    Oled,
     Light,
 }
 
@@ -162,9 +166,13 @@ impl LiquidGlassPrefs {
     pub fn is_dark(&self, base_dark: bool) -> bool {
         match self.variant {
             LiquidGlassVariant::FollowPalette => base_dark,
-            LiquidGlassVariant::Dark => true,
+            LiquidGlassVariant::Dark | LiquidGlassVariant::Oled => true,
             LiquidGlassVariant::Light => false,
         }
+    }
+
+    pub fn is_oled(&self) -> bool {
+        self.variant == LiquidGlassVariant::Oled
     }
 }
 

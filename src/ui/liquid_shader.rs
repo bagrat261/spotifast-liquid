@@ -20,7 +20,8 @@ pub struct FluidShaderParams {
     pub colors: [[f32; 3]; 4],
     /// Monotonic animation phase in seconds (frozen when paused/minimized/low-motion).
     pub time_sec: f32,
-    /// `0.0` = immersive dark karaoke fluid, `1.0` = dark Liquid Glass, `2.0` = light Liquid Glass.
+    /// `0.0` = immersive dark karaoke fluid, `1.0` = dark Liquid Glass,
+    /// `2.0` = light Liquid Glass, `3.0` = OLED true-black aurora glass.
     pub mode: f32,
     /// Motion / warp amplitude (`0.0..=1.0`, reduced in low-power mode).
     pub warp: f32,
@@ -289,30 +290,39 @@ void main() {
     vec2 p0 = vec2(sin(t * 0.73) * 0.55, cos(t * 0.51) * 0.45);
     vec2 p1 = vec2(cos(t * 0.61 + 2.1) * 0.60, sin(t * 0.47 + 1.2) * 0.50);
     vec2 p2 = vec2(sin(t * 0.43 + 4.0) * 0.50, cos(t * 0.67 + 2.8) * 0.55);
+    vec2 p3 = vec2(cos(t * 0.37 - 1.7) * 0.65, sin(t * 0.59 + 3.4) * 0.42);
 
-    float soft = mix(0.65, 1.35, u_frost);
-    float w0 = exp(-dot(r - p0, r - p0) / (soft * 0.95));
+    float soft = mix(0.58, 1.38, u_frost);
+    float w0 = exp(-dot(r - p0, r - p0) / (soft * 0.92));
     float w1 = exp(-dot(r - p1, r - p1) / (soft * 1.05));
-    float w2 = exp(-dot(r - p2, r - p2) / (soft * 1.15));
-    float w3 = 0.42;
+    float w2 = exp(-dot(r - p2, r - p2) / (soft * 1.12));
+    float w3 = 0.38 + 0.35 * exp(-dot(r - p3, r - p3) / (soft * 1.25));
 
     float wsum = max(w0 + w1 + w2 + w3, 0.001);
     vec3 col = (u_c0 * w0 + u_c1 * w1 + u_c2 * w2 + u_c3 * w3) / wsum;
 
-    // Gentle Liquid Glass caustic sheen in glass modes (mode >= 0.5)
-    if (u_mode >= 0.5) {
-        float sheen = smoothstep(0.25, 0.95, 0.5 + 0.5 * sin(r.x * 2.4 - r.y * 1.9 + t * 0.9));
+    // Gentle Liquid Glass caustic dispersion in glass modes (mode >= 0.5)
+    if (u_mode >= 2.5) {
+        // OLED true-black aurora mode: deep #000000 edges with localized album-art glow
+        float core = exp(-dot(p * vec2(0.85, 1.05), p * vec2(0.85, 1.05)) * 1.65);
+        float caustic = smoothstep(0.35, 0.95, 0.5 + 0.5 * sin(r.x * 2.6 - r.y * 2.1 + t * 0.85));
+        col = col * (0.14 + 0.62 * core + 0.14 * caustic * core);
+        col = max(col - vec3(0.025), vec3(0.0));
+    } else if (u_mode >= 0.5) {
+        float sheen = smoothstep(0.22, 0.95, 0.5 + 0.5 * sin(r.x * 2.4 - r.y * 1.9 + t * 0.9));
+        float micro = 0.5 + 0.5 * cos(r.x * 4.2 + r.y * 3.6 - t * 0.65);
         if (u_mode >= 1.5) {
-            // Light Liquid Glass variant: airy luminous silk
-            col = mix(col, vec3(0.96, 0.97, 0.99), 0.36 + 0.14 * sheen);
+            // Light Liquid Glass variant: airy luminous frost with crisp silk depth
+            col = mix(col, vec3(0.965, 0.975, 0.995), 0.34 + 0.14 * sheen + 0.05 * micro);
         } else {
-            // Dark Liquid Glass variant: deep obsidian with subtle refractive highlight
-            col = col * (0.72 + 0.18 * sheen);
+            // Dark Liquid Glass variant: deep obsidian with subtle refractive caustic
+            col = col * (0.70 + 0.20 * sheen + 0.06 * micro);
         }
     } else {
-        // Immersive karaoke backdrop: subtle bottom vignette so controls & lyrics pop
-        float vignette = mix(1.0, 0.62, clamp(1.0 - v_uv.y, 0.0, 1.0));
-        col *= vignette;
+        // Immersive karaoke backdrop: subtle radial depth & bottom vignette so controls & lyrics pop
+        float vignette = mix(1.0, 0.58, clamp(1.0 - v_uv.y, 0.0, 1.0));
+        float radial = 1.0 - 0.18 * smoothstep(0.45, 1.45, length(p));
+        col *= vignette * radial;
     }
 
     col *= u_brightness;
@@ -527,12 +537,36 @@ fn paint_fallback_gradient_mesh(painter: &Painter, rect: Rect, params: FluidShad
 // ---------------------------------------------------------------------------
 
 /// Paints a translucent Liquid Glass surface with optional Fresnel-style specular
-/// top-edge highlight, inner refractive rim, and soft ambient shadow.
+/// top-edge highlight, inner refractive glossy sheen, chromatic rim, and soft ambient shadow.
 pub fn paint_glass_surface(
     painter: &Painter,
     rect: Rect,
     radius: f32,
     dark: bool,
+    transparency: f32,
+    refraction_highlights: bool,
+    tint_accent: Option<Color32>,
+) {
+    paint_glass_surface_ex(
+        painter,
+        rect,
+        radius,
+        dark,
+        false,
+        transparency,
+        refraction_highlights,
+        tint_accent,
+    );
+}
+
+/// Extended Liquid Glass chrome supporting OLED true-black surfaces.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_glass_surface_ex(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    oled: bool,
     transparency: f32,
     refraction_highlights: bool,
     tint_accent: Option<Color32>,
@@ -544,28 +578,32 @@ pub fn paint_glass_surface(
     painter.add(
         epaint::Shadow {
             offset: [0, 8],
-            blur: 24,
+            blur: 28,
             spread: 0,
-            color: if dark {
-                Color32::from_black_alpha(110)
+            color: if oled {
+                Color32::from_black_alpha(150)
+            } else if dark {
+                Color32::from_black_alpha(115)
             } else {
-                Color32::from_black_alpha(38)
+                Color32::from_black_alpha(40)
             },
         }
         .as_shape(rect, cr),
     );
 
     // 2. Frosted translucent base fill
-    let base = if dark {
-        Color32::from_rgba_unmultiplied(18, 22, 30, fill_alpha)
+    let base = if oled {
+        Color32::from_rgba_unmultiplied(4, 6, 10, fill_alpha.max(185))
+    } else if dark {
+        Color32::from_rgba_unmultiplied(16, 20, 29, fill_alpha)
     } else {
-        Color32::from_rgba_unmultiplied(248, 250, 254, fill_alpha)
+        Color32::from_rgba_unmultiplied(249, 251, 255, fill_alpha)
     };
     painter.rect_filled(rect, cr, base);
 
     // 3. Subtle chromatic album-art glass tint veil
     if let Some(accent) = tint_accent {
-        let tint_alpha = if dark { 20 } else { 14 };
+        let tint_alpha = if oled { 14 } else if dark { 22 } else { 15 };
         painter.rect_filled(
             rect,
             cr,
@@ -574,11 +612,44 @@ pub fn paint_glass_surface(
     }
 
     if refraction_highlights {
-        // 4. Outer crisp glass edge stroke
-        let border = if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 44)
+        // 3b. Soft upper curved-glass glossy sheen gradient (top 26% of panel)
+        let sheen_h = (rect.height() * 0.26).clamp(12.0, 88.0);
+        let sheen_rect = Rect::from_min_max(
+            rect.min,
+            Pos2::new(rect.right(), (rect.top() + sheen_h).min(rect.bottom())),
+        );
+        let sheen_top = if oled {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        } else if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 76)
+        };
+        let mut mesh = epaint::Mesh::default();
+        let uv = Pos2::ZERO;
+        mesh.vertices.push(epaint::Vertex { pos: sheen_rect.left_top(), uv, color: sheen_top });
+        mesh.vertices.push(epaint::Vertex { pos: sheen_rect.right_top(), uv, color: sheen_top });
+        mesh.vertices.push(epaint::Vertex {
+            pos: sheen_rect.right_bottom(),
+            uv,
+            color: Color32::TRANSPARENT,
+        });
+        mesh.vertices.push(epaint::Vertex {
+            pos: sheen_rect.left_bottom(),
+            uv,
+            color: Color32::TRANSPARENT,
+        });
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.with_clip_rect(rect).add(Shape::mesh(mesh));
+
+        // 4. Outer crisp glass edge stroke (with subtle chromatic tint when accent present)
+        let border = if oled {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+        } else if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 50)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
         };
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
 
@@ -588,10 +659,12 @@ pub fn paint_glass_surface(
             let y = inset.top() + 0.75;
             let x0 = inset.left() + radius.min(inset.width() * 0.25);
             let x1 = inset.right() - radius.min(inset.width() * 0.25);
-            let spec = if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 92)
+            let spec = if oled {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 72)
+            } else if dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 108)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 230)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 240)
             };
             painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.25, spec));
         }
@@ -602,9 +675,9 @@ pub fn paint_glass_surface(
             let x0 = inset.left() + radius.min(inset.width() * 0.25);
             let x1 = inset.right() - radius.min(inset.width() * 0.25);
             let bounce = if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 28)
             } else {
-                Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+                Color32::from_rgba_unmultiplied(15, 23, 42, 26)
             };
             painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.0, bounce));
         }

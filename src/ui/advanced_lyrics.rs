@@ -210,7 +210,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 FluidShaderParams {
                     colors: app.album_colors.colors(),
                     time_sec: app.album_colors.phase_sec(),
-                    mode: 0.0,
+                    mode: if prefs.oled_mode { 3.0 } else { 0.0 },
                     warp: if prefs.low_power { 0.35 } else { 0.72 },
                     brightness: 0.68,
                     frost: 0.70,
@@ -342,7 +342,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                         FluidShaderParams {
                             colors: app.album_colors.colors(),
                             time_sec: app.album_colors.phase_sec(),
-                            mode: 0.0,
+                            mode: if prefs.oled_mode { 3.0 } else { 0.0 },
                             warp: if prefs.low_power { 0.35 } else { 0.85 },
                             brightness: 0.78,
                             frost: 0.68,
@@ -868,11 +868,12 @@ fn render_karaoke_list(
         app.actions.push(Action::PauseLyricsFollow);
     }
 
-    // Quantized base font size (multiples of 2 pt) so the font atlas stays compact (#954).
+    // Quantized base font size (multiples of 2 pt) so the font atlas stays compact (#954),
+    // scaling proportionally from compact sidebars up to 1440p/4K widescreen displays.
     let raw_size = if is_fullscreen {
-        ((ui.available_width() * 0.044).clamp(24.0, 38.0) * prefs.font_scale).clamp(20.0, 52.0)
+        ((ui.available_width() * 0.045).clamp(24.0, 44.0) * prefs.font_scale).clamp(20.0, 56.0)
     } else {
-        (19.0 * prefs.font_scale).clamp(15.0, 30.0)
+        ((ui.available_width() * 0.048).clamp(17.0, 24.0) * prefs.font_scale).clamp(15.0, 32.0)
     };
     let base_size = (raw_size * 0.5).round() * 2.0;
     let gap = (if is_fullscreen { 24.0 } else { 14.0 }) * prefs.line_spacing;
@@ -1214,6 +1215,13 @@ fn paint_word_synced_line(
 
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h + 4.0), Sense::click());
     let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(
+            rect.expand2(vec2(10.0, 4.0)),
+            CornerRadius::same(10),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
+    }
 
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
@@ -1242,19 +1250,66 @@ fn paint_word_synced_line(
             // Base unlit word
             painter.galley(pos, lw.galley_dim, unlit_color);
 
-            // Progressive illuminated sweep clipped cleanly at `progress * width`
+            // Progressive illuminated sweep with soft 3-band feathered leading edge
             if lw.progress > 0.001 && lit > 0.02 {
                 let sweep_w = (lw.width * lw.progress).clamp(0.0, lw.width);
-                let clip = Rect::from_min_size(pos2(x - 1.0, y - 6.0), vec2(sweep_w + 2.0, lw.height + 12.0))
-                    .intersect(painter.clip_rect());
+                let feather = if lw.progress < 0.995 {
+                    (lw.width * 0.14).clamp(6.0, 18.0)
+                } else {
+                    0.0
+                };
+                let core_w = (sweep_w - feather * 0.45).max(0.0);
+                let clip_core = Rect::from_min_size(
+                    pos2(x - 1.0, y - 6.0),
+                    vec2(core_w + 1.5, lw.height + 12.0),
+                )
+                .intersect(painter.clip_rect());
+
+                // Soft ambient radiant bloom behind actively illuminated glyphs
                 if glow_color.a() > 0 {
-                    painter
-                        .with_clip_rect(clip)
-                        .galley(pos + vec2(0.0, 0.6), lw.galley_lit.clone(), glow_color);
+                    painter.with_clip_rect(clip_core).galley(
+                        pos + vec2(0.0, 0.9),
+                        lw.galley_lit.clone(),
+                        glow_color,
+                    );
+                    painter.with_clip_rect(clip_core).galley(
+                        pos - vec2(0.0, 0.5),
+                        lw.galley_lit.clone(),
+                        Color32::from_rgba_unmultiplied(
+                            glow_color.r(),
+                            glow_color.g(),
+                            glow_color.b(),
+                            glow_color.a() / 2,
+                        ),
+                    );
                 }
                 painter
-                    .with_clip_rect(clip)
-                    .galley(pos, lw.galley_lit, bright_color);
+                    .with_clip_rect(clip_core)
+                    .galley(pos, lw.galley_lit.clone(), bright_color);
+
+                // Feathered leading-edge gradient bands for liquid Apple Music light glide
+                if feather > 0.5 && core_w < lw.width {
+                    let mid_clip = Rect::from_min_size(
+                        pos2(x + core_w, y - 6.0),
+                        vec2(feather * 0.55, lw.height + 12.0),
+                    )
+                    .intersect(painter.clip_rect());
+                    let tip_clip = Rect::from_min_size(
+                        pos2(x + core_w + feather * 0.55, y - 6.0),
+                        vec2(feather * 0.55, lw.height + 12.0),
+                    )
+                    .intersect(painter.clip_rect());
+                    painter.with_clip_rect(mid_clip).galley(
+                        pos,
+                        lw.galley_lit.clone(),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 200),
+                    );
+                    painter.with_clip_rect(tip_clip).galley(
+                        pos,
+                        lw.galley_lit,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 115),
+                    );
+                }
             }
 
             x += lw.width + if lw.trailing_space { space_w } else { 0.0 };
@@ -1280,6 +1335,13 @@ fn paint_line_synced_text(
     let galley = crate::bidi::layout(ui.painter(), text, font, color, avail_w, usize::MAX, None);
     let size = galley.size();
     let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, size.y + 2.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(10.0, 4.0)),
+            CornerRadius::same(10),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
+    }
     let pos = if right_aligned {
         pos2((rect.right() - size.x).max(rect.left()), rect.top())
     } else {

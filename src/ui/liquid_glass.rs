@@ -56,7 +56,15 @@ pub fn effective_palette_from_base(
     };
 
     let fill_alpha = (lg.transparency.clamp(0.35, 0.92) * 255.0).round() as u8;
-    if dark {
+    if lg.is_oled() {
+        p.window = Color32::from_rgba_unmultiplied(0, 0, 0, fill_alpha.max(210));
+        p.panel = Color32::from_rgba_unmultiplied(5, 7, 11, fill_alpha.max(200));
+        p.surface = Color32::from_rgba_unmultiplied(14, 18, 26, (fill_alpha + 28).min(242));
+        p.surface_hover = Color32::from_rgba_unmultiplied(24, 30, 42, 246);
+        p.surface_active = Color32::from_rgba_unmultiplied(36, 44, 62, 250);
+        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 34);
+        p.overlay = Color32::from_rgba_unmultiplied(8, 10, 16, 246);
+    } else if dark {
         p.window = Color32::from_rgba_unmultiplied(14, 18, 26, fill_alpha.saturating_sub(18));
         p.panel = Color32::from_rgba_unmultiplied(18, 23, 33, fill_alpha);
         p.surface = Color32::from_rgba_unmultiplied(32, 40, 54, (fill_alpha + 24).min(235));
@@ -129,7 +137,13 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
         FluidShaderParams {
             colors: app.album_colors.colors(),
             time_sec: app.album_colors.phase_sec(),
-            mode: if dark { 1.0 } else { 2.0 },
+            mode: if lg.is_oled() {
+                3.0
+            } else if dark {
+                1.0
+            } else {
+                2.0
+            },
             warp: if !lg.animated_background {
                 0.25
             } else if app.exp_prefs.lyrics.low_power {
@@ -159,12 +173,14 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
         return;
     }
     let dark = lg.is_dark(app.palette.dark);
+    let oled = lg.is_oled();
     let tint = lg.dynamic_album_colors.then_some(app.palette.accent);
-    liquid_shader::paint_glass_surface(
+    liquid_shader::paint_glass_surface_ex(
         ui.painter(),
         rect,
         lg.corner_radius,
         dark,
+        oled,
         lg.transparency,
         lg.refraction_highlights,
         tint,
@@ -226,6 +242,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     for (v, label) in [
                         (LiquidGlassVariant::FollowPalette, "Follow Theme"),
                         (LiquidGlassVariant::Dark, "Dark Glass"),
+                        (LiquidGlassVariant::Oled, "OLED Black"),
                         (LiquidGlassVariant::Light, "Light Glass"),
                     ] {
                         let sel = app.exp_prefs.liquid_glass.variant == v;
@@ -357,6 +374,9 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         .changed();
                     changed |= ui
                         .checkbox(&mut app.exp_prefs.lyrics.show_furigana, "Japanese Furigana")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.exp_prefs.lyrics.oled_mode, "OLED True-Black")
                         .changed();
                     changed |= ui
                         .checkbox(&mut app.exp_prefs.lyrics.low_power, "Low-Power Mode (30 FPS)")
