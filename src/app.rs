@@ -795,6 +795,10 @@ pub struct App {
     pending_lyrics_import: Option<
         std::sync::mpsc::Receiver<(String, Result<crate::lyrics_engine::SyncedLyrics, String>)>,
     >,
+    /// Active native Lyrics Synchronization Editor session (when `Dialog::LyricsEditor` is open).
+    pub lyrics_editor: Option<crate::lyrics_engine::LyricsEditorSession>,
+    /// Off-UI-thread receiver for lyrics export (`rfd::FileDialog::save_file`).
+    pending_lyrics_export: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Off-UI-thread receiver for imported Spicetify `color.ini` / CSS variable files.
     pending_theme_import: Option<
         std::sync::mpsc::Receiver<Result<crate::theme_import::ImportedThemeBundle, String>>,
@@ -1582,6 +1586,8 @@ impl App {
             lyrics_spring_sidebar: crate::ui::advanced_lyrics::SpringScrollState::default(),
             lyrics_spring_fullscreen: crate::ui::advanced_lyrics::SpringScrollState::default(),
             pending_lyrics_import: None,
+            lyrics_editor: None,
+            pending_lyrics_export: None,
             pending_theme_import: None,
             frame_time_log_path: None,
             frame_times_ms: Vec::new(),
@@ -3529,6 +3535,111 @@ impl App {
         });
     }
 
+    /// Opens (or refreshes) the native Lyrics Synchronization Editor session for the
+    /// currently playing track without modifying original provider data.
+    pub fn open_lyrics_editor(&mut self) {
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        let current = match &self.synced_lyrics {
+            Loadable::Loaded(Some(rich)) => Some(rich.clone()),
+            _ => match &self.lyrics {
+                Loadable::Loaded(Some(basic)) => Some(crate::lyrics_engine::SyncedLyrics::from_basic(
+                    basic,
+                    crate::lyrics_engine::LyricsSource::Unknown,
+                )),
+                _ => None,
+            },
+        };
+        let orig = self.lyrics_provider_original.clone().or_else(|| {
+            current
+                .as_ref()
+                .filter(|c| c.source != crate::lyrics_engine::LyricsSource::UserImport)
+                .cloned()
+        });
+        self.lyrics_editor = Some(crate::lyrics_engine::LyricsEditorSession::open(
+            now.uri,
+            now.title,
+            now.subtitle,
+            current,
+            orig,
+        ));
+    }
+
+    /// Saves the edited lyrics strictly into `UserLyricsStore` (`lyrics_overrides/`),
+    /// preserving original cached provider data intact and updating the active UI immediately.
+    pub fn save_lyrics_editor_session(
+        &mut self,
+        session: &mut crate::lyrics_engine::LyricsEditorSession,
+    ) {
+        let mut edited = session.working.clone();
+        edited.source = crate::lyrics_engine::LyricsSource::UserImport;
+        edited.annotate_language();
+        let basic = edited.to_basic();
+        if self.lyrics_uri.as_deref() == Some(session.track_uri.as_str()) {
+            self.synced_lyrics = Loadable::Loaded(Some(edited.clone()));
+            self.lyrics = Loadable::Loaded(Some(basic));
+            self.lyrics_following = true;
+            self.lyrics_line_shown = None;
+        }
+        let overrides_dir = self.dirs.state.join("lyrics_overrides");
+        let uri = session.track_uri.clone();
+        let off = self.lyrics_user_offset_ms;
+        std::thread::spawn(move || {
+            let store = crate::lyrics_engine::UserLyricsStore::new(overrides_dir);
+            let mut ov = store.load(&uri).unwrap_or_default();
+            ov.offset_ms = off;
+            ov.imported = Some(edited);
+            let _ = store.save(&uri, &ov);
+        });
+        session.dirty = false;
+        session.status_message = Some("Saved local edit (original provider lyrics preserved)".into());
+        self.toast("Saved local lyrics edit");
+    }
+
+    /// Exports the current editor lyrics to a user-selected file off the UI thread.
+    pub fn export_lyrics_editor_session(
+        &mut self,
+        session: &crate::lyrics_engine::LyricsEditorSession,
+        format: crate::lyrics_engine::LyricsExportFormat,
+        ctx: &egui::Context,
+    ) {
+        let content = session.export(format);
+        let default_name = format!(
+            "{} - {}.{}",
+            session
+                .track_artist
+                .chars()
+                .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                .collect::<String>(),
+            session
+                .track_title
+                .chars()
+                .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                .collect::<String>(),
+            format.extension()
+        );
+        let ext = format.extension().to_string();
+        let label = format.label().to_string();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_lyrics_export = Some(rx);
+        std::thread::spawn(move || {
+            let chosen = rfd::FileDialog::new()
+                .set_title("Export Synchronized Lyrics")
+                .set_file_name(&default_name)
+                .add_filter(&label, &[&ext])
+                .save_file();
+            if let Some(path) = chosen {
+                let res = std::fs::write(&path, content)
+                    .map(|_| format!("Exported lyrics to {}", path.display()))
+                    .map_err(|e| format!("Failed to export lyrics: {e}"));
+                let _ = tx.send(res);
+                ctx_clone.request_repaint();
+            }
+        });
+    }
+
     /// Opens a native file dialog off the UI thread to import a local `.ttml`, `.elrc`,
     /// `.lrc`, or `.txt` file for the currently playing track.
     pub fn pick_and_import_lyrics_file(&mut self, ctx: &egui::Context) {
@@ -3625,6 +3736,22 @@ impl App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.pending_lyrics_import = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.pending_lyrics_export {
+            match rx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.pending_lyrics_export = None;
+                    self.toast(msg);
+                }
+                Ok(Err(err)) => {
+                    self.pending_lyrics_export = None;
+                    self.toast_error(err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_lyrics_export = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }

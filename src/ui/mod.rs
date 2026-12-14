@@ -17,6 +17,7 @@ mod line;
 pub mod liquid_glass;
 pub mod liquid_shader;
 pub mod login;
+pub mod lyrics_editor;
 mod lyrics;
 pub mod new_releases;
 pub mod player_bar;

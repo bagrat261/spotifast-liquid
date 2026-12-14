@@ -275,6 +275,10 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                     app.exp_prefs.lyrics.sidebar_expanded = !app.exp_prefs.lyrics.sidebar_expanded;
                     app.save_experimental_prefs();
                 }
+                if small_glass_chip(ui, "Edit", false).clicked() {
+                    app.open_lyrics_editor();
+                    app.actions.push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
+                }
                 if small_glass_chip(ui, "⚙", app.lyrics_spring_sidebar.settings_open).clicked() {
                     app.lyrics_spring_sidebar.settings_open = !app.lyrics_spring_sidebar.settings_open;
                 }
@@ -455,6 +459,10 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
         }
         if small_glass_chip(ui, "Settings", app.lyrics_spring_fullscreen.settings_open).clicked() {
             app.lyrics_spring_fullscreen.settings_open = !app.lyrics_spring_fullscreen.settings_open;
+        }
+        if small_glass_chip(ui, "Edit Sync", false).clicked() {
+            app.open_lyrics_editor();
+            app.actions.push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

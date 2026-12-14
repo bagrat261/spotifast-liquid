@@ -12,6 +12,7 @@
 //! Invariant: NEVER fabricates word-level timestamps from line-level sources.
 
 pub mod cache;
+pub mod editor;
 pub mod parsers;
 pub mod providers;
 pub mod romanize;
@@ -22,6 +23,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 pub use cache::{BoundedLyricsCache, CacheLookup, TrackLyricsOverride, UserLyricsStore};
+pub use editor::{
+    LyricsEditorSession, LyricsExportFormat, export_lyrics, format_lrc_clock, format_ttml_clock,
+};
 pub use parsers::{LyricsFormatHint, parse_auto, parse_clock_timestamp, parse_lrc_or_elrc, parse_plain, parse_ttml};
 pub use providers::{
     AttemptStatus, LyricsLookupInput, LyricsLookupOutcome, LyricsLookupReport, LyricsProviderConfig,

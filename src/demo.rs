@@ -1511,16 +1511,20 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.dialog = Some(Dialog::LiquidGlass);
                 }
             }
-            "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" => {
+            "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" | "lyrics-editor" => {
                 let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
                 let basic = rich.to_basic();
                 app.lyrics_uri = app.now_playing().map(|now| now.uri);
                 app.lyrics = Loadable::Loaded(Some(basic));
+                app.lyrics_provider_original = Some(rich.clone());
                 app.synced_lyrics = Loadable::Loaded(Some(rich));
                 app.lyrics_following = true;
                 app.exp_prefs.lyrics.enabled = true;
                 app.exp_prefs.lyrics.cinema_mode = surface == "advanced-lyrics-cinema";
-                if surface == "advanced-lyrics-sidebar" {
+                if surface == "lyrics-editor" {
+                    app.open_lyrics_editor();
+                    app.dialog = Some(Dialog::LyricsEditor);
+                } else if surface == "advanced-lyrics-sidebar" {
                     app.show_lyrics_panel = true;
                     app.exp_prefs.lyrics.sidebar_expanded = true;
                 } else {

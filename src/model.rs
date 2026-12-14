@@ -1137,6 +1137,8 @@ pub enum Dialog {
     Extensions,
     /// Experimental Phase 0.3 Liquid Glass theme & Advanced Lyrics settings.
     LiquidGlass,
+    /// Native Phase 0.4 lyrics synchronization editor (line/word timing, tap-to-sync, export).
+    LyricsEditor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
