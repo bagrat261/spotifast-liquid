@@ -44,6 +44,10 @@ pub struct AdvancedLyricsPrefs {
     pub low_power: bool,
     /// Expanded width mode for the right-side lyrics panel.
     pub sidebar_expanded: bool,
+    /// Global synchronization offset applied to every track in addition to per-track offset (`-5000..=5000 ms`).
+    pub global_offset_ms: i32,
+    /// Unified automatic lyrics provider ordering, tolerances, and local folder settings.
+    pub providers: crate::lyrics_engine::LyricsProviderConfig,
 }
 
 impl Default for AdvancedLyricsPrefs {
@@ -62,6 +66,8 @@ impl Default for AdvancedLyricsPrefs {
             fps_cap: 60,
             low_power: false,
             sidebar_expanded: false,
+            global_offset_ms: 0,
+            providers: crate::lyrics_engine::LyricsProviderConfig::default(),
         }
     }
 }
@@ -72,6 +78,8 @@ impl AdvancedLyricsPrefs {
         self.inactive_soft_blur = self.inactive_soft_blur.clamp(0.0, 1.0);
         self.font_scale = self.font_scale.clamp(0.75, 1.50);
         self.line_spacing = self.line_spacing.clamp(0.75, 1.60);
+        self.global_offset_ms = self.global_offset_ms.clamp(-5_000, 5_000);
+        self.providers.sanitize();
         if !ALLOWED_FPS_CAPS.contains(&self.fps_cap) {
             self.fps_cap = 60;
         }

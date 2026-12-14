@@ -13,6 +13,7 @@
 
 pub mod cache;
 pub mod parsers;
+pub mod providers;
 pub mod romanize;
 
 use std::path::Path;
@@ -20,8 +21,14 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-pub use cache::{BoundedLyricsCache, TrackLyricsOverride, UserLyricsStore};
+pub use cache::{BoundedLyricsCache, CacheLookup, TrackLyricsOverride, UserLyricsStore};
 pub use parsers::{LyricsFormatHint, parse_auto, parse_clock_timestamp, parse_lrc_or_elrc, parse_plain, parse_ttml};
+pub use providers::{
+    AttemptStatus, LyricsLookupInput, LyricsLookupOutcome, LyricsLookupReport, LyricsProviderConfig,
+    LyricsProviderKind, ProviderAttempt, build_lyrics_http_client, fetch_lrclib_rich,
+    parse_spotify_rich_lyrics, resolve_lyrics_unified, score_candidate_match,
+    validate_custom_lrclib_url,
+};
 pub use romanize::{FuriganaSpan, ScriptKind, detect_script, furigana_spans, needs_romanization, romanize_line};
 
 /// Highest true timing granularity present in a `SyncedLyrics` document.
@@ -57,6 +64,7 @@ pub enum LyricsSource {
     Unknown,
     SpotifySession,
     Lrclib,
+    CustomLrclib,
     LocalAudioTag,
     LocalSidecarFile,
     UserImport,
@@ -332,6 +340,35 @@ impl SyncedLyrics {
         };
         out.annotate_language();
         out
+    }
+
+    /// Recomputes instrumental interlude ranges from current line timestamps.
+    pub fn recompute_interludes(&mut self) {
+        let mut interludes = Vec::new();
+        if let Some(first) = self.lines.first().and_then(|l| l.start_ms)
+            && first >= 6_000
+        {
+            interludes.push(InstrumentalInterlude {
+                start_ms: 0,
+                end_ms: first,
+            });
+        }
+        let mut running_end: Option<u32> = None;
+        for line in &self.lines {
+            if let (Some(prev_end), Some(start)) = (running_end, line.start_ms)
+                && start.saturating_sub(prev_end) >= parsers::AUTO_INTERLUDE_GAP_MS
+            {
+                interludes.push(InstrumentalInterlude {
+                    start_ms: prev_end,
+                    end_ms: start,
+                });
+            }
+            if let Some(end) = line.end_ms.or(line.start_ms) {
+                running_end = Some(running_end.map_or(end, |cur| cur.max(end)));
+            }
+        }
+        interludes.sort_by_key(|x| x.start_ms);
+        self.interludes = interludes;
     }
 
     /// Populates dominant script detection, romanization (when not already supplied by TTML),

@@ -1035,6 +1035,10 @@ pub struct LyricsRequest {
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
     pub local_file: Option<std::path::PathBuf>,
+    /// Unified provider priority, enabled providers, duration tolerance & local folder.
+    pub provider_config: crate::lyrics_engine::LyricsProviderConfig,
+    /// Skip positive/negative caches (e.g. explicit Retry or post-revert refresh).
+    pub bypass_cache: bool,
 }
 
 pub enum Event {
@@ -1131,11 +1135,13 @@ pub enum Event {
         result: Result<Option<crate::lyrics::Lyrics>, String>,
     },
     /// Universal rich synchronized lyrics (TTML, ELRC, LRC, plain, user-imported, sidecar)
-    /// plus per-track offset metadata for the Phase 0.3 advanced lyrics engine.
+    /// plus per-track offset metadata, preserved original provider lyrics, and attribution report.
     RichLyrics {
         uri: String,
         lyrics: Option<crate::lyrics_engine::SyncedLyrics>,
+        provider_original: Option<crate::lyrics_engine::SyncedLyrics>,
         offset_ms: i32,
+        report: crate::lyrics_engine::LyricsLookupReport,
     },
     /// The account's playlist tree, folders and all, and which of its
     /// playlists take songs from this account.
@@ -4969,118 +4975,58 @@ impl Worker {
         if let Some(prev) = self.lyrics_task.take() {
             prev.abort();
         }
-        let http = self.http.client();
+        // Dedicated token-free HTTP client for external lyrics providers; never carries
+        // Spotify OAuth tokens, cookies, or session credentials.
+        let lyrics_http = crate::lyrics_engine::build_lyrics_http_client().ok();
         let events = self.events.clone();
         let waker = self.waker.clone();
-        let cache_dir = self.dirs.lyrics_cache_dir();
         let overrides_dir = self.dirs.state.join("lyrics_overrides");
         let rich_cache_dir = self.dirs.cache.join("lyrics_v3");
         let engine = self.engine.clone();
         let task = tokio::spawn(async move {
-            // 1. User-imported override (TTML / ELRC / LRC / TXT) & per-track offset.
-            let uri_for_override = request.uri.clone();
-            let overrides_dir_bg = overrides_dir.clone();
-            let user_override = tokio::task::spawn_blocking(move || {
-                crate::lyrics_engine::UserLyricsStore::new(overrides_dir_bg).load(&uri_for_override)
-            })
-            .await
-            .ok()
-            .flatten();
-            let offset_ms = user_override.as_ref().map_or(0, |ov| ov.offset_ms);
-            if let Some(mut imported) = user_override.and_then(|ov| ov.imported) {
-                imported.annotate_language();
-                let basic = imported.to_basic();
-                let _ = events.send(Event::RichLyrics {
-                    uri: request.uri.clone(),
-                    lyrics: Some(imported),
-                    offset_ms,
-                });
-                let _ = events.send(Event::Lyrics {
-                    uri: request.uri,
-                    result: Ok(Some(basic)),
-                });
-                waker.wake();
-                return;
-            }
-
-            // 2. Local audio sidecar (.ttml / .elrc / .lrc) then embedded audio tags.
-            let (sidecar, own) = match request.local_file {
-                Some(file) => tokio::task::spawn_blocking(move || {
-                    let sidecar = crate::lyrics_engine::load_local_sidecar_lyrics(&file);
-                    let embedded = if sidecar.is_none() {
-                        crate::local_tags::lyrics(&file)
-                    } else {
-                        None
+            let input = crate::lyrics_engine::LyricsLookupInput {
+                uri: request.uri.clone(),
+                query: request.query.clone(),
+                local_file: request.local_file.clone(),
+                config: request.provider_config.clone(),
+                bypass_cache: request.bypass_cache,
+            };
+            let outcome = crate::lyrics_engine::resolve_lyrics_unified(
+                input,
+                lyrics_http.as_ref(),
+                overrides_dir,
+                rich_cache_dir,
+                None,
+                false,
+                move |track_uri| async move {
+                    let Some(engine) = engine else {
+                        return Err("no-session".to_string());
                     };
-                    (sidecar, embedded)
-                })
-                .await
-                .unwrap_or((None, None)),
-                None => (None, None),
-            };
-            if let Some(mut rich_sidecar) = sidecar {
-                rich_sidecar.annotate_language();
-                let basic = rich_sidecar.to_basic();
-                let _ = events.send(Event::RichLyrics {
-                    uri: request.uri.clone(),
-                    lyrics: Some(rich_sidecar),
-                    offset_ms,
-                });
-                let _ = events.send(Event::Lyrics {
-                    uri: request.uri,
-                    result: Ok(Some(basic)),
-                });
-                waker.wake();
-                return;
-            }
-
-            // 3. Embedded tag -> authorized Spotify session -> LRCLIB (existing upstream order).
-            let (source, exact) = match own {
-                Some(found) => (crate::lyrics_engine::LyricsSource::LocalAudioTag, Some(found)),
-                None => (
-                    crate::lyrics_engine::LyricsSource::SpotifySession,
-                    spotify_lyrics(engine, &request.uri, &cache_dir).await,
-                ),
-            };
-            let (final_source, result) = match exact {
-                Some(found) => (source, Ok(Some(found))),
-                None => match http {
-                    Ok(http) => (
-                        crate::lyrics_engine::LyricsSource::Lrclib,
-                        crate::lyrics::fetch(&http, &cache_dir, &request.query)
-                            .await
-                            .map_err(|error| format!("{error:#}")),
-                    ),
-                    Err(error) => (crate::lyrics_engine::LyricsSource::Lrclib, Err(error)),
+                    engine
+                        .lyrics_json(&track_uri)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
                 },
-            };
+            )
+            .await;
 
-            if let Ok(Some(ref basic)) = result {
-                let rich = crate::lyrics_engine::SyncedLyrics::from_basic(basic, final_source);
-                // Persist in bounded LRU rich cache off-UI-thread.
-                let cache_key = request.uri.clone();
-                let rich_for_cache = rich.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let mut cache = crate::lyrics_engine::BoundedLyricsCache::new(rich_cache_dir);
-                    cache.put(&cache_key, rich_for_cache);
-                })
-                .await;
-                let _ = events.send(Event::RichLyrics {
-                    uri: request.uri.clone(),
-                    lyrics: Some(rich),
-                    offset_ms,
-                });
-            } else if result.is_ok() {
-                let _ = events.send(Event::RichLyrics {
-                    uri: request.uri.clone(),
-                    lyrics: None,
-                    offset_ms,
-                });
-            }
+            let basic_result: Result<Option<crate::lyrics::Lyrics>, String> =
+                match (&outcome.lyrics, &outcome.fatal_error) {
+                    (Some(rich), _) => Ok(Some(rich.to_basic())),
+                    (None, Some(err)) => Err(err.clone()),
+                    (None, None) => Ok(None),
+                };
 
+            let _ = events.send(Event::RichLyrics {
+                uri: request.uri.clone(),
+                lyrics: outcome.lyrics,
+                provider_original: outcome.provider_original,
+                offset_ms: outcome.offset_ms,
+                report: outcome.report,
+            });
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
-                result,
+                result: basic_result,
             });
             waker.wake();
         });
@@ -6733,6 +6679,7 @@ fn settle<T>(result: Result<T, session_reads::Failure>) -> Option<ApiResult<T>> 
 /// Spotify's transcription of the track, when the local session can ask for
 /// one. Answers are cached like LRCLIB's, "none" included; `None` falls
 /// back to LRCLIB.
+#[cfg(test)]
 async fn spotify_lyrics(
     engine: Option<Arc<Engine>>,
     uri: &str,

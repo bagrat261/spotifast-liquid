@@ -21,12 +21,30 @@ pub const MAX_DISK_ENTRIES: usize = 256;
 pub const MAX_DISK_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum single user-imported lyrics file size (512 KiB).
 pub const MAX_IMPORT_BYTES: usize = 512 * 1024;
-/// Default cache TTL (30 days).
+/// Default positive cache TTL (30 days).
 pub const DISK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Default negative-result ("not found") cache TTL (24 hours).
+pub const NEGATIVE_DISK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Result of querying `BoundedLyricsCache::lookup`.
+#[derive(Clone, Debug)]
+pub enum CacheLookup {
+    Hit(SyncedLyrics),
+    NegativeHit,
+    Miss,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DiskCacheRecord {
+    Found { lyrics: SyncedLyrics },
+    NotFound { providers_tried: Vec<String> },
+}
 
 #[derive(Clone, Debug)]
 struct MemEntry {
-    lyrics: SyncedLyrics,
+    lyrics: Option<SyncedLyrics>,
+    inserted_at: SystemTime,
     est_bytes: usize,
 }
 
@@ -81,48 +99,116 @@ impl BoundedLyricsCache {
     }
 
     pub fn get(&mut self, key: &str) -> Option<SyncedLyrics> {
+        match self.lookup(key) {
+            CacheLookup::Hit(lyrics) => Some(lyrics),
+            CacheLookup::NegativeHit | CacheLookup::Miss => None,
+        }
+    }
+
+    /// Looks up positive OR negative cached results with distinct TTLs.
+    pub fn lookup(&mut self, key: &str) -> CacheLookup {
         if let Some(entry) = self.mem.get(key) {
-            let lyrics = entry.lyrics.clone();
-            self.touch(key);
-            return Some(lyrics);
+            let ttl = if entry.lyrics.is_some() {
+                DISK_TTL
+            } else {
+                NEGATIVE_DISK_TTL
+            };
+            if entry.inserted_at.elapsed().unwrap_or(ttl) < ttl {
+                let res = match &entry.lyrics {
+                    Some(l) => CacheLookup::Hit(l.clone()),
+                    None => CacheLookup::NegativeHit,
+                };
+                self.touch(key);
+                return res;
+            }
+            self.invalidate_mem(key);
         }
         let path = self.disk_path(key);
-        let meta = std::fs::metadata(&path).ok()?;
-        let modified = meta.modified().ok()?;
-        if modified.elapsed().unwrap_or(DISK_TTL) >= DISK_TTL {
-            let _ = std::fs::remove_file(&path);
-            return None;
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return CacheLookup::Miss;
+        };
+        let Ok(modified) = meta.modified() else {
+            return CacheLookup::Miss;
+        };
+        let elapsed = modified.elapsed().unwrap_or(DISK_TTL);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return CacheLookup::Miss;
+        };
+        if let Ok(record) = serde_json::from_str::<DiskCacheRecord>(&text) {
+            match record {
+                DiskCacheRecord::Found { lyrics } => {
+                    if elapsed >= DISK_TTL {
+                        let _ = std::fs::remove_file(&path);
+                        return CacheLookup::Miss;
+                    }
+                    self.put_mem_opt(key.to_string(), Some(lyrics.clone()), modified);
+                    return CacheLookup::Hit(lyrics);
+                }
+                DiskCacheRecord::NotFound { .. } => {
+                    if elapsed >= NEGATIVE_DISK_TTL {
+                        let _ = std::fs::remove_file(&path);
+                        return CacheLookup::Miss;
+                    }
+                    self.put_mem_opt(key.to_string(), None, modified);
+                    return CacheLookup::NegativeHit;
+                }
+            }
         }
-        let text = std::fs::read_to_string(&path).ok()?;
-        let parsed: SyncedLyrics = serde_json::from_str(&text).ok()?;
-        self.put_mem(key.to_string(), parsed.clone());
-        Some(parsed)
+        // Legacy Phase 0.3 raw `SyncedLyrics` JSON cache file compatibility.
+        if elapsed >= DISK_TTL {
+            let _ = std::fs::remove_file(&path);
+            return CacheLookup::Miss;
+        }
+        if let Ok(parsed) = serde_json::from_str::<SyncedLyrics>(&text) {
+            self.put_mem_opt(key.to_string(), Some(parsed.clone()), modified);
+            return CacheLookup::Hit(parsed);
+        }
+        CacheLookup::Miss
     }
 
     pub fn put(&mut self, key: &str, lyrics: SyncedLyrics) {
-        self.put_mem(key.to_string(), lyrics.clone());
-        if let Ok(json) = serde_json::to_string(&lyrics) {
-            if self.disk_dir.exists() || std::fs::create_dir_all(&self.disk_dir).is_ok() {
-                let path = self.disk_path(key);
-                let tmp = path.with_extension("tmp");
-                if std::fs::write(&tmp, &json).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
-                self.evict_disk_if_needed();
+        self.put_mem_opt(key.to_string(), Some(lyrics.clone()), SystemTime::now());
+        let record = DiskCacheRecord::Found { lyrics };
+        if let Ok(json) = serde_json::to_string(&record) {
+            self.write_disk(key, &json);
+        }
+    }
+
+    /// Stores a bounded negative-result ("not found") cache record when all providers
+    /// responded cleanly with a miss (never called on transient network failures).
+    pub fn put_negative(&mut self, key: &str, providers_tried: Vec<String>) {
+        self.put_mem_opt(key.to_string(), None, SystemTime::now());
+        let record = DiskCacheRecord::NotFound { providers_tried };
+        if let Ok(json) = serde_json::to_string(&record) {
+            self.write_disk(key, &json);
+        }
+    }
+
+    fn write_disk(&self, key: &str, json: &str) {
+        if self.disk_dir.exists() || std::fs::create_dir_all(&self.disk_dir).is_ok() {
+            let path = self.disk_path(key);
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
             }
+            self.evict_disk_if_needed();
         }
     }
 
     pub fn invalidate(&mut self, key: &str) {
+        self.invalidate_mem(key);
+        let _ = std::fs::remove_file(self.disk_path(key));
+    }
+
+    fn invalidate_mem(&mut self, key: &str) {
         if let Some(old) = self.mem.remove(key) {
             self.mem_bytes = self.mem_bytes.saturating_sub(old.est_bytes);
             self.order.retain(|k| k != key);
         }
-        let _ = std::fs::remove_file(self.disk_path(key));
     }
 
-    fn put_mem(&mut self, key: String, lyrics: SyncedLyrics) {
-        let est = estimate_bytes(&lyrics);
+    fn put_mem_opt(&mut self, key: String, lyrics: Option<SyncedLyrics>, inserted_at: SystemTime) {
+        let est = lyrics.as_ref().map_or(128, estimate_bytes);
         if let Some(old) = self.mem.remove(&key) {
             self.mem_bytes = self.mem_bytes.saturating_sub(old.est_bytes);
             self.order.retain(|k| k != &key);
@@ -132,6 +218,7 @@ impl BoundedLyricsCache {
             key.clone(),
             MemEntry {
                 lyrics,
+                inserted_at,
                 est_bytes: est,
             },
         );

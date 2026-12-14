@@ -403,6 +403,91 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     &mut app.exp_prefs.lyrics.inactive_soft_blur,
                     0.0..=1.0,
                 );
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                theme::text(
+                    ui,
+                    "Automatic Lyrics Providers & Sync Priority",
+                    theme::semibold(13.0),
+                    palette.text,
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.lyrics.providers.auto_fetch_on_track_start,
+                            "Auto-fetch on track start",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.lyrics.providers.prefer_authentic_word_sync,
+                            "Upgrade to authentic word/syllable sync",
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    theme::text(ui, "Global Offset (ms):", theme::regular(12.5), palette.secondary);
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut app.exp_prefs.lyrics.global_offset_ms)
+                                .range(-5_000..=5_000)
+                                .speed(10)
+                                .suffix(" ms"),
+                        )
+                        .changed();
+                    ui.add_space(10.0);
+                    theme::text(ui, "Duration Tolerance:", theme::regular(12.5), palette.secondary);
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(
+                                &mut app.exp_prefs.lyrics.providers.duration_tolerance_secs,
+                            )
+                            .range(2..=60)
+                            .suffix(" s"),
+                        )
+                        .changed();
+                });
+                ui.add_space(4.0);
+                let order_snapshot = app.exp_prefs.lyrics.providers.provider_order.clone();
+                let len = order_snapshot.len();
+                for (idx, provider) in order_snapshot.into_iter().enumerate() {
+                    let mut on = app.exp_prefs.lyrics.providers.is_enabled(provider);
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut on, provider.label()).changed() {
+                            app.exp_prefs.lyrics.providers.set_enabled(provider, on);
+                            changed = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if idx + 1 < len && ui.small_button("↓").clicked() {
+                                app.exp_prefs.lyrics.providers.move_down(provider);
+                                changed = true;
+                            }
+                            if idx > 0 && ui.small_button("↑").clicked() {
+                                app.exp_prefs.lyrics.providers.move_up(provider);
+                                changed = true;
+                            }
+                        });
+                    });
+                }
+                if let Some(report) = &app.lyrics_lookup_report {
+                    ui.add_space(4.0);
+                    theme::text(
+                        ui,
+                        format!("Active track: {}", report.summary_badge()),
+                        theme::semibold(12.0),
+                        palette.accent,
+                    );
+                    if let Some(attr) = &report.attribution {
+                        theme::text(
+                            ui,
+                            format!("Attribution: {attr}"),
+                            theme::regular(11.5),
+                            palette.secondary,
+                        );
+                    }
+                }
             });
         });
 

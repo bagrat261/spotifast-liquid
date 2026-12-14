@@ -572,14 +572,19 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         .truncate(),
     );
     if let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app) {
-        let badge = match rich.precision {
-            TimingPrecision::Syllable => "Syllable-synced",
-            TimingPrecision::Word => "Word-synced",
-            TimingPrecision::Line => "Line-synced",
-            TimingPrecision::Plain => "Unsynced",
+        let badge = if let Some(report) = &app.lyrics_lookup_report {
+            report.summary_badge()
+        } else {
+            match rich.precision {
+                TimingPrecision::Syllable => "Syllable-synced".to_string(),
+                TimingPrecision::Word => "Word-synced".to_string(),
+                TimingPrecision::Line => "Line-synced".to_string(),
+                TimingPrecision::Plain => "Unsynced".to_string(),
+            }
         };
-        let off = if app.lyrics_user_offset_ms != 0 {
-            format!(" · Offset {:+}ms", app.lyrics_user_offset_ms)
+        let total_off = app.total_lyrics_offset_ms();
+        let off = if total_off != 0 {
+            format!(" · Offset {total_off:+}ms")
         } else {
             String::new()
         };
@@ -587,7 +592,7 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         text.label(
             egui::RichText::new(format!("{badge}{off}"))
                 .font(theme::regular(11.5))
-                .color(Color32::from_rgba_unmultiplied(210, 222, 240, 160)),
+                .color(Color32::from_rgba_unmultiplied(210, 222, 240, 175)),
         );
     }
 }
@@ -833,7 +838,7 @@ fn render_karaoke_list(
     };
 
     let prefs = app.exp_prefs.lyrics.clone();
-    let offset_ms = app.lyrics_user_offset_ms;
+    let offset_ms = app.total_lyrics_offset_ms();
     let effective_pos = lyrics.effective_position_ms(pos_ms, offset_ms);
     let primary_active = lyrics.active_line_at(pos_ms, offset_ms);
     let active_set = lyrics.active_lines_at(pos_ms, offset_ms);
@@ -1403,7 +1408,7 @@ fn schedule_animation_frame(app: &App, ctx: &egui::Context, playing: bool, trans
             && let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app)
         {
             let now_ms = app.lyrics_clock.position_at(Instant::now());
-            let eff = rich.effective_position_ms(now_ms, app.lyrics_user_offset_ms);
+            let eff = rich.effective_position_ms(now_ms, app.total_lyrics_offset_ms());
             if let Some(next_ms) = rich
                 .lines
                 .iter()

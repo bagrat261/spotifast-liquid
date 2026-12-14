@@ -775,6 +775,10 @@ pub struct App {
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
     /// Universal rich synchronized lyrics (TTML, ELRC, LRC, plain, user-imported, CJK/furigana).
     pub synced_lyrics: Loadable<Option<crate::lyrics_engine::SyncedLyrics>>,
+    /// Preserved original provider lyrics so local user edits never overwrite provider data.
+    pub lyrics_provider_original: Option<crate::lyrics_engine::SyncedLyrics>,
+    /// Attribution and diagnostics report from the most recent multi-provider lyrics lookup.
+    pub lyrics_lookup_report: Option<crate::lyrics_engine::LyricsLookupReport>,
     /// High-precision interpolated playback clock for smooth word/syllable karaoke.
     pub lyrics_clock: crate::lyrics_engine::PlaybackClock,
     /// Per-track user timing offset adjustment (ms, persisted in `lyrics_overrides/`).
@@ -1569,6 +1573,8 @@ impl App {
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
             synced_lyrics: Loadable::NotLoaded,
+            lyrics_provider_original: None,
+            lyrics_lookup_report: None,
             lyrics_clock: crate::lyrics_engine::PlaybackClock::default(),
             lyrics_user_offset_ms: 0,
             exp_prefs,
@@ -4112,11 +4118,17 @@ impl App {
                 Event::RichLyrics {
                     uri,
                     lyrics,
+                    provider_original,
                     offset_ms,
+                    report,
                 } => {
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
                         self.synced_lyrics = Loadable::Loaded(lyrics);
+                        if provider_original.is_some() {
+                            self.lyrics_provider_original = provider_original;
+                        }
                         self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
+                        self.lyrics_lookup_report = Some(report);
                     }
                 }
                 Event::PlaylistCache {
@@ -5550,9 +5562,11 @@ impl App {
         {
             self.refresh_queue(true);
         }
-        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
-            // Fullscreen shows lyrics without the panel flag when the
-            // queue column is open; a track change must refresh them.
+        if self.show_lyrics_panel
+            || self.lyrics_fullscreen.is_some()
+            || (self.exp_prefs.lyrics.providers.auto_fetch_on_track_start && !self.offline)
+        {
+            // Automatically retrieve lyrics on track start when enabled (or when lyrics are visible).
             self.request_lyrics();
         }
     }
@@ -5618,13 +5632,27 @@ impl App {
         self.request_lyrics();
     }
 
+    /// Combined global + per-track synchronization offset in milliseconds.
+    pub fn total_lyrics_offset_ms(&self) -> i32 {
+        self.exp_prefs
+            .lyrics
+            .global_offset_ms
+            .saturating_add(self.lyrics_user_offset_ms)
+            .clamp(-15_000, 15_000)
+    }
+
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
+        self.request_lyrics_with_options(false);
+    }
+
+    pub fn request_lyrics_with_options(&mut self, bypass_cache: bool) {
         let Some(now) = self.now_playing() else {
             return;
         };
-        if self.lyrics_uri.as_deref() == Some(now.uri.as_str())
+        if !bypass_cache
+            && self.lyrics_uri.as_deref() == Some(now.uri.as_str())
             && !matches!(self.lyrics, Loadable::NotLoaded | Loadable::Failed(_))
         {
             return;
@@ -5633,6 +5661,8 @@ impl App {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
             self.lyrics_user_offset_ms = 0;
+            self.lyrics_provider_original = None;
+            self.lyrics_lookup_report = None;
         }
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
@@ -5658,6 +5688,8 @@ impl App {
                 duration_ms: now.duration_ms,
             },
             local_file,
+            provider_config: self.exp_prefs.lyrics.providers.clone(),
+            bypass_cache,
         })));
     }
 
@@ -15115,7 +15147,7 @@ impl App {
             Action::PauseLyricsFollow => self.lyrics_following = false,
             Action::RetryLyrics => {
                 self.lyrics_retries = 0;
-                self.request_lyrics();
+                self.request_lyrics_with_options(true);
             }
             Action::ToggleDevicesPopup => {
                 self.show_devices = !self.show_devices;
