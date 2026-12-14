@@ -198,72 +198,66 @@ remains the fallback.
 Sonos speakers use the Spotify Connect session for playback control. Enable
 local playback first, then select the speaker in the device picker.
 
-## Experimental Fork — Phase 0.1–0.3 Native Spicetify Compatibility, Advanced Lyrics & Liquid Glass
+## Experimental Fork — Phase 0.1–0.4 Native Spicetify Compatibility, Synchronized Lyrics, Liquid Glass & Marketplace
 
-> **Status & Compliance Notice**: This branch (`exp/phase-0.3-lyrics-liquid-glass`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, preserving `phase-0.1-final` @ `f862ace` and `phase-0.2-final` @ `c7cabe8`) is an **experimental research prototype**. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and third-party licensing review. It contains **zero** proprietary Spotify code/assets, **zero** AGPL-3.0 or unlicensed code/assets (100% clean-room MIT Rust + GLSL), **zero** ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
+> **Status & Compliance Notice**: This branch (`exp/phase-0.4-real-world-usability`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, and `phase-0.3-final` @ `978e199`) is an **experimental research prototype**. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and third-party licensing review. It contains **zero** proprietary Spotify code/assets, **zero** AGPL-3.0 or unlicensed code/assets (100% clean-room MIT Rust + GLSL), **zero** ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
 
 ### What Was Added (Preserving Native Spotifast)
 
-Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, classic lyrics, equalizer, and Spotify Connect remain intact and unmodified. With zero Chromium/WebView/Electron and zero new Cargo crates beyond Phase 0.1's `rquickjs`, Phase 0.3 delivers:
+Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, classic lyrics, equalizer, and Spotify Connect remain intact and unmodified. With **zero Chromium/WebView/Electron** and **zero new Cargo crates** beyond Phase 0.1's `rquickjs`, Phase 0.4 transforms the prototype into a daily-driver native music client:
 
-- **Universal Clean-Room Native Lyrics Engine (`src/lyrics_engine/`)**: Provider-independent MIT engine supporting Plain, Line-synced, Word-synced, and Syllable-synced timing; TTML (words, syllables, `ttm:agent` duets, `ttm:role="x-bg"` background vocals, `<transliteration>`), Enhanced LRC (`<mm:ss.xx>`, `[offset:]`), LRC, and plain-text parsing without ever fabricating word timestamps; pure-Rust Korean Revised Romanization, Japanese Hepburn + furigana (`FuriganaSpan`), Chinese Pinyin, Cyrillic transliteration, and RTL (`crate::bidi`); bounded LRU memory (`64` / `4 MiB`) + disk (`256` / `16 MiB`) caches; user `.ttml`/`.elrc`/`.lrc` import & per-track timing offsets; `PlaybackClock`; and immediate `AbortHandle` track-change cancellation.
-- **Optional Native Advanced Karaoke Renderer & GPU Fluid Shader (`src/ui/advanced_lyrics.rs`, `src/ui/liquid_shader.rs`)**: Apple Music-inspired karaoke presentation preserving classic lyrics and MilkDrop: progressive word/syllable sweep highlight, critically-damped spring scrolling, animated album-art OpenGL fragment shader (`egui_glow`, zero CPU blur), Fullscreen / Cinema / expandable Sidebar views, click-to-seek, optional floating glass controls, furigana & romanization, `30/60/120/144/240 FPS` caps, Low-Power mode (30 FPS), and verified `0.000%` CPU pause when minimized/occluded/paused.
-- **Experimental Native Liquid Glass Theme & Generic Spicetify Theme Importer (`src/ui/liquid_glass.rs`, `src/theme_import.rs`)**: Clean-room Dark & Light Liquid Glass panels with Fresnel specular rims and refraction highlights, window-wide animated GPU frosted backdrop, floating rounded playback bar, live native settings dialog (`Profile Menu -> Liquid Glass & Lyrics`), and generic Spicetify `color.ini` / `--spice-*` / `--liquify-*` CSS-variable importer with honest diagnostics for skipped DOM CSS rules.
-- **DNS-Pinned Hardened Spicetify Extension Runtime (`src/extensions/`, `src/ui/extensions.rs`)**: Isolated `rquickjs 0.15` runtimes per extension on `spotifast-ext-host`, hop-scoped DNS-pinned `CosmosAsync` (`resolve_to_addrs` + `.no_proxy()` + full `rustls` TLS verification + extended IPv6 SSRF blocking), mediated `GraphQL`, per-extension `LocalStorage`, Semantic Virtual DOM bridge, adaptive timer backoff/auto-suspension, `notify` hot reload, Safe Mode + crash sentinel, and local `.js` installer with explicit User Approval UI (**15 / 29** unmodified extensions functionally active: 10 Fully + 5 Partially).
+- **Unified Automatic Multi-Provider Lyrics Engine (`src/lyrics_engine/providers.rs`)**: Track-start automatic retrieval across prioritized providers (**User Edits** -> **Local Files** -> **Spotify Session** -> **LRCLIB** -> optional HTTPS custom LRCLIB), duration matching & scoring, instrumental detection, bounded `24 h` negative-result cache (transient errors never poisoned), immediate `AbortHandle` track-change cancellation, global & per-track offsets, attribution diagnostics, authentic syllable/word > line > plain priority (never fabricating word timestamps), and a strictly token-free HTTP client (`build_lyrics_http_client()` via `rustls` ring).
+- **Native Lyrics Synchronization Editor (`src/lyrics_engine/editor.rs`, `src/ui/lyrics_editor.rs`)**: Line & inline word timestamp editing, live playback preview (`Play/Pause`, `-2s`/`+2s`, seek-to-line), **Tap-to-Sync** (Line & Word modes with Spacebar), global & per-track offsets, `Shift All ±100ms`, 64-step Undo/Redo, non-destructive local storage with 1-click **Revert to Provider**, and TTML / Enhanced LRC / Standard LRC / Plain Text import & export.
+- **Upgraded Apple Music-Inspired Karaoke & Liquid Glass Visuals (`src/ui/{advanced_lyrics,liquid_shader,liquid_glass}.rs`)**: 3-band feathered progressive word sweep + dual-layer ambient glow, true-black **Liquid Glass OLED** (`#000000`) aurora shader, upper curved-glass refraction sheen, tactile hover pills, HiDPI 1440p/4K typography scaling, native VSync high-refresh pacing (`30 / 60 / 120 / 144 / 240 FPS` verified up to `~240 FPS`), and `0.000%` CPU pause when minimized.
+- **Native Theme Manager (`src/ui/theme_manager.rs`, `src/theme_import.rs`)**: Original Spotifast, Liquid Glass Dark / OLED / Light presets, 4 curated clean-room custom schemes + user-saved schemes with live RGB color pickers, instant live preview + 1-click **Revert Preview**, **Reset Defaults**, Spicetify `color.ini` / `--spice-*` / `--liquify-*` CSS variable import (with honest unsupported-CSS diagnostics), and `.ini` / `.json` theme export.
+- **Secure Native Extension & Theme Marketplace (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`)**: Curated clean-room MIT starters + verified upstream extensions + native themes + Spicetify `manifest.json` (single & array) URL import, transparent 5-tier compatibility indicators (**Fully Supported / Partially Supported / Native Equivalent / Unsupported / Untested**), explicit user permission & SHA-256 approval gate before writing or executing any JS, Zip-Slip & Zip-Bomb archive defense, DNS-pinned SSRF HTTPS downloads, **Version Pinning**, **Atomic Rollback**, **Uninstall**, and **Safe Mode** integration — without ever weakening the QuickJS sandbox (**15 / 29** unmodified upstream extensions functionally active).
 
-### CLI Usage (Advanced Lyrics, Liquid Glass, Demo & Safe Mode)
+### CLI Usage (Phase 0.4 Daily-Driver & Demo Surfaces)
 
 ```sh
-# Launch directly into Native Advanced Karaoke Lyrics (Fullscreen, 60 FPS)
-./target/release/spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 60
+# Launch directly into Phase 0.4 surfaces (works from portable package or target/release/spotifast.exe)
+./spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 144
+./spotifast.exe --demo --demo-show advanced-lyrics-cinema
+./spotifast.exe --demo --demo-show lyrics-editor
+./spotifast.exe --demo --demo-show liquid-glass-dark
+./spotifast.exe --demo --demo-show liquid-glass-oled
+./spotifast.exe --demo --demo-show liquid-glass-light
+./spotifast.exe --demo --demo-show theme-manager
+./spotifast.exe --demo --demo-show marketplace
 
-# Cinema mode / Low-Power (30 FPS) / High-Refresh (240 FPS)
-./target/release/spotifast.exe --demo --demo-show advanced-lyrics-cinema
-./target/release/spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --low-power
-./target/release/spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 240
+# Safe Mode or host disabled
+./spotifast.exe --demo --extensions-safe-mode
+./spotifast.exe --demo --disable-extensions
 
-# Native Liquid Glass Theme (Dark or Light)
-./target/release/spotifast.exe --demo --demo-show liquid-glass-dark
-./target/release/spotifast.exe --demo --demo-show liquid-glass-light
-
-# Demo mode with isolated extensions folder, Safe Mode, or host disabled
-./target/release/spotifast.exe --demo --extensions-dir ./tests/fixtures/spicetify_extensions
-./target/release/spotifast.exe --demo --extensions-safe-mode
-./target/release/spotifast.exe --demo --disable-extensions
-
-# Run Phase 0.3 lyrics/theme, Spicetify compatibility (29 extensions), and adversarial security tests
-cargo test --no-default-features --features extensions,demo --test phase_0_3_lyrics_and_themes
-cargo test --no-default-features --features extensions,demo --test spicetify_compat_regression
-cargo test --no-default-features --features extensions,demo --test spicetify_security_adversarial
+# Run all Phase 0.1–0.4 integration & adversarial security tests (39/39 passing)
+cargo test --no-default-features --features extensions,demo --test phase_0_4_usability_and_security --test phase_0_3_lyrics_and_themes --test spicetify_compat_regression --test spicetify_security_adversarial
 ```
 
-### Measured Performance Summary (Windows x86_64 Release Demo — Median / p95, Secondary 60 Hz Display)
+### Measured Phase 0.4 Performance Summary (Windows x64 Release `42.54 MiB`, Dual-Monitor 144 Hz & 240 Hz, `1` OS Process)
 
-| Configuration | Binary | OS Procs | Process-Tree WS Med | Process-Tree Priv Med | CPU Med / p95 | Frame Time / FPS |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Unmodified Spotifast `v0.18.0` (Idle) | `39.55 MiB` | `1` | `114.29 MiB` | `111.93 MiB` | `0.000% / 0.000%` | — |
-| Phase 0.2 (`10` compatible ext, Idle) | `41.48 MiB` | `1` | `131.08 MiB` | `122.57 MiB` | `0.034% / 0.426%` | — |
-| Phase 0.3 Standard (`0` ext, Idle, LG OFF) | `41.93 MiB` | `1` | `114.69 MiB` | `116.18 MiB` | `0.000% / 0.019%` | — |
-| Phase 0.3 (`10` compatible ext, Idle) | `41.93 MiB` | `1` | **`130.73 MiB`** | `122.20 MiB` | **`0.083%`** `/ 0.816%` | — |
-| Phase 0.3 Native Advanced Lyrics (60 FPS) | `41.93 MiB` | `1` | `178.34 MiB` | `164.73 MiB` | `0.281% / 0.503%` | `17.7 ms (~56.5 FPS)` |
-| Phase 0.3 Native Advanced Lyrics (240 FPS cap) | `41.93 MiB` | `1` | `118.38 MiB` | `110.79 MiB` | `0.358% / 0.787%` | `18.3 ms (60 Hz VSync)` |
-| Phase 0.3 Native Advanced Lyrics (Low-Power) | `41.93 MiB` | `1` | `118.35 MiB` | `114.48 MiB` | **`0.249% / 0.325%`** | `33.3 ms (30.1 FPS)` |
-| Phase 0.3 Liquid Glass Dark / Light | `41.93 MiB` | `1` | `119.54 / 119.95 MiB` | `113.99 / 113.79 MiB` | `0.618% / 0.651%` | `17.5 ms (~57.2 FPS)` |
-| Phase 0.3 Minimized Playback (`IsIconic=True`) | `41.93 MiB` | `1` | `117.95 MiB` | `110.36 MiB` | **`0.000% / 0.067%`** | `0 FPS (paused)` |
-| Phase 0.3 (`10` ext + Advanced Lyrics 60 FPS) | `41.93 MiB` | `1` | **`131.50 MiB`** | `127.23 MiB` | **`0.228% / 0.656%`** | `17.6 ms (~56.9 FPS)` |
+| Configuration | Monitor | Process-Tree WS Med | Process-Tree Priv Med | CPU Med / p95 | Frame Time Med (`~FPS`) |
+| --- | --- | ---: | ---: | ---: | --- |
+| Standard Idle (`0` ext, Liquid Glass OFF) | `DISPLAY1` `1080p@144Hz` | **`114.69 MiB`** | `109.38 MiB` | **`0.000%`** `/ 0.036%` | — |
+| 10 Compatible Extensions (Idle) | `DISPLAY1` `1080p@144Hz` | **`130.40 MiB`** | `118.67 MiB` | **`0.065%`** `/ 0.693%` | — |
+| Marketplace Open (`0` ext) | `DISPLAY1` `1080p@144Hz` | `124.32 MiB` | `115.35 MiB` | `0.065% / 0.150%` | — |
+| Liquid Glass Dark / OLED / Light (`0` ext) | `DISPLAY1` `1080p@144Hz` | `119.19 / 118.99 / 119.32 MiB` | `109.19 / 107.31 / 108.18 MiB` | `0.52%–0.59%` | `16.6 ms (~60.2 FPS)` |
+| Adv. Lyrics `30 / 60 / 144 / 240 FPS` | `DISPLAY1` `1080p@144Hz` | `117.82–118.33 MiB` | `106.97–109.08 MiB` | `0.19% / 0.33% / 1.14% / 1.27%` | **`33.1 / 16.6 / 4.2 / 4.2 ms`** (`30 / 60 / ~239 FPS`) |
+| Adv. Lyrics 1440p `30 / 60 / 120 / 240 FPS` | `DISPLAY2` `1440p@240Hz` | `114.54–118.74 MiB` | `111.21–114.92 MiB` | `0.12% / 0.53% / 1.11% / 1.24%` | **`33.3 / 16.5 / 4.2 / 4.5 ms`** (`30 / 61 / ~238 / ~223 FPS`) |
+| 10 Compatible Ext + Adv. Lyrics 60 FPS | `DISPLAY1` `1080p@144Hz` | **`130.15 MiB`** | `122.19 MiB` | `0.516% / 0.708%` | `16.51 ms (~60.6 FPS)` |
+| Minimized Playback (`SW_MINIMIZE`) | `DISPLAY1` `IsIconic=True` | `117.42 MiB` | `105.64 MiB` | **`0.000%`** `/ 0.036%` | Paused (`0` post-minimize frames) |
+| **30-Minute Soak (`1800.2 s`, 10 ext + Lyrics + LG Dark)** | `DISPLAY1` `1080p@144Hz` | **`171.20 MiB`** *(end)* | `141.61 MiB` *(end)* | **`0.007%`** `/ 0.039%` | `16.55 ms (~60.4 FPS)` (`0` crashes) |
 
-*(45 s continuous animated soak with 10 extensions + 60 FPS karaoke: `+0.09 MiB` WS / `-0.25 MiB` Private Bytes drift, `0.390%` median CPU, `1` OS process. All tests run in offline `--demo` mode; see `docs/PHASE_0_3_BENCHMARKS.md`.)*
+*(All timed runs execute in offline `--demo` mode with warmed OpenGL shader cache; strict per-PID GPU PDH counters unavailable inside sandbox; host Spotify/Spicetify never accessed. See `docs/PHASE_0_4_BENCHMARKS.md`.)*
 
-### Technical Documentation (Phase 0.1–0.3)
+### Technical Documentation (Phase 0.1–0.4)
 
-- [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) — Manual launch, Advanced Karaoke, Liquid Glass, `color.ini`/CSS & `.ttml`/`.lrc` import, Safe Mode & logs
-- [`docs/PHASE_0_3_BENCHMARKS.md`](docs/PHASE_0_3_BENCHMARKS.md) — Phase 0.3 11-scenario comparative benchmarks & 45 s soak (`docs/benchmarks/phase_0_3_benchmarks.json`)
-- [`docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md`](docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md) — Deep technical audit of Liquid Lyrics, Liquify, Spicy Lyrics, Lyrics Plus & SpotifyLyrics
-- [`docs/PHASE_0_3_LICENSE_AUDIT.md`](docs/PHASE_0_3_LICENSE_AUDIT.md) — AGPL-3.0 / LGPL-2.1 / MIT clean-room compliance & redistribution audit
-- [`docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md`](docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md) — Isolated on-demand WebView vs native Phase 0.3 feasibility & benchmark comparison
-- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 29 unmodified Spicetify extensions + Phase 0.3 lyrics/theme reference assessment
-- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) — DNS pinning, IPv6 SSRF hardening, 9-vector adversarial review & in-process sandbox boundaries
-- [`docs/PHASE_0_2_BENCHMARKS.md`](docs/PHASE_0_2_BENCHMARKS.md) · [`docs/VIRTUAL_DOM_EVALUATION.md`](docs/VIRTUAL_DOM_EVALUATION.md) · [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)
+- [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) — Portable package launch, real Spotify login, Marketplace, Lyrics Sync Editor, Theme Manager, Safe Mode & safe `target/` cleanup
+- [`docs/PHASE_0_4_BENCHMARKS.md`](docs/PHASE_0_4_BENCHMARKS.md) — Dual-monitor (`1080p@144Hz` + `1440p@240Hz`) benchmarks & 30-minute memory soak (`docs/benchmarks/phase_0_4_benchmarks.json`)
+- [`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`](docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md) — Phase 0.3 memory discrepancy root-cause audit, high-refresh fix & 15-subsystem real Spotify playback checklist
+- [`docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md`](docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md) — Marketplace SHA-256/Zip-Slip/SSRF/approval audit, token-free lyrics provider isolation & clean-room MIT compliance
+- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 29 unmodified Spicetify extensions, Marketplace 5-tier classification & transparent unsupported-CSS list
+- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) — Full adversarial security review (9 sandbox vectors + DNS pinning + Marketplace & lyrics defenses)
+- [`docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md`](docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md) · [`docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md`](docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md) · [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)
 - [`ROADMAP.md`](ROADMAP.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) · [`AGENTS.md`](AGENTS.md) · [`GEMINI.md`](GEMINI.md)
 
 ## Acknowledgements

@@ -1,161 +1,121 @@
-# User Testing Guide — Spotifast Phase 0.3 (Advanced Lyrics, Liquid Glass & Spicetify Compatibility)
+# User Testing Guide — Spotifast Phase 0.4 (Real-World Usability Update)
 
-This guide explains how to manually launch and test the Phase 0.3 release executable without touching any existing official Spotify or Spicetify installation on your machine.
-
----
-
-## 1. Release Executable & Local Demo Media Locations
-
-- **Windows Release Binary (Extensions + Demo + Native Advanced Lyrics + Liquid Glass)**:
-  `C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe`
-- **Build features**: `--no-default-features --features extensions,demo` (`41.93 MiB`, single OS process, zero WebView/Electron)
-- **Non-demo verification**: `--no-default-features --features extensions` also compiles cleanly without `demo`.
-- **Local Screenshots & Demonstration Recordings (stored outside git)**:
-  `C:\Users\shama\.gemini\antigravity\scratch\phase-0.3-demos\`
-  - `01_advanced_lyrics_fullscreen.png` — Native Fullscreen Karaoke (word-by-word sweep, duets, background vocals, Japanese furigana & romaji, GPU fluid shader, floating glass media bar)
-  - `02_advanced_lyrics_cinema.png` — Cinema Mode
-  - `03_advanced_lyrics_sidebar.png` — Expandable Sidebar Karaoke (with Korean romanization & Arabic RTL)
-  - `04_liquid_glass_dark.png` — Native Liquid Glass Theme (Dark variant + floating playback capsule)
-  - `05_liquid_glass_light.png` — Native Liquid Glass Theme (Light variant)
-  - `06_liquid_glass_settings_dialog.png` — Native Liquid Glass & Advanced Lyrics Settings Dialog (`Dialog::LiquidGlass`)
-  - `demo_01_advanced_karaoke.mp4` — 7 s `1600×1000` H.264 recording of live progressive word-by-word karaoke & GPU fluid motion
-  - `demo_02_liquid_glass_dark.mp4` — 5 s `1600×1000` H.264 recording of Liquid Glass Dark
-  - `demo_03_liquid_glass_light.mp4` — 5 s `1600×1000` H.264 recording of Liquid Glass Light
-- **Host Isolation Guarantee**: Spotifast never reads, modifies, or injects into `%APPDATA%\Spotify`, `%LOCALAPPDATA%\Spotify`, `%APPDATA%\spicetify`, or `%LOCALAPPDATA%\spicetify`. All extension files, isolated `LocalStorage`, permissions, lyrics caches, and `experimental_ui.json` live strictly inside Spotifast's own config/state/cache directories (or an explicit `--demo-data` / `--extensions-dir` folder).
+This guide explains how to launch, test, and troubleshoot the Phase 0.4 Windows x64 portable package and development release build without touching any existing official Spotify or Spicetify installation on your machine.
 
 ---
 
-## 2. Launching the Application
+## 1. Portable Release Package & Demo Media Locations
 
-### Option A — Demo Mode (Recommended First Launch, No Spotify Login Required)
+- **Standalone Portable Windows x64 Package (Recommended — runs outside the dev repository)**:
+  `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\`
+  - `spotifast.exe` (`44,608,000` bytes / `42.54 MiB`, built with `--no-default-features --features extensions,demo`, built-in Windows system DLLs only, zero Electron/WebView runtime)
+  - `spotifast-portable.txt` (`spotifast-portable-v1` marker activating automatic portable data isolation in `spotifast-data\`)
+  - `spotifast-data\` (isolated portable config, state, extensions, lyrics cache, Marketplace state, and logs)
+  - `LICENSE` (MIT) · `THIRD_PARTY_NOTICES.md` · `README_PORTABLE.md`
+- **Local Phase 0.4 Screenshots & Demonstration Recordings (stored outside git)**:
+  `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4-demos\`
+  - `01_karaoke_fullscreen_v04.png` — Fullscreen Liquid Karaoke (feathered word sweep, duets, Japanese furigana & romaji, GPU aurora shader, floating glass controls)
+  - `02_karaoke_oled_cinema.png` — True-Black OLED Cinema Karaoke
+  - `03_lyrics_sync_editor.png` — Native Lyrics Sync Editor (line/word timestamps, Tap-to-Sync, offsets, TTML/ELRC/LRC/Plain export)
+  - `04_liquid_glass_dark_v04.png` — Native Liquid Glass Dark (refractive sheen + floating playback bar)
+  - `05_liquid_glass_oled.png` — Native Liquid Glass OLED (`#000000` true-black obsidian glass)
+  - `06_liquid_glass_light_v04.png` — Native Liquid Glass Light
+  - `07_theme_manager.png` — Native Theme Manager (4-column presets, custom color schemes, live RGB color pickers, import/export)
+  - `08_native_marketplace.png` — Native Extension & Theme Marketplace (search, filters, compatibility badges, Safe Mode, Spicetify `manifest.json` import)
+  - `demo_01_karaoke_feathered_144hz.mp4` · `demo_02_liquid_glass_oled.mp4` · `demo_03_marketplace_and_theme.mp4`
+- **Host Isolation Guarantee**: Spotifast never reads, modifies, or injects into `%APPDATA%\Spotify`, `%LOCALAPPDATA%\Spotify`, `%APPDATA%\spicetify`, or `%LOCALAPPDATA%\spicetify`.
 
-Launch with sample tracks, visualizers, mini players, Winamp skins, word-synced demo lyrics, and an isolated state folder:
+---
+
+## 2. Launching Spotifast
+
+### Option A — Real Spotify Account (Daily Driver)
+Double-click `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe` (or run from PowerShell):
 
 ```powershell
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo
+C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe
 ```
 
-Launch directly into **Native Advanced Karaoke Lyrics (Fullscreen)**:
+**First-time user-controlled Spotify sign-in (requires Spotify Premium for playback)**:
+1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), create an app with Redirect URI `http://127.0.0.1:8989/login`, and check **Web API**.
+2. Paste your Client ID into Spotifast and click **Sign in with Spotify**, approving in your browser.
+3. Click the device icon in the bottom player bar -> **Set up playback here** (or open **Settings**) to authorize local `librespot` / Soloist audio playback and Spotify Connect.
+4. See [`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`](PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md) for the complete 15-item live playback manual verification checklist.
 
+### Option B — Offline Demo Mode (No Spotify Account Required)
 ```powershell
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 60
+$exe = "C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe"
+
+# Standard demo
+& $exe --demo
+
+# Direct demo surfaces
+& $exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 144
+& $exe --demo --demo-show advanced-lyrics-cinema
+& $exe --demo --demo-show lyrics-editor
+& $exe --demo --demo-show liquid-glass-dark
+& $exe --demo --demo-show liquid-glass-oled
+& $exe --demo --demo-show liquid-glass-light
+& $exe --demo --demo-show theme-manager
+& $exe --demo --demo-show marketplace
 ```
-
-Launch directly into **Cinema Mode**, **Low-Power Mode (30 FPS)**, or **High-Refresh (240 FPS)**:
-
-```powershell
-# Cinema mode
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show advanced-lyrics-cinema
-
-# Low-Power mode (30 FPS motion cap & simplified shader)
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --low-power
-
-# High refresh-rate target (120 / 144 / 240 FPS on high-refresh monitors)
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 240
-```
-
-Launch directly with **Experimental Native Liquid Glass Theme** (Dark or Light):
-
-```powershell
-# Liquid Glass Dark
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show liquid-glass-dark
-
-# Liquid Glass Light
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show liquid-glass-light
-```
-
-Launch with a specific folder of `.js` extensions (for example, the 23 MIT fixtures in this repository):
-
-```powershell
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --extensions-dir C:\Users\shama\.gemini\antigravity\scratch\spotifast\tests\fixtures\spicetify_extensions
-```
-
-### Option B — Normal Mode (Real Spotify Account)
-
-```powershell
-# Standard Spotifast
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe
-
-# Normal mode starting with Native Liquid Glass + Advanced Karaoke enabled
-C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --liquid-glass --advanced-lyrics
-```
-
-*(Note: Official Spotify Web API Development Mode restricts deprecated endpoints such as `/v1/audio-features`; Spotifast surfaces `403 compat:spotify-dev-mode-restricted` transparently and never exposes OAuth tokens to extensions.)*
 
 ---
 
-## 3. Using Native Advanced Lyrics & Liquid Glass Theme
+## 3. Using Phase 0.4 Daily-Driver Features
 
-1. Click your **Account / Profile menu** in the top-right corner of Spotifast.
-2. Click **Liquid Glass & Lyrics** to open the native `Dialog::LiquidGlass` settings dialog.
-3. **Liquid Glass Theme Controls**:
-   - Enable/disable **Native Liquid Glass Theme**.
-   - Switch between **Follow Theme**, **Dark Glass**, and **Light Glass** variants.
-   - Adjust **Panel Opacity**, **Corner Radius (px)**, and **Frost / Blur Depth** sliders live.
-   - Toggle **Floating playback bar**, **Animated GPU backdrop**, **Dynamic album colors**, and **Refraction & specular highlights**.
-   - Click **Import color.ini / user.css…** to import a Spicetify `color.ini` scheme or `--spice-*` / `--liquify-*` CSS custom properties; unsupported arbitrary DOM CSS selectors are honestly listed under diagnostics rather than silently ignored.
-4. **Advanced Native Karaoke Lyrics Controls**:
-   - Toggle **Advanced Karaoke Mode** directly from the dialog or using the **Liquid Karaoke / Classic View** pill in the Lyrics sidebar or Fullscreen lyrics view (classic Spotifast lyrics and MilkDrop modes remain completely intact).
-   - Inside Fullscreen / Sidebar Karaoke:
-     - Click any lyric line to **click-to-seek** directly to that timestamp.
-     - Toggle **Cinema**, **Controls** (floating glass playback capsule), **Wide/Narrow** expandable sidebar, **CJK/Cyrillic Romanization**, **Japanese Furigana**, **Low-Power (30 FPS)**, or select **30 / 60 / 120 / 144 / 240 FPS** cap.
-     - Open the inline **Settings** (`⚙`) card to adjust **Timing Offset (`-50 ms` / `+50 ms` / reset)** or click **Import `.ttml`/`.lrc`…** to load local TTML, Enhanced LRC, LRC, or plain lyrics files (saved per track in Spotifast's own state directory).
+All Phase 0.4 dialogs are accessible from the **Account / Profile menu** (top-right corner):
 
----
-
-## 4. Opening the Extensions Manager & Enabling Extensions
-
-1. Click your **Account / Profile menu** -> **Extensions** (`Dialog::Extensions`).
-2. Inside the Extensions Manager you can:
-   - Toggle the global **Enable extensions** kill-switch.
-   - Toggle **Safe mode**, **Auto-suspend incompatible**, and **Hot reload** (`notify` file watcher, `300 ms` debounce).
-   - Toggle individual extensions on or off, expand **Settings** (`Spicetify.SettingsSection`), expand **Permissions** (grant/revoke per-extension capabilities like `net:https:en.wikipedia.org`), or click **Reset** on any `Faulted`, `Quarantined`, or `Suspended (Incompatible)` extension.
+1. **Marketplace (`Profile Menu -> Marketplace`)**:
+   - Browse curated clean-room MIT starters, verified upstream Spicetify extensions, native themes, and transparently labeled **Native Equivalent** / **Partially Supported** / **Unsupported** entries.
+   - Import external Spicetify `manifest.json` repositories via the HTTPS URL box (imported entries are automatically marked **Untested**).
+   - Click **Install…** to inspect SHA-256, SPDX license, detected `Spicetify.*` APIs, and external HTTPS hosts; nothing is written or executed until you click **Approve & Install**.
+   - Installed packages support **Update**, **Pin / Unpin** (blocks updates while pinned), **Rollback** (restores SHA-256-verified prior version), **Uninstall**, and **Safe Mode**.
+2. **Extensions Manager (`Profile Menu -> Extensions`)**:
+   - Manage per-extension enable switches, **Permissions** (explicitly grant/revoke `net:https:<host>`), `SettingsSection` UI, **Install .js…** local file approval, **Hot reload**, **Auto-suspend incompatible**, **Safe mode**, CPU/QuickJS heap stats, and one-click **Copy diagnostics**.
+3. **Native Theme Manager (`Profile Menu -> Theme Manager`)**:
+   - Live-preview **Original Spotifast**, **Liquid Glass Dark**, **Liquid Glass OLED** (`#000000` true black), and **Liquid Glass Light**, plus 4 curated custom color schemes (*Midnight Emerald*, *Aurora Violet*, *Nordic Slate*, *Daylight Frost*).
+   - Customize Accent, Window, Panel, Surface, and Text colors live with RGB color pickers, save custom schemes, **Revert Preview**, **Reset Defaults**, import Spicetify `color.ini` / `--spice-*` / `--liquify-*` CSS variables (with honest unsupported-CSS diagnostics), and export as Spicetify `color.ini` or Spotifast `.json`.
+4. **Automatic Synchronized Lyrics (`Profile Menu -> Liquid Glass & Lyrics`)**:
+   - Automatic track-start lookup across prioritized providers (**User Edits** -> **Local Files** -> **Spotify Session** -> **LRCLIB** -> optional HTTPS custom LRCLIB).
+   - Reorder provider priorities (`↑`/`↓`), toggle individual providers, adjust duration tolerance (`2–60 s`) and global timing offset (`±5,000 ms`), inspect live lookup diagnostics & attribution, and choose `30 / 60 / 120 / 144 / 240 FPS` or **Low-Power (30 FPS)**.
+5. **Native Lyrics Sync Editor (`Fullscreen / Sidebar Karaoke -> Edit Sync`)**:
+   - Play/Pause, `-2s`/`+2s`, click any line's `▶` to seek preview, edit line & word timestamps inline, **Tap-to-Sync** (`Space` or button in Line or Word mode), adjust per-track & global offsets, **Shift All ±100ms**, **Undo / Redo** (64 steps), **Revert to Provider** (non-destructive), **Save Local Edit**, and import/export `.ttml`, `.elrc`, `.lrc`, or `.txt`.
 
 ---
 
-## 5. Installing Local `.js` Extensions via the UI
+## 4. Safe Mode & Diagnostic Logs
 
-1. Open **Account Menu -> Extensions** and click **Install .js…**.
-2. Pick any local Spicetify `.js` file (up to `2 MiB`, valid UTF-8).
-3. Review the **Approve Local Extension** security preview card (filename, size, SHA-256 prefix, metadata header, detected `Spicetify.*` APIs, external HTTPS hosts which remain blocked by default, and any `React`/`ReactDOM` warning).
-4. Click **Approve & Install** (atomically copies into Spotifast's `extensions` folder and loads it) or **Cancel**.
+```powershell
+# Start with extension JS execution paused
+& $exe --extensions-safe-mode
 
----
+# Disable extension host completely
+& $exe --disable-extensions
 
-## 6. Safe Mode & Disabling Extensions
+# Verbose diagnostics
+& $exe --verbose
 
-- **CLI flag**:
-  ```powershell
-  C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --extensions-safe-mode
-  ```
-- **Environment variable**:
-  ```powershell
-  $env:SPOTIFAST_EXTENSIONS_SAFE_MODE = "1"
-  C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo
-  ```
-- **UI toggle**: Open **Account Menu -> Extensions** and check **Safe mode** (or click **Exit Safe Mode** on the warning banner).
-- **Automatic Crash Recovery**: If Spotifast terminates abnormally while booting extensions, `<state_dir>/extensions_boot.sentinel` automatically starts the next session in Safe Mode.
-- **Disable extension host completely**:
-  ```powershell
-  C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --disable-extensions
-  ```
+# Export frame-time telemetry JSON
+& $exe --demo --demo-show advanced-lyrics-fullscreen --bench-frame-times C:\Temp\frame_times.json
+```
 
 ---
 
-## 7. Collecting Diagnostic Logs
+## 5. Cargo `target/` Size & Safe Manual Cleanup Procedure
 
-1. **Per-extension diagnostics (one click)**: Open **Account Menu -> Extensions**, expand **Logs & Diagnostics** on any extension, and click **Copy diagnostics** (includes status, CPU time, QuickJS heap, `missing_apis`, `missing_dom_selectors`, structured `security:*`/`scheduler:*`/`compat:*` codes, and console logs).
-2. **Application runtime & frame-time telemetry**:
-   ```powershell
-   # Verbose runtime tracing
-   C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --verbose
+During Phase 0.4 development and testing (`debug` test binaries + `release` LTO build), the Cargo build directory grew to:
+- `target/debug/`: **`18,048,694,183` bytes (`17,212.58 MiB` / `16.809 GiB`)**
+- `target/release/`: **`2,331,254,337` bytes (`2,223.26 MiB` / `2.171 GiB`)**
+- **Total `target/`**: **`20,379,953,170` bytes (`19,435.84 MiB` / `18.980 GiB`)**
 
-   # Export real UI frame-time JSON telemetry (median/p95 ms & effective FPS)
-   C:\Users\shama\.gemini\antigravity\scratch\spotifast\target\release\spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --bench-frame-times C:\Temp\frame_times.json
-   ```
-3. **Spotifast-owned state/config files** (strictly isolated from host Spotify):
-   - `<spotifast_config_dir>/experimental_ui.json` — Phase 0.3 Advanced Lyrics & Liquid Glass preferences
-   - `<spotifast_config_dir>/extensions.json` — Extension toggles & granted permissions
-   - `<spotifast_state_dir>/extensions_storage.json` — Per-extension isolated `LocalStorage`
-   - `<spotifast_state_dir>/user_lyrics/` — User-imported `.ttml`/`.elrc`/`.lrc` overrides & timing offsets
-   - `<spotifast_cache_dir>/rich_lyrics/` — Bounded LRU rich lyrics disk cache (`<= 256` files / `<= 16 MiB`)
+### Safe Cleanup Procedure (Preserves Source Repo, Portable Release & Demo Media)
+1. Confirm the finished portable release package exists outside the repository at `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe`.
+2. Close any running `spotifast.exe` processes.
+3. Remove only disposable Cargo build artifacts and Python bytecode caches (never touching `src/`, `tests/`, `docs/`, `.git/`, `spotifast-portable-v0.4-win64/`, or `phase-0.4-demos/`):
+
+```powershell
+# Reclaim ~19 GiB of Cargo build artifacts safely (re-run `cargo build --release ...` anytime to rebuild)
+Remove-Item -Path "C:\Users\shama\.gemini\antigravity\scratch\spotifast\target" -Recurse -Force
+Remove-Item -Path "C:\Users\shama\.gemini\antigravity\scratch\spotifast\tools\__pycache__" -Recurse -Force -ErrorAction SilentlyContinue
+```

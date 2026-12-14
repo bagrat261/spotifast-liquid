@@ -1,8 +1,8 @@
-# Spicetify Extension Compatibility Matrix (Phase 0.2 & Phase 0.3)
+# Spicetify Extension Compatibility Matrix (Phase 0.2 – Phase 0.4)
 
-- **Date**: 2026-12-13
-- **Branch**: `exp/phase-0.3-lyrics-liquid-glass`
-- **Test Harness**: [`tests/spicetify_compat_regression.rs`](../tests/spicetify_compat_regression.rs) (17 automated tests: 29 unmodified upstream extensions verified byte-for-byte via SHA-256 + empirical runtime probes on 4 Phase 0.3 external AGPL/LGPL lyrics & theme bundles) + [`tests/phase_0_3_lyrics_and_themes.rs`](../tests/phase_0_3_lyrics_and_themes.rs) (8 integration tests for native lyrics, theme import, and DNS-pinned security)
+- **Date**: 2026-12-14
+- **Branch**: `exp/phase-0.4-real-world-usability`
+- **Test Harness**: [`tests/spicetify_compat_regression.rs`](../tests/spicetify_compat_regression.rs) (17 automated tests: 29 unmodified upstream extensions verified byte-for-byte via SHA-256 + empirical runtime probes on 4 Phase 0.3 external AGPL/LGPL lyrics & theme bundles) + [`tests/phase_0_3_lyrics_and_themes.rs`](../tests/phase_0_3_lyrics_and_themes.rs) (8 integration tests) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5 integration tests including built-in Marketplace starter extensions, Spicetify `manifest.json` parser, and unified multi-provider lyrics).
 - **License Segregation**: 23 MIT-licensed extensions in `tests/fixtures/spicetify_extensions/`; 6 official LGPL-2.1 `spicetify/cli` extensions segregated strictly as test-only fixtures in `tests/fixtures/spicetify_extensions_lgpl/` (never compiled into `spotifast.exe`); all Phase 0.3 AGPL-3.0 / All-Rights-Reserved reference projects inspected strictly outside git in `C:\Users\shama\.gemini\antigravity\scratch\spicetify-reference\`.
 
 ---
@@ -90,4 +90,23 @@ Phase 0.3 audited 6 reference lyrics/theme projects in depth (exact upstream com
 | **`spicetify/cli` `CustomApps/lyrics-plus`** (`1246195f`) | **LGPL-2.1** | **Unsupported unmodified** *(React Custom App using `Spicetify.React`, `ReactDOM`, `Platform.History` custom app routing, and Kuromoji/WanaKana/Pinyin DOM rendering)* | Shares `Spicetify.Player`, `Platform.History`, and `colorExtractor` APIs | **Yes (Core UX)** — Pure-Rust CJK romanization (Korean Revised Romanization, Japanese Hepburn + furigana, Chinese Pinyin, Cyrillic), RTL (`crate::bidi`), offset & multi-format sync | Unmodified execution requires a React/DOM runtime (evaluated & deferred in `docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md`); clean-room native engine provides zero-WebView multi-script karaoke. |
 | **`superhe11/SpotifyLyrics`** (`e021d011`) | **No License (All Rights Reserved)** | **Unsupported / Excluded** | None *(standalone Node.js + Puppeteer Genius scraper, not a Spicetify extension)* | **Not adopted** | All Rights Reserved + Puppeteer scraping; excluded for both licensing and anti-scraping compliance. |
 
-> **Honest Compatibility Boundary**: None of the 5 React/Chromium-DOM lyrics or full-CSS theme projects (`Liquid-Lyrics`, `Liquify`, `Spicy Lyrics`, `Lyrics Plus`) run unmodified inside QuickJS + `egui` without a browser engine. Rather than falsely claiming unmodified compatibility or adding a `~1.15 GiB` persistent Chromium/WebView runtime, Phase 0.3 delivers **clean-room MIT native equivalents** (shared universal lyrics engine, GPU fluid shader, Apple Music-inspired karaoke renderer, Liquid Glass Dark/Light theme, and generic `color.ini`/CSS-variable importer) while preserving `15 / 29` functionally active unmodified Spicetify extensions at `1` OS process.
+> **Honest Compatibility Boundary**: None of the 5 React/Chromium-DOM lyrics or full-CSS theme projects (`Liquid-Lyrics`, `Liquify`, `Spicy Lyrics`, `Lyrics Plus`) run unmodified inside QuickJS + `egui` without a browser engine. Rather than falsely claiming unmodified compatibility or adding a `~1.15 GiB` persistent Chromium/WebView runtime, Phase 0.3–0.4 delivers **clean-room MIT native equivalents** (shared universal multi-provider lyrics engine with LRCLIB + local files + Spotify session, native Lyrics Sync Editor, GPU fluid OLED/Dark/Light shader, Apple Music-inspired karaoke renderer with feathered word glow, Native Theme Manager with custom palettes & `color.ini`/JSON export, and generic `color.ini`/CSS-variable importer) while preserving `15 / 29` functionally active unmodified Spicetify extensions at `1` OS process.
+
+---
+
+## 5. Phase 0.4 Native Marketplace Catalog & Spicetify `manifest.json` Compatibility
+
+Spotifast's native Marketplace (`Dialog::Marketplace`, `src/extensions/marketplace.rs`) supports standard Spicetify Marketplace `manifest.json` repositories (both single-object and array JSON formats) and explicitly classifies every entry into five transparent categories:
+
+| Marketplace Badge | Meaning in Spotifast | Built-in Catalog Examples |
+|---|---|---|
+| **Fully Supported** | Verified end-to-end on Spotifast's native runtime without weakening QuickJS sandbox limits | 3 clean-room MIT Spotifast starters (`Now Playing Toast`, `Quick Seek Controls`, `Queue Summary Badge`), 3 native/`color.ini` themes (`Liquid Glass OLED`, `Midnight Emerald`, `Nordic Slate`), and verified unmodified upstream scripts (`playNext`, `volumePercentage`, `queueTime`, `autoSkipExplicit`, `trashbin`) |
+| **Partially Supported** | Core UI works natively; specific features require explicit external HTTPS host grants or Spotify Web API endpoints restricted in Dev Mode | `wikify` (needs explicit `net:https:en.wikipedia.org` grant), `songstats` & `featureshuffle` (deprecated `/v1/audio-features`) |
+| **Native Equivalent** | Original extension requires Chromium React/WebGL/DOM/CSS or AGPL-3.0 code; Spotifast offers a 1-click clean-room MIT native equivalent | `Liquid Lyrics`, `Spicy Lyrics` (-> Native Advanced Lyrics + Sync Editor), `Liquify` (-> Native Liquid Glass Dark/OLED/Light + Theme Manager) |
+| **Unsupported** | Requires blocked internal `sp://` endpoints, ReactDOM, or Chromium pixel geometry; safely rejected or auto-suspended | `Shuffle+` (internal `sp://`), `Loopy Loop` (progress-bar DOM pixel geometry) |
+| **Untested** | External Spicetify `manifest.json` imports not yet audited against Spotifast's regression suite | Any user-imported `manifest.json` URL (flagged `Untested` with extra security caution banner prior to approval) |
+
+### Unsupported CSS Features in Native Theme Manager (Transparent Disclosure)
+Spotifast's Theme Manager (`src/ui/theme_manager.rs`, `src/theme_import.rs`) natively maps Spicetify `color.ini` sections and `--spice-*` / `--liquify-*` custom properties. Arbitrary Chromium CSS features are **not** executed and are explicitly counted in import diagnostics:
+- Arbitrary DOM/Webpack selectors (`.main-topBar-*`, hashed class selectors), CSS Grid/Flexbox layout rewrites, `backdrop-filter`, CSS `@keyframes` animations, SVG `url(#...)` displacement filters, and `::before`/`::after` pseudo-elements.
+- Visual frosted glass, refraction rims, floating playbar, and dynamic album aurora are rendered natively via OpenGL GLSL shaders (`src/ui/liquid_shader.rs`) + `egui` surfaces.

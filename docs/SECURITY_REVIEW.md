@@ -1,8 +1,8 @@
-# Phase 0.3 Adversarial Security Review — Spotifast Extension Runtime
+# Phase 0.4 Adversarial Security Review — Spotifast Extension Runtime & Marketplace
 
-- **Date**: 2026-12-13
-- **Branch**: `exp/phase-0.3-lyrics-liquid-glass`
-- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) (including DNS-rebinding `SocketAddr` pinning & TLS verification tests) + [`src/extensions/security.rs`](../src/extensions/security.rs) unit tests.
+- **Date**: 2026-12-14
+- **Branch**: `exp/phase-0.4-real-world-usability`
+- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5/5 passing: Marketplace SHA-256, Zip-Slip, Zip-Bomb, SSRF, approval gate, version pinning, rollback, Safe Mode, and zero Spotify token leakage to lyrics providers) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) (DNS-rebinding `SocketAddr` pinning & TLS verification) + [`src/extensions/security.rs`](../src/extensions/security.rs).
 
 ---
 
@@ -54,3 +54,17 @@ Because QuickJS runs **in-process** inside `spotifast.exe` (chosen intentionally
    - `execute_external_https_with_ssrf_and_redirects` (`src/extensions/cosmos.rs`) now resolves DNS **once** per HTTP hop via `resolve_and_validate_ssrf` / `validate_resolved_addrs` (blocking IPv4 private/loopback/link-local/CGNAT/metadata, IPv6 loopback/ULA/link-local/site-local/documentation/discard, IPv4-mapped IPv6 `::ffff:127.0.0.1`, deprecated IPv4-compatible IPv6, NAT64 `64:ff9b::/96`, and 6to4 `2002::/16` private embeddings) and constructs a hop-scoped `reqwest::blocking::Client` via `build_pinned_hop_client` using `.no_proxy()`, `.redirect(Policy::none())`, and **`.resolve_to_addrs(host, &validated_addrs)`**.
    - Full `rustls` TLS SNI and platform certificate verification remain strictly enabled (verified by `pinned_hop_client_blocks_private_ipv4_ipv6_and_dns_rebinding_toctou`). Permission checks execute *before* DNS resolution so ungranted hosts leak zero DNS queries.
 4. **No browser-grade SOP/CSP**: Extensions run as trusted local scripts chosen by the user, similar to Spicetify itself, though substantially more restricted than Spicetify (which gives extensions full Chromium DOM, `fetch`, and direct Spotify bearer token access).
+
+---
+
+## 5. Phase 0.4 Marketplace & Lyrics Provider Security Additions
+
+- **Marketplace Supply-Chain & Archive Hardening** (`src/extensions/marketplace.rs`, detailed in [`docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md`](PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md)):
+  - Explicit in-memory staging (`stage_extension_for_approval`) guarantees downloaded JavaScript is **never** written to disk or executed in QuickJS without explicit user review of SHA-256, SPDX license, compatibility class, detected `Spicetify.*` APIs, and referenced external hosts.
+  - Strict SHA-256 verification (`verify_sha256`) on staging, pre-commit, and rollback restoration.
+  - `sanitize_relpath` + `safe_extract_zip_entries` block path traversal (`../`, absolute roots, Windows drive prefixes, NUL bytes), Unix symlinks (`security:zip-symlink`), and ZIP decompression bombs (`4 MiB` cumulative streaming cap, `<= 64` entries).
+  - Marketplace HTTPS downloads reuse hop-scoped DNS-pinned `build_pinned_hop_client` (`.no_proxy()`, full `rustls` TLS verification, `<= 3` redirects, port 443 only).
+  - Version pinning blocks unauthorized/accidental updates; Safe Mode prevents execution of newly installed packages until explicitly exited.
+- **Lyrics Provider Credential Isolation** (`src/lyrics_engine/providers.rs`):
+  - External lyrics lookups use a dedicated token-free `reqwest::Client` (`build_lyrics_http_client()` via `crate::http::plain_builder()` / `rustls` ring provider), verified by local mock server inspection to send zero `Authorization` or `Cookie` headers.
+  - Custom LRCLIB endpoints enforce `https://`-only public hosts (`validate_custom_lrclib_url`) and `512 KiB` body caps.

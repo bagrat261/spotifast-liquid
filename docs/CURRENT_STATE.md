@@ -1,8 +1,8 @@
-# Current Project State — Spotifast Phase 0.3 (Advanced Lyrics, Liquid Glass & Extension Compatibility)
+# Current Project State — Spotifast Phase 0.4 (Real-World Usability Update)
 
-- **Branch**: `exp/phase-0.3-lyrics-liquid-glass` (preserving `phase-0.1-final` @ `f862ace` and `phase-0.2-final` @ `c7cabe8`)
+- **Branch**: `exp/phase-0.4-real-world-usability` (preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, `phase-0.3-final` @ `978e199`)
 - **Upstream Base**: `crmne/spotifast` `main` @ `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17` (`v0.18.0`, MIT)
-- **Last Updated**: 2026-12-13
+- **Last Updated**: 2026-12-14
 
 ## Completed Milestones
 
@@ -104,5 +104,38 @@ All 6 Phase 0.2 milestones are implemented, verified, benchmarked, tagged (`phas
   - Verified full test suites (`1,970 passed; 0 failed; 4 ignored` in `--lib` skipping only the known pre-existing sandbox Explorer COM `thumbbar::win::tests::the_vtable_offsets_match_the_object_explorer_hands_over`, `8/8` `phase_0_3_lyrics_and_themes`, `17/17` `spicetify_compat_regression`, `9/9` `spicetify_security_adversarial`), non-demo `--features extensions` check, final release build (`target/release/spotifast.exe`), and all 3 upstream CI scripts.
   - Synchronized `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, `docs/COMPATIBILITY_MATRIX.md`, `docs/USER_TESTING_GUIDE.md`, and `docs/CURRENT_STATE.md`.
 
-## Phase 0.3 Status: Complete
-All 6 Phase 0.3 milestones are implemented, visually verified, benchmarked, tested, and committed on `exp/phase-0.3-lyrics-liquid-glass`, with `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), and upstream `main` (`f2c2d40a`) preserved untouched.
+## Phase 0.3 Status: Complete (`phase-0.3-final` @ `978e199`)
+All 6 Phase 0.3 milestones are implemented, visually verified, benchmarked, tested, and tagged (`phase-0.3-final`), with `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), and upstream `main` (`f2c2d40a`) preserved untouched.
+
+## Phase 0.4 Milestones (Real-World Usability Update — `exp/phase-0.4-real-world-usability`)
+
+- [x] **Milestone 4.1 (`16b6a00`) — Phase 0.3 Audit, High-Refresh Fix & Real Playback Audit**:
+  - Tagged `phase-0.3-final` (`978e199`), branched `exp/phase-0.4-real-world-usability`.
+  - Root-caused Phase 0.3's `178.34` vs `118.38 MiB` memory discrepancy via identical repeated runs: cold NVIDIA GLSL JIT compiler heap (`~+60.8 MiB`) vs warm `GLCache` steady state (`118.51 MiB` @ 60 FPS, `118.46 MiB` @ 240 FPS).
+  - Fixed Windows high-refresh (`120/144/240 FPS`) timer quantization in `src/ui/advanced_lyrics.rs::schedule_animation_frame` via `theme::visualiser_frame(ctx, Some(0))` (`ctx.request_repaint()`).
+  - Audited all 15 real Spotify playback/auth/Connect/Winamp/MilkDrop subsystems and documented user-controlled authentication steps (`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`).
+- [x] **Milestone 4.2 (`96c7c90`) — Unified Automatic Multi-Provider Lyrics Infrastructure**:
+  - Extended `src/lyrics_engine/cache.rs` with bounded `24 h` negative-result caching (`CacheLookup::{Hit, NegativeHit, Miss}`, transient errors never negatively cached).
+  - Implemented `src/lyrics_engine/providers.rs`: priority ordering (`UserEdits`, `LocalFiles`, `SpotifySession`, `Lrclib`, optional HTTPS `CustomLrclib`), duration scoring/rejection, authentic `SYLLABLE_SYNCED` & Enhanced LRC priority without word-timestamp fabrication, instrumental detection, local lyrics folder search, `AbortHandle` cancellation, attribution/diagnostics, and token-free HTTP client (`build_lyrics_http_client` via `crate::http::plain_builder()`).
+  - Wired automatic track-start fetch, global & per-track offset composition, and provider priority UI in `src/backend.rs`, `src/app.rs`, `src/experimental_prefs.rs`, `src/ui/advanced_lyrics.rs`, and `src/ui/liquid_glass.rs`.
+- [x] **Milestone 4.3 (`0218fae`) — Native Lyrics Synchronization Editor**:
+  - Implemented `src/lyrics_engine/editor.rs` & `src/ui/lyrics_editor.rs` (`Dialog::LyricsEditor`): line & inline word timestamp editing, live playback preview (`Play/Pause`, `-2s`/`+2s`, seek-to-line), Spacebar & button Tap-to-Sync (Line & Word), global/track offsets, `Shift All ±100ms`, 64-step Undo/Redo, non-destructive local save + 1-click Revert to Provider Original, and TTML / Enhanced LRC / LRC / Plain import & export.
+- [x] **Milestone 4.4 (`3b700b6`) — Visual Quality Upgrade & Liquid Glass OLED**:
+  - Added `LiquidGlassVariant::Oled` (`#000000` true-black canvas + OLED aurora shader `mode >= 2.5`) and `AdvancedLyricsPrefs::oled_mode`.
+  - Upgraded `src/ui/liquid_shader.rs` (4th chromatic lobe, dual-layer caustic, upper curved-glass specular sheen mesh) and `src/ui/advanced_lyrics.rs` (3-band feathered leading-edge word sweep, dual-layer ambient glow, tactile hover pills, HiDPI 1440p/4K typography scaling).
+- [x] **Milestone 4.5 (`ce38587`) — Native Theme Manager**:
+  - Extended `src/theme_import.rs` with `SavedThemeScheme`, 4 clean-room curated schemes (*Midnight Emerald*, *Aurora Violet*, *Nordic Slate*, *Daylight Frost*), and `.ini`/`.json` export & import.
+  - Implemented `src/ui/theme_manager.rs` (`Dialog::ThemeManager`, Profile Menu -> **Theme Manager**): Original Spotifast, Liquid Glass Dark/OLED/Light presets, custom schemes + live RGB color pickers, live preview + Revert Preview, Reset Defaults, Spicetify `color.ini`/CSS import with transparent unsupported-CSS diagnostics, and off-UI-thread export.
+- [x] **Milestone 4.6 (`dd019ec`) — Secure Native Extension & Theme Marketplace**:
+  - Implemented `src/extensions/marketplace.rs` & `src/ui/marketplace.rs` (`Dialog::Marketplace`, Profile Menu -> **Marketplace**): curated clean-room MIT starters + verified upstream extensions + native themes + Spicetify `manifest.json` (single & array) URL import, 5-tier compatibility badges, explicit user permission & SHA-256 approval panel before writing/executing JS, `sanitize_relpath` + Zip-Slip/symlink/Zip-Bomb defense (`4 MiB` cap), DNS-pinned SSRF HTTPS downloads, Version Pinning, Atomic Rollback with SHA-256 verification, Uninstall, and Safe Mode integration.
+- [x] **Milestone 4.7 (`eb0aac4`) — Automated Tests, Visual Polish & Dual-Monitor + 30-Minute Soak Benchmarks**:
+  - Added `tests/phase_0_4_usability_and_security.rs` (`5/5` passing) and headless Phase 0.4 UI test in `src/demo.rs`; fixed `rustls` ring initialization in `build_lyrics_http_client()` caught by integration tests; verified `39/39` integration tests + `1,971/1,971` library unit tests passing (`0` failed; `4` ignored; skipping only pre-existing sandbox Explorer COM `the_vtable_offsets_match_the_object_explorer_hands_over`).
+  - Visually inspected all 8 GPU screenshots & fixed 3 visual bugs (`Theme Manager` 4-column preset grid, `Lyrics Sync Editor` row & word-grid width containment, `--demo-size 1280x800` capture sizing) and recorded 3 H.264 `.mp4` clips in `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4-demos\`.
+  - Executed `tools/benchmark_phase_0_4.py` across **both** monitors (`DISPLAY1 1080p@144Hz` + `DISPLAY2 1440p@240Hz`) + a **30-minute (`1800.2 s`, `180` samples) soak test**: `114.69 MiB` idle (`0.000%` CPU), `130.40 MiB` with 10 extensions (`0.065%` CPU), `130.15 MiB` with 10 ext + 60 FPS karaoke, `~223–240 FPS` verified on 144 Hz & 240 Hz monitors, `0.000%` CPU minimized, and `171.20 MiB` WS end / `0.007%` median CPU / `1` OS process / `0` crashes over 30 min (`docs/PHASE_0_4_BENCHMARKS.md`).
+- [x] **Milestone 4.8 — Portable Windows x64 Release, Security/License Audits, Upstream CI & Final Docs**:
+  - Packaged & verified standalone portable Windows x64 build at `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\` (`42.54 MiB`, built-in Windows system DLLs only, `spotifast-portable.txt` activating isolated `spotifast-data\` outside dev directory).
+  - Measured pre-cleanup Cargo `target/` size (`19,435.84 MiB` / `18.980 GiB`) and documented safe cleanup procedure in `docs/USER_TESTING_GUIDE.md`; completed `docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md`, updated `SECURITY_REVIEW.md`, `COMPATIBILITY_MATRIX.md`, `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, and `docs/CURRENT_STATE.md`.
+  - Verified all 3 upstream CI checks (`check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
+
+## Phase 0.4 Status: Complete
+All 8 Phase 0.4 milestones are implemented, visually verified, tested, dual-monitor & 30-minute soak benchmarked, packaged as a verified standalone Windows x64 portable build, and documented on `exp/phase-0.4-real-world-usability`.

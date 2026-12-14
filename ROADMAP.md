@@ -37,9 +37,22 @@ This document tracks the phased plan for introducing reusable, native Spicetify 
 
 ---
 
-## Phase 0.4 — Live Authenticated `CosmosAsync` Mediator & Optional On-Demand WebView Helper *(Future / Gated)*
+## Phase 0.4 — Real-World Usability Update *(Completed)*
+
+- [x] **Phase 0.3 Audit, High-Refresh VSync Fix & Real Playback Audit**: Root-caused the Phase 0.3 `178` vs `118 MiB` discrepancy (cold NVIDIA GLSL JIT heap vs warmed `GLCache`), fixed Windows high-refresh (`120/144/240 FPS`) timer quantization via `theme::visualiser_frame(ctx, Some(0))` (achieving real `~223–240 FPS` on 144 Hz & 240 Hz monitors!), and audited all 15 real Spotify playback/auth/Connect/Winamp/MilkDrop subsystems (`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`).
+- [x] **Unified Automatic Multi-Provider Lyrics Infrastructure (`src/lyrics_engine/providers.rs`)**: Track-start automatic lookup, priority configuration (`UserEdits`, `LocalFiles`, `SpotifySession`, `Lrclib`, optional HTTPS `CustomLrclib`), duration matching, instrumental detection, bounded `24 h` negative-result caching (never caching transient errors), `AbortHandle` cancellation, attribution/diagnostics, zero word-timestamp fabrication, and a token-free `rustls`-ring HTTP client.
+- [x] **Native Lyrics Synchronization Editor (`src/lyrics_engine/editor.rs`, `src/ui/lyrics_editor.rs`)**: Line & inline word timestamp editing, live preview, Spacebar & button Tap-to-Sync (Line & Word), global & per-track offsets, 64-step Undo/Redo, non-destructive local storage + provider revert, and TTML / Enhanced LRC / LRC / Plain export.
+- [x] **Visual Polish & Liquid Glass OLED**: 3-band feathered progressive karaoke word sweep, dual-layer ambient glow, true-black `#000000` OLED aurora shader, curved-glass specular sheen, tactile hover pills, and HiDPI 1440p/4K typography scaling.
+- [x] **Native Theme Manager (`src/ui/theme_manager.rs`)**: Original Spotifast, Liquid Glass Dark / OLED / Light, 4 clean-room custom schemes + user-saved schemes with live RGB pickers, live preview + Revert Preview, Reset Defaults, Spicetify `color.ini`/CSS import, and `.ini`/`.json` export.
+- [x] **Secure Initial Native Marketplace (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`)**: Curated clean-room MIT starters + verified upstream extensions + native themes + Spicetify `manifest.json` import, 5-tier compatibility badges, explicit SHA-256 & permission approval gate before writing/executing JS, Zip-Slip & Zip-Bomb defense, DNS-pinned SSRF downloads, version pinning, atomic rollback, uninstall, and Safe Mode integration.
+- [x] **Dual-Monitor Benchmarks, 30-Minute Memory Soak & Portable Windows x64 Release**: Verified all engineering targets across `1080p@144Hz` & `1440p@240Hz` monitors + a 30-minute (`1800.2 s`, `180` samples) soak test (`171.20 MiB` WS end, `0.007%` median CPU, `1` OS process, `0` crashes) and shipped verified standalone portable package `spotifast-portable-v0.4-win64/` (`42.54 MiB`, built-in Windows DLLs only, `spotifast-portable.txt` isolation).
+
+---
+
+## Phase 0.5 — Live Authenticated `CosmosAsync` Mediator, Long-Session Memory Trim & Optional WebView Helper *(Future / Gated)*
 
 - [ ] **Authenticated Live Rust `SpotifyMediatorFn` Wiring**: Wire Spotifast's existing Rust `ApiClient` into `LiveCosmosTransport` for authenticated allowlisted read/write catalog/playlist calls (still never exposing OAuth tokens to JS and honoring Spotify Dev Mode restrictions).
+- [ ] **Multi-Hour Private-Bytes Optimization**: Profile the modest `+0.26 MiB/min` steady-state Private Bytes growth seen during the 30-minute soak (OpenGL/DWM driver page retention + 1 Hz QuickJS timer GC) and tighten periodic QuickJS `run_gc()` cadence.
 - [ ] **Optional Separate Opt-In Helper Binary (`spotifast-webview-host`)**: Only if needed for React Custom Apps (`spicetify-marketplace`, `lyrics-plus`), spawn an isolated system WebView (`WebView2` / `WKWebView` / `WebKitGTK`) child process *only* on explicit user opt-in, communicating over local authenticated JSON-RPC without credentials and reclaiming 100% of helper RSS on close.
 - [ ] **Strict Benchmark Acceptance Gates**:
   - 0 MiB main-process RAM delta and < 5 ms startup delta when no Custom App is open.

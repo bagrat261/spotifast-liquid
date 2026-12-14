@@ -284,20 +284,23 @@ JavaScript extension compatibility layer without replacing Spotifast's native
 - Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
   milestone.
 - Phase 0.1 (`phase-0.1-final` @ `f862ace`), Phase 0.2 (`phase-0.2-final` @
-  `c7cabe8`), and Phase 0.3 (`exp/phase-0.3-lyrics-liquid-glass`, with `main`
-  untouched at `f2c2d40a`) are complete. Phase 0.3 adds DNS-pinned `CosmosAsync`
-  connections + extended IPv6 SSRF hardening, clean-room MIT universal
-  synchronized lyrics engine (`src/lyrics_engine/`: TTML/ELRC/LRC/Plain, CJK
-  romanization + Japanese furigana, RTL, bounded LRU memory/disk caches, user
-  import & offset, `AbortHandle` track-change cancellation), GPU fluid OpenGL
-  shader (`src/ui/liquid_shader.rs`), optional Apple Music-inspired native
-  karaoke renderer (`src/ui/advanced_lyrics.rs`: progressive word/syllable
-  sweep, spring scroll, fullscreen/cinema/sidebar, 30/60/120/144/240 FPS caps,
-  Low-Power mode, zero-repaint pause when minimized/occluded/paused),
-  experimental native Liquid Glass Dark/Light theme (`src/ui/liquid_glass.rs`),
-  generic Spicetify `color.ini` / `--spice-*` / `--liquify-*` importer
-  (`src/theme_import.rs`), and persistent `src/experimental_prefs.rs`
-  (`experimental_ui.json`). Keep `src/settings.rs` untouched (checked by
+  `c7cabe8`), Phase 0.3 (`phase-0.3-final` @ `978e199`), and Phase 0.4
+  (`exp/phase-0.4-real-world-usability`, with `main` untouched at `f2c2d40a`)
+  are complete. Phase 0.4 adds unified automatic multi-provider lyrics
+  retrieval (`src/lyrics_engine/providers.rs`: priority ordering, duration
+  matching, instrumental detection, bounded negative cache, token-free
+  `rustls`-ring HTTP client, attribution diagnostics), native Lyrics
+  Synchronization Editor (`src/lyrics_engine/editor.rs`, `src/ui/lyrics_editor.rs`:
+  line/word editing, Tap-to-Sync, live preview, Undo/Redo, TTML/ELRC/LRC/Plain
+  export), feathered progressive karaoke highlight & true-black Liquid Glass
+  OLED shader (`src/ui/{advanced_lyrics,liquid_shader,liquid_glass}.rs`),
+  Native Theme Manager (`src/ui/theme_manager.rs`: Original/Dark/OLED/Light
+  presets, curated & custom RGB schemes, live preview/revert, `.ini`/`.json`
+  export), and Secure Native Extension & Theme Marketplace
+  (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`: Spicetify
+  `manifest.json` import, SHA-256 verification, Zip-Slip/Zip-Bomb/SSRF defense,
+  explicit user approval gate, version pinning, atomic rollback, Safe Mode).
+  Keep `src/settings.rs` untouched (checked by
   `.github/scripts/check-new-settings.py --base main`), never incorporate
   AGPL-3.0 or unlicensed code/assets, and route any GUI tests/benchmarks on
   multi-monitor workstations strictly to the secondary monitor (`SW_SHOWNOACTIVATE`)
