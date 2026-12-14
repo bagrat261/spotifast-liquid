@@ -1419,7 +1419,12 @@ fn schedule_animation_frame(app: &App, ctx: &egui::Context, playing: bool, trans
     }
 
     let fps = app.exp_prefs.lyrics.effective_fps();
-    theme::visualiser_frame(ctx, Some(fps));
+    // On Windows, `request_repaint_after` waits shorter than 15.625 ms snap to the
+    // default 64 Hz system timer tick (~55 FPS). For high-refresh targets (>= 120 FPS),
+    // delegate to upstream's VSync-paced continuous repaint (`Some(0)` -> `request_repaint()`)
+    // so 120/144/240 Hz displays render smoothly at native refresh without timer jitter.
+    let paced_rate = if fps >= 120 { 0 } else { fps };
+    theme::visualiser_frame(ctx, Some(paced_rate));
 }
 
 #[cfg(test)]
