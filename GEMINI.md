@@ -1,4 +1,4 @@
-# GEMINI.md — Shared Project Context (Spotifast Phase 0.1–0.4 Experimental Fork)
+# GEMINI.md — Shared Project Context (Spotifast Phase 0.1–0.4.1 Experimental Fork)
 
 This file mirrors and complements `AGENTS.md` for AI coding agents working on the experimental native Spicetify compatibility, automatic synchronized lyrics, Liquid Glass, Theme Manager, and Marketplace fork of Spotifast.
 
@@ -6,7 +6,7 @@ This file mirrors and complements `AGENTS.md` for AI coding agents working on th
 
 - **Upstream repository**: `https://github.com/crmne/spotifast`
 - **Upstream baseline commit**: `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17` (`v0.18.0`, 2026-12-12, MIT License)
-- **Preserved tags & branches**: `main` (untouched upstream), `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), `phase-0.3-final` (`978e199`), `exp/phase-0.4-real-world-usability` (Phase 0.4 active branch)
+- **Preserved tags & branches**: `main` (untouched upstream), `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), `phase-0.3-final` (`978e199`), `phase-0.4-final` (`56df17c`), `exp/phase-0.4.1-stabilization-validation` (Phase 0.4.1 active branch)
 - **License**: MIT (100% clean-room Rust + GLSL; zero AGPL-3.0 or unlicensed code/assets copied; preserve upstream copyright notices and third-party extension notices in `THIRD_PARTY_NOTICES.md`)
 
 ## Non-Negotiable Architecture & Security Rules
@@ -40,25 +40,21 @@ cargo test --offline --no-default-features --features extensions,demo --lib
 cargo build --offline --release --no-default-features --features extensions,demo
 ```
 
-## Phase 0.4 Completion Snapshot
+## Phase 0.4.1 Completion Snapshot
 
-- **Branches & Tags**: `main` (`f2c2d40a`, untouched), `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), `phase-0.3-final` (`978e199`), `exp/phase-0.4-real-world-usability` (Milestones 4.1–4.8 complete; zero new Cargo crates beyond Phase 0.1's `rquickjs`; zero WebView/Chromium/Electron).
-- **Phase 0.4 Modules**: `src/lyrics_engine/{providers,editor}.rs`, `src/ui/{lyrics_editor,theme_manager,marketplace}.rs`, `src/extensions/marketplace.rs`, plus upgraded OLED/feathered-glow visuals in `src/ui/{advanced_lyrics,liquid_shader,liquid_glass}.rs` and `src/theme_import.rs`.
+- **Branches & Tags**: `main` (`f2c2d40a`, untouched), `phase-0.1-final` (`f862ace`), `phase-0.2-final` (`c7cabe8`), `phase-0.3-final` (`978e199`), `phase-0.4-final` (`56df17c`), `exp/phase-0.4.1-stabilization-validation` (zero new Cargo crates; zero WebView/Chromium/Electron).
+- **Phase 0.4.1 Additions**: `src/ui/frame_pacer.rs` (exact phase-locked 30/60/120/144/240 FPS pacer + scoped `timeBeginPeriod(1)`), `src/gpu_telemetry.rs` (per-process DXGI `IDXGIAdapter3` Dedicated/Shared VRAM), bounded artwork retry backoff in `src/images.rs` (`ArtLoader`, `LyricsBackdrop`, `SoftenedCovers`), QuickJS periodic GC / snapshot deduplication / detached VDOM pruning, Marketplace provenance & on-disk SHA-256 tamper audit + unpinned remote confirmation gate, strict LRCLIB `Retry-After` & custom-URL SSRF checks, and visual polish across Advanced Lyrics, Liquid Glass Light, and Marketplace.
 - **Automated Test Suites (all passing)**:
-  - `--test phase_0_4_usability_and_security`: **5/5 passing** (`0.06 s`)
-  - `--test phase_0_3_lyrics_and_themes`: **8/8 passing** (`0.08 s`)
-  - `--test spicetify_compat_regression`: **17/17 passing** (`1.09 s`)
-  - `--test spicetify_security_adversarial`: **9/9 passing** (`0.39 s`)
-  - `--lib` (skipping only pre-existing sandbox Explorer COM `the_vtable_offsets_match_the_object_explorer_hands_over`): **1,971 passed; 0 failed; 4 ignored**
+  - `--test phase_0_4_1_validation`: **9/9 offline passing** + **1/1 live LRCLIB multilingual test** (`12/12` EN/JA/KO/RU real tracks)
+  - `--test phase_0_4_usability_and_security`: **5/5 passing** · `--test phase_0_3_lyrics_and_themes`: **8/8 passing** · `--test spicetify_compat_regression`: **17/17 passing** · `--test spicetify_security_adversarial`: **9/9 passing** (**48/48** total)
+  - `--lib` (skipping only pre-existing sandbox Explorer COM `the_vtable_offsets_match_the_object_explorer_hands_over`): **1,980 passed; 0 failed; 4 ignored** (+ `45/45` `images::tests` re-verified after `LyricsBackdrop`/`SoftenedCovers` backoff)
   - Upstream CI scripts: `check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py` — **all passing**
-- **Measured Phase 0.4 Release Footprint (`42.54 MiB` standalone binary, `1` OS process across all scenarios & 30-min soak, dual-monitor `DISPLAY1 1080p@144Hz` + `DISPLAY2 1440p@240Hz`)**:
-  - Standard Idle (`0` ext, LG OFF): **`114.69 MiB` WS** (`< 130 MiB`), **`0.000%` CPU**
-  - `10` compatible extensions (Idle): **`130.40 MiB` WS** (`< 150 MiB`), **`0.065%` CPU** (`< 0.5%`)
-  - `10` compatible extensions + 60 FPS Karaoke: **`130.15 MiB` WS** (`< 200 MiB`), `0.516%` CPU, `16.51 ms` (`~60.6 FPS`)
-  - Marketplace Open (`0` ext): `124.32 MiB` WS, `0.065%` CPU
-  - Liquid Glass Dark / OLED / Light: `119.19 / 118.99 / 119.32 MiB` WS, `16.6 ms` (`~60.2–60.3 FPS`)
-  - High-Refresh Karaoke (`120 / 144 / 240 FPS`): `117.86–118.33 MiB` WS, **`4.17–4.49 ms` (`~222.5–239.6 FPS`)** on both 1080p@144Hz and 1440p@240Hz!
-  - Minimized Playback (`IsIconic=True`): **`0.000%` median CPU** (`0.036%` p95), `117.42 MiB` WS
-  - **30-Minute Soak (`1800.2 s`, 10 ext + Lyrics + LG Dark)**: `171.20 MiB` WS end (`141.61 MiB` Priv), **`0.007%` median CPU**, `1` OS process, `0` crashes (`docs/PHASE_0_4_BENCHMARKS.md`)
-- **Standalone Portable Package**: `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\` (built-in Windows system DLLs only, `spotifast-portable.txt` verified isolating state in `spotifast-data\`).
-- **Local Demo Media (outside git)**: `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4-demos\` (8 GPU screenshots + 3 H.264 `.mp4` clips).
+- **Measured Phase 0.4.1 Release Footprint (`42.57 MiB` standalone binary, `1` OS process, dual-monitor `DISPLAY1 1080p@144Hz` + `DISPLAY2 1440p@240Hz`)**:
+  - Exact FPS Caps (`DISPLAY1` / `DISPLAY2`): **`30.2 / 30.2`**, **`60.4 / 60.6`**, **`119.9 / 120.1`** (fixed!), **`143.9 / 144.1`**, **`240.8 / 240.4 FPS`**
+  - Standard Idle (`0` ext, LG OFF): **`114.43 MiB` WS**, **`0.000%` CPU**, **`19.26 MiB` DXGI VRAM**, **`0.0%` GPU SM**
+  - `10` compatible extensions (Idle): **`131.10 MiB` WS**, **`0.041%` CPU**, **`19.26 MiB` DXGI VRAM**, **`0.0%` GPU SM**
+  - `10` compatible extensions + 60 FPS Karaoke + LG Dark: **`130.52 MiB` WS**, **`0.329%` CPU**, **`20.64 MiB` DXGI VRAM**, **`0.0%` GPU SM**, `60.5 FPS`
+  - Minimized Playback (`10` ext + AdvLyrics + LG Dark): **`129.81 MiB` WS**, **`0.041%` CPU**, **`19.14 MiB` DXGI VRAM**, **`0.0%` GPU SM**
+  - Private Bytes Leak Fix: **`-0.06 MiB`** over 80 s steady post-fix check (2-hour soak cancelled early per user request; harness ready in `tools/benchmark_phase_0_4_1.py --soak-2h`).
+- **Standalone Portable Package**: `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\` (built-in Windows system DLLs only, `spotifast-portable.txt` verified isolating state in `spotifast-data\`).
+- **Local Visual Verification Screenshots (outside git)**: `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4.1-demos\` (4 fresh GPU captures).

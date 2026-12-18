@@ -1,8 +1,8 @@
-# Current Project State — Spotifast Phase 0.4 (Real-World Usability Update)
+# Current Project State — Spotifast Phase 0.4.1 (Stabilization & Real-World Validation)
 
-- **Branch**: `exp/phase-0.4-real-world-usability` (preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, `phase-0.3-final` @ `978e199`)
+- **Branch**: `exp/phase-0.4.1-stabilization-validation` (preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, `phase-0.3-final` @ `978e199`, `phase-0.4-final` @ `56df17c`)
 - **Upstream Base**: `crmne/spotifast` `main` @ `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17` (`v0.18.0`, MIT)
-- **Last Updated**: 2026-12-14
+- **Last Updated**: 2026-12-18
 
 ## Completed Milestones
 
@@ -137,5 +137,29 @@ All 6 Phase 0.3 milestones are implemented, visually verified, benchmarked, test
   - Measured pre-cleanup Cargo `target/` size (`19,435.84 MiB` / `18.980 GiB`) and documented safe cleanup procedure in `docs/USER_TESTING_GUIDE.md`; completed `docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md`, updated `SECURITY_REVIEW.md`, `COMPATIBILITY_MATRIX.md`, `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, and `docs/CURRENT_STATE.md`.
   - Verified all 3 upstream CI checks (`check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
 
-## Phase 0.4 Status: Complete
-All 8 Phase 0.4 milestones are implemented, visually verified, tested, dual-monitor & 30-minute soak benchmarked, packaged as a verified standalone Windows x64 portable build, and documented on `exp/phase-0.4-real-world-usability`.
+## Phase 0.4 Status: Complete (`phase-0.4-final` @ `56df17c`)
+All 8 Phase 0.4 milestones are implemented, visually verified, tested, dual-monitor & 30-minute soak benchmarked, packaged as a verified standalone Windows x64 portable build, and tagged (`phase-0.4-final`).
+
+## Phase 0.4.1 Milestones (Stabilization & Real-World Validation — `exp/phase-0.4.1-stabilization-validation`)
+
+- [x] **Milestone 4.1.1 (`b54f60a`) — FPS Pacer, DXGI VRAM Telemetry, Leak Fixes, Compliance & UI Polish**:
+  - Tagged `phase-0.4-final` (`56df17c`) and branched `exp/phase-0.4.1-stabilization-validation`.
+  - Implemented exact phase-locked `FramePacer` (`src/ui/frame_pacer.rs`) with scoped RAII Windows `timeBeginPeriod(1)` guard (active only while pacing `> 60 FPS`, released on pause/minimize/occlusion/`<= 60 FPS`/`Drop`) and fixed unfocused secondary-monitor karaoke animation (`src/ui/advanced_lyrics.rs`).
+  - Added native per-process DXGI VRAM telemetry (`src/gpu_telemetry.rs`, `IDXGIAdapter3::QueryVideoMemoryInfo`, zero new crates) wired into `App::flush_frame_times()`.
+  - Root-caused and fixed Phase 0.4 Private Bytes growth: bounded exponential retry backoff across `ArtLoader`, `LyricsBackdrop`, and `SoftenedCovers` (`src/images.rs`), QuickJS periodic GC (`512 KiB` threshold + every 128 dispatches), progress-tick filtering, raw JSON UI snapshot deduplication (`src/extensions/host.rs`), and detached VDOM subtree pruning (`src/extensions/bootstrap.js`).
+  - Hardened Marketplace (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`: persisted `source_origin`, `digest_pinned`, `approved_at_unix`, `previous_sha256`; on-disk SHA-256 tamper auditing; explicit URL+SHA-256 confirmation gate for unpinned remote HTTPS packages; safe rollback-backup cleanup on uninstall; high-contrast pill toggles & bordered buttons) and LRCLIB (`src/lyrics_engine/providers.rs`: never shorten server `Retry-After`, strict port-443/DNS custom URL SSRF check).
+  - Polished Liquid Glass & Advanced Lyrics (`src/ui/{advanced_lyrics,liquid_shader}.rs`: glass provider/precision attribution pills, cover specular catchlight, calibrated capsule specular inset, Light panel silhouette hairline; visually verified via 4 fresh screenshots in `phase-0.4.1-demos\`).
+  - Validated live automatic lyrics against `https://lrclib.net/api` on 12 real EN/JA/KO/RU songs (`12/12` hits, honest `Line` precision without fabricating word timing, pure-Rust furigana/romaji/Hangul/Cyrillic; `docs/benchmarks/phase_0_4_1_real_lyrics_validation.json`) and ran strictly read-only official Spotify + Spicetify `2.46.7` detection (`spotify_running: false`, zero host writes; `docs/benchmarks/phase_0_4_1_spotify_comparison.json`).
+  - Verified **48/48** integration tests (`phase_0_4_1_validation` 9/9, `phase_0_4_usability_and_security` 5/5, `phase_0_3_lyrics_and_themes` 8/8, `spicetify_compat_regression` 17/17, `spicetify_security_adversarial` 9/9), **1,980/1,980** library tests + **45/45** `images::tests`, and non-demo feature checks (`--no-default-features`, `--features extensions`).
+- [x] **Milestone 4.1.2 (`970c3c0`) — Dual-Monitor 30–240 FPS, Interval CPU%, DXGI VRAM & `nvidia-smi pmon` Verification**:
+  - Built optimized release binary (`44,636,672` bytes / `42.57 MiB`, SHA-256 `58a3250bf1f1218c3a8d0feae5629ff1aafa21331aab608aa73691daeda810b7`, zero WebView/Electron).
+  - Independently verified exact FPS caps: **`30.2 / 60.4 / 119.9 / 143.9 / 240.8 FPS`** on `DISPLAY1 (1920×1080 @ 144 Hz)` and **`30.2 / 60.6 / 120.1 / 144.1 / 240.4 FPS`** on `DISPLAY2 (2560×1440 @ 240 Hz)` (`120 FPS` no longer runs away to `238 FPS`).
+  - Verified final binary resources on `DISPLAY1`: Standard Idle `114.43 MiB` WS / `0.000%` CPU / `19.26 MiB` DXGI Dedicated VRAM / `0.0%` GPU SM; 10 compat ext idle `131.10 MiB` WS / `0.041%` CPU; 10 ext + AdvLyrics 60 FPS + LG Dark `130.52 MiB` WS / `0.329%` CPU / `20.64 MiB` DXGI VRAM / `0.0%` GPU SM; minimized `129.81 MiB` WS / `0.041%` CPU (`docs/benchmarks/phase_0_4_1_fps_and_gpu_d1_final.json`).
+  - Confirmed leak fix (`-0.06 MiB` Private Bytes drift over 80 s steady window); full 2-hour unattended soak cancelled early at user's explicit request to reduce test duration (harness preserved in `tools/benchmark_phase_0_4_1.py --soak-2h`).
+- [x] **Milestone 4.1.3 — Standalone Portable Windows x64 Package, Upstream CI & Final Documentation**:
+  - Packaged & verified `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\` (`42.57 MiB`, 100% built-in Windows system DLLs, verified `spotifast-data\` isolation, `120.2 FPS` / `17.14 MiB` DXGI VRAM standalone smoke test).
+  - Published `docs/PHASE_0_4_1_BENCHMARKS_AND_SOAK.md`, `docs/PHASE_0_4_1_REAL_WORLD_VALIDATION.md`, `docs/PHASE_0_4_1_COMPLIANCE_AND_MARKETPLACE_AUDIT.md`, updated `SECURITY_REVIEW.md`, `COMPATIBILITY_MATRIX.md`, `USER_TESTING_GUIDE.md`, `README.md`, `ROADMAP.md`, `AGENTS.md`, `GEMINI.md`, and `docs/CURRENT_STATE.md`.
+  - Reported Cargo `target/` size (`20.14 GiB` without deleting caches) and verified all 3 upstream CI scripts (`check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
+
+## Phase 0.4.1 Status: Complete
+Phase 0.4.1 stabilization, FPS pacer fix, DXGI VRAM telemetry, Private Bytes leak fix, live multilingual LRCLIB validation, Marketplace & compliance hardening, UI polish, and standalone Windows x64 portable package are complete on `exp/phase-0.4.1-stabilization-validation`.

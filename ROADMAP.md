@@ -49,10 +49,21 @@ This document tracks the phased plan for introducing reusable, native Spicetify 
 
 ---
 
-## Phase 0.5 — Live Authenticated `CosmosAsync` Mediator, Long-Session Memory Trim & Optional WebView Helper *(Future / Gated)*
+## Phase 0.4.1 — Stabilization and Real-World Validation *(Completed)*
+
+- [x] **Checkpoint & Live Multilingual Lyrics Validation**: Tagged `phase-0.4-final` (`56df17c`), branched `exp/phase-0.4.1-stabilization-validation`, and validated live automatic LRCLIB retrieval (`https://lrclib.net/api`) across 12 real EN/JA/KO/RU songs (`12/12` hits, honest `Line` precision without fabricating word timestamps, pure-Rust furigana/romaji/Hangul/Cyrillic transliteration).
+- [x] **Exact FPS Limiter (`src/ui/frame_pacer.rs`)**: Replaced uncontrolled high-refresh `ctx.request_repaint()` with a phase-locked `FramePacer` + scoped RAII Windows `timeBeginPeriod(1)` guard; independently verified **`30.2 / 60.4 / 119.9 / 143.9 / 240.8 FPS`** on `DISPLAY1 (144 Hz)` and **`30.2 / 60.6 / 120.1 / 144.1 / 240.4 FPS`** on `DISPLAY2 (240 Hz)` (`120 FPS` no longer runs away to `238 FPS`), and fixed unfocused secondary-monitor karaoke animation.
+- [x] **Per-Process GPU & VRAM Telemetry (`src/gpu_telemetry.rs`)**: Added zero-crate native in-process DXGI `IDXGIAdapter3::QueryVideoMemoryInfo` reporting Dedicated VRAM (`17.14–20.64 MiB` @ 1080p, `37.26 MiB` @ 1440p) and Shared GPU memory (`13.66–19.16 MiB`) plus per-PID `nvidia-smi pmon` SM%/Mem% (`0.0%` idle/60 FPS, `2.0%` @ 144 FPS, `5.0%` @ 240 FPS).
+- [x] **Private Bytes Growth Root-Cause Fix (`src/images.rs`, `src/extensions/`)**: Eliminated infinite offline artwork retry storms (`ArtLoader`, `LyricsBackdrop`, `SoftenedCovers` bounded exponential backoff), added QuickJS periodic GC (`512 KiB` threshold), snapshot deduplication, progress-tick filtering, and detached VDOM pruning (`-0.06 MiB` Private Bytes drift verified post-fix; full 2-hour unattended soak cancelled early at user's request to save testing time, harness ready in `tools/benchmark_phase_0_4_1.py --soak-2h`).
+- [x] **Marketplace Provenance, LRCLIB Compliance & Visual Polish**: Added persisted Marketplace provenance & on-disk SHA-256 tamper auditing, explicit URL+SHA-256 confirmation gate for unpinned remote packages, safe rollback-backup cleanup on uninstall, strict non-shortened `Retry-After` & DNS-validated custom LRCLIB SSRF protection, glass attribution pills in karaoke, calibrated capsule specular inset, Light panel silhouette hairline, and high-contrast Marketplace pills/buttons.
+- [x] **Updated Portable Windows x64 Release (`spotifast-portable-v0.4.1-win64/`)**: Built & verified standalone `42.57 MiB` portable package (100% built-in Windows system DLLs, verified `spotifast-data\` isolation, `120.2 FPS` / `17.14 MiB` VRAM smoke test) with user-controlled Spotify auth checklist and read-only official Spotify + Spicetify `2.46.7` detection.
+
+---
+
+## Phase 0.5 — Live Authenticated `CosmosAsync` Mediator & Optional WebView Helper *(Future / Gated)*
 
 - [ ] **Authenticated Live Rust `SpotifyMediatorFn` Wiring**: Wire Spotifast's existing Rust `ApiClient` into `LiveCosmosTransport` for authenticated allowlisted read/write catalog/playlist calls (still never exposing OAuth tokens to JS and honoring Spotify Dev Mode restrictions).
-- [ ] **Multi-Hour Private-Bytes Optimization**: Profile the modest `+0.26 MiB/min` steady-state Private Bytes growth seen during the 30-minute soak (OpenGL/DWM driver page retention + 1 Hz QuickJS timer GC) and tighten periodic QuickJS `run_gc()` cadence.
+- [ ] **Unattended Multi-Hour Soak & Live Spotify Head-to-Head Capture**: Optional unattended 2-hour soak run + read-only side-by-side capture whenever user launches official Spotify + Spicetify.
 - [ ] **Optional Separate Opt-In Helper Binary (`spotifast-webview-host`)**: Only if needed for React Custom Apps (`spicetify-marketplace`, `lyrics-plus`), spawn an isolated system WebView (`WebView2` / `WKWebView` / `WebKitGTK`) child process *only* on explicit user opt-in, communicating over local authenticated JSON-RPC without credentials and reclaiming 100% of helper RSS on close.
 - [ ] **Strict Benchmark Acceptance Gates**:
   - 0 MiB main-process RAM delta and < 5 ms startup delta when no Custom App is open.

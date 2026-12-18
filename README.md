@@ -198,9 +198,9 @@ remains the fallback.
 Sonos speakers use the Spotify Connect session for playback control. Enable
 local playback first, then select the speaker in the device picker.
 
-## Experimental Fork — Phase 0.1–0.4 Native Spicetify Compatibility, Synchronized Lyrics, Liquid Glass & Marketplace
+## Experimental Fork — Phase 0.1–0.4.1 Native Spicetify Compatibility, Synchronized Lyrics, Liquid Glass & Marketplace
 
-> **Status & Compliance Notice**: This branch (`exp/phase-0.4-real-world-usability`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, and `phase-0.3-final` @ `978e199`) is an **experimental research prototype**. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and third-party licensing review. It contains **zero** proprietary Spotify code/assets, **zero** AGPL-3.0 or unlicensed code/assets (100% clean-room MIT Rust + GLSL), **zero** ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
+> **Status & Compliance Notice**: This branch (`exp/phase-0.4.1-stabilization-validation`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, `phase-0.3-final` @ `978e199`, and `phase-0.4-final` @ `56df17c`) is an **experimental research prototype**. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and third-party licensing review. It contains **zero** proprietary Spotify code/assets, **zero** AGPL-3.0 or unlicensed code/assets (100% clean-room MIT Rust + GLSL), **zero** ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
 
 ### What Was Added (Preserving Native Spotifast)
 
@@ -212,10 +212,13 @@ Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini playe
 - **Native Theme Manager (`src/ui/theme_manager.rs`, `src/theme_import.rs`)**: Original Spotifast, Liquid Glass Dark / OLED / Light presets, 4 curated clean-room custom schemes + user-saved schemes with live RGB color pickers, instant live preview + 1-click **Revert Preview**, **Reset Defaults**, Spicetify `color.ini` / `--spice-*` / `--liquify-*` CSS variable import (with honest unsupported-CSS diagnostics), and `.ini` / `.json` theme export.
 - **Secure Native Extension & Theme Marketplace (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`)**: Curated clean-room MIT starters + verified upstream extensions + native themes + Spicetify `manifest.json` (single & array) URL import, transparent 5-tier compatibility indicators (**Fully Supported / Partially Supported / Native Equivalent / Unsupported / Untested**), explicit user permission & SHA-256 approval gate before writing or executing any JS, Zip-Slip & Zip-Bomb archive defense, DNS-pinned SSRF HTTPS downloads, **Version Pinning**, **Atomic Rollback**, **Uninstall**, and **Safe Mode** integration — without ever weakening the QuickJS sandbox (**15 / 29** unmodified upstream extensions functionally active).
 
-### CLI Usage (Phase 0.4 Daily-Driver & Demo Surfaces)
+- **Exact FPS Pacer, Per-Process DXGI VRAM & Memory Stabilization (Phase 0.4.1 — `src/ui/frame_pacer.rs`, `src/gpu_telemetry.rs`, `src/images.rs`)**: Phase-locked `30 / 60 / 120 / 144 / 240 FPS` pacing with scoped RAII Windows `timeBeginPeriod(1)` (`120 FPS` verified at `119.9–120.1 FPS` on both `144 Hz` and `240 Hz` displays), native per-process DXGI `IDXGIAdapter3` Dedicated/Shared VRAM telemetry, bounded exponential artwork retry backoff (`ArtLoader`, `LyricsBackdrop`, `SoftenedCovers`), QuickJS periodic GC / snapshot deduplication / VDOM pruning, Marketplace provenance + on-disk SHA-256 tamper audit + unpinned-remote confirmation gate, and strict LRCLIB `Retry-After` & custom-URL SSRF checks.
+
+### CLI Usage (Phase 0.4.1 Daily-Driver & Demo Surfaces)
 
 ```sh
-# Launch directly into Phase 0.4 surfaces (works from portable package or target/release/spotifast.exe)
+# Launch directly into Phase 0.4.1 surfaces (works from portable package or target/release/spotifast.exe)
+./spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 120
 ./spotifast.exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 144
 ./spotifast.exe --demo --demo-show advanced-lyrics-cinema
 ./spotifast.exe --demo --demo-show lyrics-editor
@@ -229,34 +232,30 @@ Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini playe
 ./spotifast.exe --demo --extensions-safe-mode
 ./spotifast.exe --demo --disable-extensions
 
-# Run all Phase 0.1–0.4 integration & adversarial security tests (39/39 passing)
-cargo test --no-default-features --features extensions,demo --test phase_0_4_usability_and_security --test phase_0_3_lyrics_and_themes --test spicetify_compat_regression --test spicetify_security_adversarial
+# Run all Phase 0.1–0.4.1 integration & adversarial security tests (48/48 passing)
+cargo test --no-default-features --features extensions,demo --test phase_0_4_1_validation --test phase_0_4_usability_and_security --test phase_0_3_lyrics_and_themes --test spicetify_compat_regression --test spicetify_security_adversarial
 ```
 
-### Measured Phase 0.4 Performance Summary (Windows x64 Release `42.54 MiB`, Dual-Monitor 144 Hz & 240 Hz, `1` OS Process)
+### Measured Phase 0.4.1 Performance Summary (Windows x64 Release `42.57 MiB`, Dual-Monitor 144 Hz & 240 Hz, `1` OS Process)
 
-| Configuration | Monitor | Process-Tree WS Med | Process-Tree Priv Med | CPU Med / p95 | Frame Time Med (`~FPS`) |
-| --- | --- | ---: | ---: | ---: | --- |
-| Standard Idle (`0` ext, Liquid Glass OFF) | `DISPLAY1` `1080p@144Hz` | **`114.69 MiB`** | `109.38 MiB` | **`0.000%`** `/ 0.036%` | — |
-| 10 Compatible Extensions (Idle) | `DISPLAY1` `1080p@144Hz` | **`130.40 MiB`** | `118.67 MiB` | **`0.065%`** `/ 0.693%` | — |
-| Marketplace Open (`0` ext) | `DISPLAY1` `1080p@144Hz` | `124.32 MiB` | `115.35 MiB` | `0.065% / 0.150%` | — |
-| Liquid Glass Dark / OLED / Light (`0` ext) | `DISPLAY1` `1080p@144Hz` | `119.19 / 118.99 / 119.32 MiB` | `109.19 / 107.31 / 108.18 MiB` | `0.52%–0.59%` | `16.6 ms (~60.2 FPS)` |
-| Adv. Lyrics `30 / 60 / 144 / 240 FPS` | `DISPLAY1` `1080p@144Hz` | `117.82–118.33 MiB` | `106.97–109.08 MiB` | `0.19% / 0.33% / 1.14% / 1.27%` | **`33.1 / 16.6 / 4.2 / 4.2 ms`** (`30 / 60 / ~239 FPS`) |
-| Adv. Lyrics 1440p `30 / 60 / 120 / 240 FPS` | `DISPLAY2` `1440p@240Hz` | `114.54–118.74 MiB` | `111.21–114.92 MiB` | `0.12% / 0.53% / 1.11% / 1.24%` | **`33.3 / 16.5 / 4.2 / 4.5 ms`** (`30 / 61 / ~238 / ~223 FPS`) |
-| 10 Compatible Ext + Adv. Lyrics 60 FPS | `DISPLAY1` `1080p@144Hz` | **`130.15 MiB`** | `122.19 MiB` | `0.516% / 0.708%` | `16.51 ms (~60.6 FPS)` |
-| Minimized Playback (`SW_MINIMIZE`) | `DISPLAY1` `IsIconic=True` | `117.42 MiB` | `105.64 MiB` | **`0.000%`** `/ 0.036%` | Paused (`0` post-minimize frames) |
-| **30-Minute Soak (`1800.2 s`, 10 ext + Lyrics + LG Dark)** | `DISPLAY1` `1080p@144Hz` | **`171.20 MiB`** *(end)* | `141.61 MiB` *(end)* | **`0.007%`** `/ 0.039%` | `16.55 ms (~60.4 FPS)` (`0` crashes) |
+| Configuration | Monitor | WS Med (MiB) | Private Med (MiB) | CPU Med / p95 | Frame Time Med (`~FPS`) | DXGI VRAM / Per-PID GPU SM |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Standard Idle (`0` ext, LG OFF) | `DISPLAY1` `1080p@144Hz` | **`114.43`** | `106.88` | **`0.000%`** `/ 0.000%` | — | **`19.26 MiB`** / `0.0%` |
+| `10` Compatible Ext (Idle, LG OFF) | `DISPLAY1` `1080p@144Hz` | **`131.10`** | `120.04` | **`0.041%`** `/ 0.452%` | — | **`19.26 MiB`** / `0.0%` |
+| `10` Ext + Adv. Lyrics `60 FPS` + LG Dark | `DISPLAY1` `1080p@144Hz` | **`130.52`** | `124.56` | **`0.329%`** `/ 0.391%` | `16.54 ms` (**`60.5 FPS`**) | **`20.64 MiB`** / `0.0%` |
+| Minimized Playback (`10` ext + AdvLyrics) | `DISPLAY1` `IsIconic=True` | **`129.81`** | `120.37` | **`0.041%`** `/ 0.043%` | Paused | **`19.14 MiB`** / `0.0%` |
+| Adv. Lyrics `30 / 60 / 120 / 144 / 240 FPS` | `DISPLAY1` `1080p@144Hz` | `117.69–118.36` | `105.82–109.75` | `0.21%–0.87%` | **`30.2 / 60.4 / 119.9 / 143.9 / 240.8 FPS`** | `17.14–18.64 MiB` / `0.0%–5.0%` |
+| Adv. Lyrics 1440p `30 / 60 / 120 / 144 / 240 FPS` | `DISPLAY2` `1440p@240Hz` | `118.41–118.79` | `119.80–122.15` | `~0.4%–0.9%` | **`30.2 / 60.6 / 120.1 / 144.1 / 240.4 FPS`** | **`37.26 MiB`** / `0.0%–9.5%` |
 
-*(All timed runs execute in offline `--demo` mode with warmed OpenGL shader cache; strict per-PID GPU PDH counters unavailable inside sandbox; host Spotify/Spicetify never accessed. See `docs/PHASE_0_4_BENCHMARKS.md`.)*
+*(Offline `--demo` runs with warmed shader cache; live LRCLIB verified 12/12 across EN/JA/KO/RU tracks; official Spotify + Spicetify `2.46.7` detected read-only as not running. See `docs/PHASE_0_4_1_BENCHMARKS_AND_SOAK.md` & `docs/PHASE_0_4_1_REAL_WORLD_VALIDATION.md`.)*
 
-### Technical Documentation (Phase 0.1–0.4)
+### Technical Documentation (Phase 0.1–0.4.1)
 
-- [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) — Portable package launch, real Spotify login, Marketplace, Lyrics Sync Editor, Theme Manager, Safe Mode & safe `target/` cleanup
-- [`docs/PHASE_0_4_BENCHMARKS.md`](docs/PHASE_0_4_BENCHMARKS.md) — Dual-monitor (`1080p@144Hz` + `1440p@240Hz`) benchmarks & 30-minute memory soak (`docs/benchmarks/phase_0_4_benchmarks.json`)
-- [`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`](docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md) — Phase 0.3 memory discrepancy root-cause audit, high-refresh fix & 15-subsystem real Spotify playback checklist
-- [`docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md`](docs/PHASE_0_4_LICENSE_AND_SECURITY_AUDIT.md) — Marketplace SHA-256/Zip-Slip/SSRF/approval audit, token-free lyrics provider isolation & clean-room MIT compliance
-- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) — 29 unmodified Spicetify extensions, Marketplace 5-tier classification & transparent unsupported-CSS list
-- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) — Full adversarial security review (9 sandbox vectors + DNS pinning + Marketplace & lyrics defenses)
+- [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) — Portable package (`spotifast-portable-v0.4.1-win64`), real Spotify login, Safe Mode & safe `target/` cleanup (`20.14 GiB`)
+- [`docs/PHASE_0_4_1_BENCHMARKS_AND_SOAK.md`](docs/PHASE_0_4_1_BENCHMARKS_AND_SOAK.md) — Exact 30–240 FPS verification, DXGI VRAM + `nvidia-smi pmon` per-PID GPU telemetry & Private Bytes leak root-cause fix
+- [`docs/PHASE_0_4_1_REAL_WORLD_VALIDATION.md`](docs/PHASE_0_4_1_REAL_WORLD_VALIDATION.md) — Live 12-track EN/JA/KO/RU LRCLIB validation, user-controlled Spotify auth checklist, visual polish & read-only official Spotify audit
+- [`docs/PHASE_0_4_1_COMPLIANCE_AND_MARKETPLACE_AUDIT.md`](docs/PHASE_0_4_1_COMPLIANCE_AND_MARKETPLACE_AUDIT.md) — Marketplace provenance/tamper auditing, unpinned remote digest gate, LRCLIB `Retry-After`/SSRF & MIT licensing compliance
+- [`docs/COMPATIBILITY_MATRIX.md`](docs/COMPATIBILITY_MATRIX.md) · [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) · [`docs/PHASE_0_4_BENCHMARKS.md`](docs/PHASE_0_4_BENCHMARKS.md)
 - [`docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md`](docs/LIQUID_LYRICS_AND_THEMES_ANALYSIS.md) · [`docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md`](docs/PHASE_0_3_WEBVIEW_FEASIBILITY.md) · [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)
 - [`ROADMAP.md`](ROADMAP.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) · [`AGENTS.md`](AGENTS.md) · [`GEMINI.md`](GEMINI.md)
 
