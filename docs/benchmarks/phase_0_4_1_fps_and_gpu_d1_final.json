@@ -1,0 +1,724 @@
+{
+  "generated_utc": "2026-12-18T13:23:32.850293+00:00",
+  "host": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 24,
+    "displays": [
+      {
+        "device_name": "\\\\.\\DISPLAY1",
+        "gpu_adapter": "NVIDIA GeForce RTX 5070",
+        "is_primary": false,
+        "x": -1920,
+        "y": 176,
+        "width": 1920,
+        "height": 1080,
+        "refresh_hz": 144
+      },
+      {
+        "device_name": "\\\\.\\DISPLAY2",
+        "gpu_adapter": "NVIDIA GeForce RTX 5070",
+        "is_primary": true,
+        "x": 0,
+        "y": 0,
+        "width": 2560,
+        "height": 1440,
+        "refresh_hz": 240
+      }
+    ]
+  },
+  "binary": {
+    "path": "target\\release\\spotifast.exe",
+    "size_bytes": 44636672,
+    "size_mib": 42.57
+  },
+  "extensions_10_compat": [
+    "autoSkipExplicit.js",
+    "autoSkipVideo.js",
+    "trashbin.js",
+    "playNext.js",
+    "volumePercentage.js",
+    "queueTime.js",
+    "writeify.js",
+    "formatColors.js",
+    "seekSong.js",
+    "skipOrPlayLikedSongs.js"
+  ],
+  "scenarios": {
+    "display1_1080p_30fps": {
+      "label": "AdvLyrics 30 FPS on DISPLAY1 (144 Hz)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 446.4,
+      "working_set_mib": {
+        "median": 117.79,
+        "p95": 117.81,
+        "samples": [
+          118.52,
+          117.63,
+          117.72,
+          117.79,
+          117.79,
+          117.81,
+          117.81
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 109.75,
+        "p95": 109.75,
+        "samples": [
+          110.0,
+          109.18,
+          109.25,
+          109.75,
+          109.75,
+          109.75,
+          109.75
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.206,
+        "p95": 0.288,
+        "samples": [
+          0.13,
+          0.123,
+          0.122,
+          0.288,
+          0.37,
+          0.206,
+          0.287
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 1.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 39.7,
+        "effective_fps_median": 30.2,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 19542016,
+          "dedicated_vram_mib": 18.64,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 25.218,
+        "median_frame_ms": 33.144,
+        "p95_frame_ms": 33.816,
+        "samples": 635,
+        "screen_hz": 144,
+        "target_fps": 30,
+        "total_frames_recorded": 635
+      }
+    },
+    "display1_1080p_60fps": {
+      "label": "AdvLyrics 60 FPS on DISPLAY1 (144 Hz)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 450.3,
+      "working_set_mib": {
+        "median": 117.69,
+        "p95": 117.73,
+        "samples": [
+          118.56,
+          117.57,
+          117.61,
+          117.69,
+          117.69,
+          117.71,
+          117.73
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 108.27,
+        "p95": 108.4,
+        "samples": [
+          108.27,
+          106.89,
+          106.89,
+          107.9,
+          108.4,
+          108.4,
+          108.4
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.371,
+        "p95": 0.434,
+        "samples": [
+          0.434,
+          0.371,
+          0.534,
+          0.288,
+          0.369,
+          0.37,
+          0.411
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 1.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 68.2,
+        "effective_fps_median": 60.4,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 17969152,
+          "dedicated_vram_mib": 17.14,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 14.671,
+        "median_frame_ms": 16.546,
+        "p95_frame_ms": 17.233,
+        "samples": 1090,
+        "screen_hz": 144,
+        "target_fps": 60,
+        "total_frames_recorded": 1090
+      }
+    },
+    "display1_1080p_120fps": {
+      "label": "AdvLyrics 120 FPS on DISPLAY1 (144 Hz)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 459.1,
+      "working_set_mib": {
+        "median": 118.36,
+        "p95": 118.46,
+        "samples": [
+          119.2,
+          118.28,
+          118.29,
+          118.36,
+          118.36,
+          118.36,
+          118.46
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 108.74,
+        "p95": 108.74,
+        "samples": [
+          108.66,
+          107.74,
+          107.74,
+          108.74,
+          108.74,
+          108.74,
+          108.86
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.868,
+        "p95": 0.904,
+        "samples": [
+          0.868,
+          0.949,
+          0.863,
+          0.903,
+          0.745,
+          0.904,
+          0.534
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 3.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 125.1,
+        "effective_fps_median": 119.9,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 17969152,
+          "dedicated_vram_mib": 17.14,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 7.995,
+        "median_frame_ms": 8.342,
+        "p95_frame_ms": 8.796,
+        "samples": 2003,
+        "screen_hz": 144,
+        "target_fps": 120,
+        "total_frames_recorded": 2003
+      }
+    },
+    "display1_1080p_144fps": {
+      "label": "AdvLyrics 144 FPS on DISPLAY1 (144 Hz)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 448.8,
+      "working_set_mib": {
+        "median": 118.34,
+        "p95": 118.69,
+        "samples": [
+          119.15,
+          118.14,
+          118.14,
+          118.29,
+          118.34,
+          118.43,
+          118.69
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 109.61,
+        "p95": 109.74,
+        "samples": [
+          109.49,
+          108.48,
+          108.48,
+          109.61,
+          109.61,
+          109.74,
+          110.0
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.869,
+        "p95": 0.984,
+        "samples": [
+          0.781,
+          0.744,
+          0.944,
+          0.86,
+          0.869,
+          0.984,
+          0.993
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 2.0,
+        "sm_pct_max": 5.0,
+        "mem_pct_median": 1.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 147.9,
+        "effective_fps_median": 143.9,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 17969152,
+          "dedicated_vram_mib": 17.14,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 6.763,
+        "median_frame_ms": 6.95,
+        "p95_frame_ms": 7.416,
+        "samples": 2367,
+        "screen_hz": 144,
+        "target_fps": 144,
+        "total_frames_recorded": 2367
+      }
+    },
+    "display1_1080p_240fps": {
+      "label": "AdvLyrics 240 FPS on DISPLAY1 (144 Hz)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 468.1,
+      "working_set_mib": {
+        "median": 117.81,
+        "p95": 117.9,
+        "samples": [
+          118.27,
+          117.36,
+          117.58,
+          117.8,
+          117.81,
+          117.86,
+          117.9
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 105.82,
+        "p95": 105.82,
+        "samples": [
+          105.32,
+          104.44,
+          104.7,
+          105.82,
+          105.82,
+          105.82,
+          105.82
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.823,
+        "p95": 0.955,
+        "samples": [
+          0.955,
+          0.95,
+          0.618,
+          0.823,
+          0.699,
+          0.657,
+          1.274
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 5.0,
+        "sm_pct_max": 9.0,
+        "mem_pct_median": 2.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 237.4,
+        "effective_fps_median": 240.8,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 17969152,
+          "dedicated_vram_mib": 17.14,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 4.211,
+        "median_frame_ms": 4.152,
+        "p95_frame_ms": 5.062,
+        "samples": 3805,
+        "screen_hz": 144,
+        "target_fps": 240,
+        "total_frames_recorded": 3805
+      }
+    },
+    "standard_idle_0ext": {
+      "label": "Standard Idle (0 ext, LG OFF)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 450.5,
+      "working_set_mib": {
+        "median": 114.43,
+        "p95": 114.47,
+        "samples": [
+          114.47,
+          114.47,
+          114.48,
+          114.43,
+          114.43,
+          114.43,
+          114.43
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 106.88,
+        "p95": 107.35,
+        "samples": [
+          107.35,
+          107.35,
+          107.35,
+          106.88,
+          106.88,
+          106.88,
+          106.88
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.0,
+        "p95": 0.0,
+        "samples": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 0.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 0.4,
+        "effective_fps_median": 78.8,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 20197376,
+          "dedicated_vram_mib": 19.26,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 14319616,
+          "shared_gpu_mib": 13.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 2435.968,
+        "median_frame_ms": 12.684,
+        "p95_frame_ms": 16921.626,
+        "samples": 7,
+        "screen_hz": 144,
+        "target_fps": 60,
+        "total_frames_recorded": 7
+      }
+    },
+    "ten_ext_idle": {
+      "label": "10 Compatible Extensions (Idle, LG OFF)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 453.2,
+      "working_set_mib": {
+        "median": 131.1,
+        "p95": 131.1,
+        "samples": [
+          131.04,
+          131.04,
+          131.04,
+          131.1,
+          131.1,
+          131.1,
+          131.1
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 120.04,
+        "p95": 120.04,
+        "samples": [
+          119.98,
+          119.98,
+          119.98,
+          120.04,
+          120.04,
+          120.04,
+          120.04
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.041,
+        "p95": 0.452,
+        "samples": [
+          0.521,
+          0.452,
+          0.041,
+          0.041,
+          0.0,
+          0.0,
+          0.123
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 1.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 29.7,
+        "effective_fps_median": 57.6,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 20197376,
+          "dedicated_vram_mib": 19.26,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 33.669,
+        "median_frame_ms": 17.354,
+        "p95_frame_ms": 17.978,
+        "samples": 506,
+        "screen_hz": 144,
+        "target_fps": 60,
+        "total_frames_recorded": 506
+      }
+    },
+    "ten_ext_adv_lyrics_60fps_lg_dark": {
+      "label": "10 Compatible Extensions + AdvLyrics 60 FPS + Liquid Glass Dark",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 468.0,
+      "working_set_mib": {
+        "median": 130.52,
+        "p95": 130.62,
+        "samples": [
+          131.25,
+          130.32,
+          130.52,
+          130.52,
+          130.52,
+          130.52,
+          130.62
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 124.56,
+        "p95": 124.56,
+        "samples": [
+          124.37,
+          123.43,
+          124.56,
+          124.56,
+          124.56,
+          124.56,
+          124.69
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.329,
+        "p95": 0.391,
+        "samples": [
+          0.391,
+          0.329,
+          0.452,
+          0.328,
+          0.287,
+          0.287,
+          0.37
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 0.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 70.5,
+        "effective_fps_median": 60.5,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 21639168,
+          "dedicated_vram_mib": 20.64,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 14.178,
+        "median_frame_ms": 16.525,
+        "p95_frame_ms": 17.237,
+        "samples": 1202,
+        "screen_hz": 144,
+        "target_fps": 60,
+        "total_frames_recorded": 1202
+      }
+    },
+    "minimized_playback": {
+      "label": "Minimized Playback (AdvLyrics + LG Dark + 10 ext)",
+      "display": "\\\\.\\DISPLAY1 (1920x1080 @ 144 Hz)",
+      "startup_ms": 449.2,
+      "working_set_mib": {
+        "median": 129.81,
+        "p95": 129.81,
+        "samples": [
+          129.76,
+          129.76,
+          129.81,
+          129.81,
+          129.81,
+          129.81,
+          129.81
+        ]
+      },
+      "private_bytes_mib": {
+        "median": 120.37,
+        "p95": 120.37,
+        "samples": [
+          120.34,
+          120.34,
+          120.37,
+          120.37,
+          120.37,
+          120.37,
+          120.37
+        ]
+      },
+      "cpu_pct": {
+        "median": 0.041,
+        "p95": 0.043,
+        "samples": [
+          0.043,
+          0.0,
+          0.0,
+          0.041,
+          0.0,
+          0.041,
+          0.082
+        ]
+      },
+      "gpu_nvidia_pmon_per_pid": {
+        "sm_pct_median": 0.0,
+        "sm_pct_max": 0.0,
+        "mem_pct_median": 0.0,
+        "samples_count": 7
+      },
+      "gpu_pdh_per_pid": {
+        "error": "\u0423\u043a\u0430\u0437\u0430\u043d\u043d\u044b\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u044b \u043d\u0430 \u044d\u0442\u043e\u043c \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0435.",
+        "available": false
+      },
+      "frame_times": {
+        "effective_fps_mean": 81.8,
+        "effective_fps_median": 61.2,
+        "gpu_memory": {
+          "adapter_name": "NVIDIA GeForce RTX 5070",
+          "dedicated_budget_mib": 11175.0,
+          "dedicated_vram_bytes": 20066304,
+          "dedicated_vram_mib": 19.14,
+          "shared_budget_mib": 15132.18,
+          "shared_gpu_bytes": 19562496,
+          "shared_gpu_mib": 18.66,
+          "source": "dxgi_adapter3_per_process"
+        },
+        "mean_frame_ms": 12.232,
+        "median_frame_ms": 16.333,
+        "p95_frame_ms": 17.289,
+        "samples": 336,
+        "screen_hz": 144,
+        "target_fps": 60,
+        "total_frames_recorded": 336
+      }
+    }
+  }
+}

@@ -300,6 +300,17 @@ JavaScript extension compatibility layer without replacing Spotifast's native
   (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`: Spicetify
   `manifest.json` import, SHA-256 verification, Zip-Slip/Zip-Bomb/SSRF defense,
   explicit user approval gate, version pinning, atomic rollback, Safe Mode).
+  Phase 0.4.1 (`exp/phase-0.4.1-stabilization-validation`, preserving tag
+  `phase-0.4-final` @ `56df17c`) adds an exact phase-locked FPS pacer with
+  scoped Windows `timeBeginPeriod(1)` (`src/ui/frame_pacer.rs`), native
+  per-process DXGI Dedicated/Shared VRAM telemetry (`src/gpu_telemetry.rs`),
+  bounded exponential artwork retry backoff (`src/images.rs`: `ArtLoader`,
+  `LyricsBackdrop`, `SoftenedCovers`) + QuickJS periodic GC & snapshot
+  deduplication + detached VDOM pruning (`src/extensions/{host.rs,bootstrap.js}`),
+  Marketplace provenance/on-disk SHA-256 tamper auditing & unpinned-remote
+  confirmation gate (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`),
+  and strict LRCLIB `Retry-After` & custom-URL DNS SSRF enforcement
+  (`src/lyrics_engine/providers.rs`).
   Keep `src/settings.rs` untouched (checked by
   `.github/scripts/check-new-settings.py --base main`), never incorporate
   AGPL-3.0 or unlicensed code/assets, and route any GUI tests/benchmarks on
