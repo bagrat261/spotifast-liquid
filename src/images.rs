@@ -106,6 +106,21 @@ fn is_art(uri: &str) -> bool {
         || uri.starts_with(crate::local_tags::ART_SCHEME)
 }
 
+/// Maximum consecutive failed artwork download attempts before stopping automatic
+/// retries for a URL (prevents infinite 20s HTTPS/TLS retry storms & CryptoAPI heap growth
+/// when offline or facing unreachable hosts; cleared on explicit `discard()` or `forget_all()`).
+const MAX_ART_FAILURES: u32 = 3;
+/// Cap on tracked failure-count entries so memory stays strictly bounded.
+const MAX_FAILURE_RECORDS: usize = 512;
+
+fn failed_retry_delay(attempts: u32) -> Option<Duration> {
+    match attempts {
+        0 | 1 => Some(Duration::from_secs(60)),
+        2 => Some(Duration::from_secs(300)),
+        _ => None,
+    }
+}
+
 enum Entry {
     Pending,
     Ready {
@@ -114,7 +129,11 @@ enum Entry {
         /// The source bytes still held.
         retained: usize,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        /// Next earliest moment `evict()` may forget this failure for a retry (`None` = exhausted).
+        retry_at: Option<Instant>,
+    },
 }
 
 /// A copy of an artwork on the GPU: the video memory it holds, and when it
@@ -140,6 +159,8 @@ struct Inner {
     cache_dir: PathBuf,
     /// Local files found to hold no cover, so they are not read again.
     coverless: Mutex<HashSet<String>>,
+    /// Consecutive failure counts per URL for bounded exponential retry backoff.
+    failures: Mutex<HashMap<String, u32>>,
 }
 
 #[derive(Clone)]
@@ -159,6 +180,7 @@ impl ArtLoader {
                 runtime,
                 cache_dir,
                 coverless: Mutex::new(HashSet::new()),
+                failures: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -222,6 +244,7 @@ impl ArtLoader {
         for uri in superseded {
             ctx.forget_image(&uri);
         }
+        let now = Instant::now();
         let letting_go: Vec<String> = {
             let entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
             let textures = self
@@ -236,8 +259,12 @@ impl ArtLoader {
                     .get(url)
                     .map_or(0, |copies| copies.values().map(|copy| copy.bytes).sum());
                 match entry {
-                    // Forget failures so a later request can retry.
-                    Entry::Failed(_) => failed.push(url.clone()),
+                    // Forget failures only when their bounded backoff window has elapsed.
+                    Entry::Failed { retry_at, .. } => {
+                        if retry_at.is_some_and(|at| now >= at) {
+                            failed.push(url.clone());
+                        }
+                    }
                     Entry::Ready {
                         last_used,
                         retained,
@@ -316,6 +343,11 @@ impl ArtLoader {
             entries.remove(url);
         }
         drop(entries);
+        self.inner
+            .failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(url);
         let _ = std::fs::remove_file(self.inner.cache_path(url));
     }
 
@@ -594,12 +626,31 @@ impl Inner {
             let discarded = loader.discarded(&url);
             let result = loader.fetch(&url).await;
             let entry = match result {
-                Ok(bytes) => Entry::Ready {
-                    retained: bytes.len(),
-                    bytes: Some(bytes),
-                    last_used: Instant::now(),
-                },
-                Err(error) => Entry::Failed(error),
+                Ok(bytes) => {
+                    loader
+                        .failures
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&url);
+                    Entry::Ready {
+                        retained: bytes.len(),
+                        bytes: Some(bytes),
+                        last_used: Instant::now(),
+                    }
+                }
+                Err(error) => {
+                    let attempts = {
+                        let mut fails = loader.failures.lock().unwrap_or_else(|p| p.into_inner());
+                        if fails.len() >= MAX_FAILURE_RECORDS && !fails.contains_key(&url) {
+                            fails.clear();
+                        }
+                        let count = fails.entry(url.clone()).or_insert(0);
+                        *count = (*count + 1).min(MAX_ART_FAILURES);
+                        *count
+                    };
+                    let retry_at = failed_retry_delay(attempts).map(|d| Instant::now() + d);
+                    Entry::Failed { error, retry_at }
+                }
             };
             loader.settle(url, entry, discarded);
             ctx.request_repaint();
@@ -720,7 +771,7 @@ impl BytesLoader for ArtLoader {
                 Ok(BytesPoll::Pending { size: None })
             }
             Some(Entry::Pending) => Ok(BytesPoll::Pending { size: None }),
-            Some(Entry::Failed(error)) => Err(LoadError::Loading(error.clone())),
+            Some(Entry::Failed { error, .. }) => Err(LoadError::Loading(error.clone())),
             None => {
                 entries.insert(uri.to_string(), Entry::Pending);
                 drop(entries);
@@ -746,6 +797,11 @@ impl BytesLoader for ArtLoader {
             .clear();
         self.inner
             .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.inner
+            .failures
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
@@ -897,14 +953,25 @@ pub struct LyricsBackdrop {
     uri: Option<String>,
     requested: bool,
     retry_at: Option<Instant>,
+    retry_attempts: u32,
+    exhausted: bool,
     pending: Option<std::sync::mpsc::Receiver<Result<Option<egui::ColorImage>, String>>>,
     texture: Option<egui::TextureHandle>,
     /// Whether `texture` has no see-through pixel.
     opaque: bool,
 }
 
-/// How long a backdrop whose artwork failed to download waits to ask again.
+/// How long a backdrop whose artwork failed to download waits to ask again on the first retry.
 const BACKDROP_RETRY: Duration = Duration::from_secs(3);
+
+fn backdrop_retry_delay(attempts: u32) -> Option<Duration> {
+    match attempts {
+        0 | 1 => Some(BACKDROP_RETRY),
+        2 => Some(Duration::from_secs(60)),
+        3 => Some(Duration::from_secs(300)),
+        _ => None,
+    }
+}
 
 impl LyricsBackdrop {
     /// The blurred backdrop for `uri`.
@@ -931,7 +998,7 @@ impl LyricsBackdrop {
         }
         let uri = uri?;
         let due = self.retry_at.is_none_or(|at| Instant::now() >= at);
-        if !self.requested && due && is_art(uri) {
+        if !self.requested && !self.exhausted && due && is_art(uri) {
             self.requested = true;
             self.retry_at = None;
             let (tx, rx) = std::sync::mpsc::channel();
@@ -961,13 +1028,21 @@ impl LyricsBackdrop {
                     self.texture = image.map(|image| {
                         ctx.load_texture("lyrics-backdrop", image, egui::TextureOptions::LINEAR)
                     });
+                    self.retry_attempts = 0;
+                    self.exhausted = false;
                     self.pending = None;
                 }
                 Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
                     self.requested = false;
-                    self.retry_at = Some(Instant::now() + BACKDROP_RETRY);
-                    ctx.request_repaint_after(BACKDROP_RETRY);
+                    self.retry_attempts = self.retry_attempts.saturating_add(1);
+                    if let Some(delay) = backdrop_retry_delay(self.retry_attempts) {
+                        self.retry_at = Some(Instant::now() + delay);
+                        ctx.request_repaint_after(delay);
+                    } else {
+                        self.retry_at = None;
+                        self.exhausted = true;
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1004,6 +1079,8 @@ pub struct SoftenedCovers {
     failed: HashSet<String>,
     /// Artwork that could not be read, and when to ask for it again.
     retry_at: HashMap<String, Instant>,
+    /// Consecutive fetch failure counts per URL for bounded backoff.
+    retry_attempts: HashMap<String, u32>,
     ready_tx: std::sync::mpsc::Sender<SoftenedResult>,
     ready_rx: std::sync::mpsc::Receiver<SoftenedResult>,
 }
@@ -1016,6 +1093,7 @@ impl Default for SoftenedCovers {
             pending: HashSet::new(),
             failed: HashSet::new(),
             retry_at: HashMap::new(),
+            retry_attempts: HashMap::new(),
             ready_tx,
             ready_rx,
         }
@@ -1027,11 +1105,28 @@ impl SoftenedCovers {
         while let Ok((ready_uri, result)) = self.ready_rx.try_recv() {
             self.pending.remove(&ready_uri);
             let image = match result {
-                Ok(image) => image,
+                Ok(image) => {
+                    self.retry_attempts.remove(&ready_uri);
+                    image
+                }
                 Err(_) => {
-                    self.retry_at
-                        .insert(ready_uri, Instant::now() + BACKDROP_RETRY);
-                    ctx.request_repaint_after(BACKDROP_RETRY);
+                    if self.retry_attempts.len() >= MAX_FAILURE_RECORDS
+                        && !self.retry_attempts.contains_key(&ready_uri)
+                    {
+                        self.retry_attempts.clear();
+                    }
+                    let count = self.retry_attempts.entry(ready_uri.clone()).or_insert(0);
+                    *count = count.saturating_add(1);
+                    if let Some(delay) = backdrop_retry_delay(*count) {
+                        self.retry_at.insert(ready_uri, Instant::now() + delay);
+                        ctx.request_repaint_after(delay);
+                    } else {
+                        self.retry_at.remove(&ready_uri);
+                        if self.failed.len() >= MAX_FAILURE_RECORDS {
+                            self.failed.clear();
+                        }
+                        self.failed.insert(ready_uri);
+                    }
                     continue;
                 }
             };

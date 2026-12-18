@@ -9,6 +9,7 @@ pub(crate) mod devices;
 mod dialogs;
 #[cfg(feature = "extensions")]
 pub(crate) mod extensions;
+pub mod frame_pacer;
 pub(crate) mod friends;
 pub mod home;
 mod keys;

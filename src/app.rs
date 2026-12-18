@@ -809,9 +809,12 @@ pub struct App {
     pub theme_manager_new_name: String,
     /// Off-UI-thread receiver for theme export (`color.ini` / `theme.json`).
     pending_theme_export: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Phase-locked animation frame pacer shared by Advanced Lyrics & Liquid Glass (Phase 0.4.1).
+    pub frame_pacer: crate::ui::frame_pacer::FramePacer,
     /// Optional benchmark frame-time recorder path (`--bench-frame-times`).
     pub frame_time_log_path: Option<std::path::PathBuf>,
     frame_times_ms: Vec<f64>,
+    frame_times_seen: u64,
     last_frame_instant: Option<Instant>,
     /// Whether the panel follows the current line. Manual scrolling disables
     /// it until Follow is used or the track changes.
@@ -1617,8 +1620,10 @@ impl App {
             theme_manager_snapshot: None,
             theme_manager_new_name: String::new(),
             pending_theme_export: None,
+            frame_pacer: crate::ui::frame_pacer::FramePacer::default(),
             frame_time_log_path: None,
             frame_times_ms: Vec::new(),
+            frame_times_seen: 0,
             last_frame_instant: None,
             lyrics_following: true,
             lyrics_line_shown: None,
@@ -4320,17 +4325,24 @@ impl App {
         let now = Instant::now();
         if let Some(prev) = self.last_frame_instant {
             let ms = now.duration_since(prev).as_secs_f64() * 1000.0;
+            self.frame_times_seen = self.frame_times_seen.saturating_add(1);
             if self.frame_times_ms.len() < 4096 {
                 self.frame_times_ms.push(ms);
+            } else {
+                // Keep a strictly bounded sliding ring buffer so multi-hour soaks never allocate.
+                let slot = (self.frame_times_seen as usize) % 4096;
+                self.frame_times_ms[slot] = ms;
             }
-            if self.frame_times_ms.len() % 60 == 0 {
+            if self.frame_times_seen % 60 == 0
+                || (self.frame_times_seen <= 60 && self.frame_times_seen % 20 == 0)
+            {
                 self.flush_frame_times();
             }
         }
         self.last_frame_instant = Some(now);
     }
 
-    /// Writes collected frame-time telemetry JSON atomically for benchmarking.
+    /// Writes collected frame-time and per-process DXGI GPU memory telemetry JSON atomically.
     pub fn flush_frame_times(&self) {
         let Some(path) = &self.frame_time_log_path else {
             return;
@@ -4342,11 +4354,19 @@ impl App {
         sorted.sort_by(|a, b| a.total_cmp(b));
         let median = sorted[sorted.len() / 2];
         let p95 = sorted[((sorted.len() as f64 * 0.95).floor() as usize).min(sorted.len() - 1)];
+        let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
+        let gpu_memory = crate::gpu_telemetry::query_process_gpu_memory();
         let payload = serde_json::json!({
             "samples": self.frame_times_ms.len(),
+            "total_frames_recorded": self.frame_times_seen,
+            "screen_hz": self.screen_hz,
+            "target_fps": self.exp_prefs.lyrics.effective_fps(),
             "median_frame_ms": (median * 1000.0).round() / 1000.0,
+            "mean_frame_ms": (mean * 1000.0).round() / 1000.0,
             "p95_frame_ms": (p95 * 1000.0).round() / 1000.0,
             "effective_fps_median": if median > 0.0 { (1000.0 / median * 10.0).round() / 10.0 } else { 0.0 },
+            "effective_fps_mean": if mean > 0.0 { (1000.0 / mean * 10.0).round() / 10.0 } else { 0.0 },
+            "gpu_memory": gpu_memory,
         });
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = std::fs::write(path, json);

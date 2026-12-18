@@ -660,7 +660,8 @@ pub fn score_candidate_match(
 }
 
 /// Validates a custom user-configured LRCLIB-compatible base URL (HTTPS-only; blocks
-/// private/loopback/link-local unless running inside `#[cfg(test)]` local mock server).
+/// private/loopback/link-local both syntactically and via DNS resolution unless running
+/// inside `#[cfg(test)]` local mock server).
 pub fn validate_custom_lrclib_url(raw: &str, allow_local_test: bool) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -672,27 +673,43 @@ pub fn validate_custom_lrclib_url(raw: &str, allow_local_test: bool) -> Result<S
     if !trimmed.starts_with("https://") {
         return Err("Custom LRCLIB endpoint must use https://".into());
     }
-    let rest = &trimmed["https://".len()..];
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = host_port
-        .split('@')
-        .next_back()
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("Invalid custom LRCLIB URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Custom LRCLIB URL must not embed credentials".into());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if port != 443 {
+        return Err(format!("Custom LRCLIB endpoint must use standard HTTPS port 443 (got {port})"));
+    }
+    let host = parsed
+        .host_str()
         .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
+        .trim_matches(|c| c == '[' || c == ']')
         .to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
         || host.ends_with(".local")
+        || host.ends_with(".internal")
         || host.contains("spotify.com")
     {
         return Err(format!("Blocked custom lyrics host: {host}"));
     }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>()
-        && !is_public_ip_addr(ip)
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !is_public_ip_addr(ip) {
+            return Err(format!("Custom lyrics host resolves to non-public IP: {ip}"));
+        }
+    } else if !allow_local_test
+        && let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
     {
-        return Err(format!("Custom lyrics host resolves to non-public IP: {ip}"));
+        for addr in addrs {
+            if !is_public_ip_addr(addr.ip()) {
+                return Err(format!(
+                    "Custom lyrics host '{host}' resolved to non-public IP: {}",
+                    addr.ip()
+                ));
+            }
+        }
     }
     Ok(trimmed.to_string())
 }
@@ -911,16 +928,23 @@ async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
         if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
             && attempt == 0
         {
-            let wait = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_millis(800))
-                .min(MAX_POLITE_RETRY_WAIT);
-            tokio::time::sleep(wait).await;
-            continue;
+            // Respect server Retry-After strictly; never shorten a requested wait.
+            // If Retry-After is absent, use a polite 800 ms backoff; if it exceeds our
+            // interactive budget (or is an unparsed HTTP-date), stop without retrying early.
+            let wait = match resp.headers().get(reqwest::header::RETRY_AFTER) {
+                None => Some(Duration::from_millis(800)),
+                Some(val) => val
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(Duration::from_secs)
+                    .filter(|&d| d <= MAX_POLITE_RETRY_WAIT),
+            };
+            if let Some(d) = wait {
+                tokio::time::sleep(d).await;
+                continue;
+            }
+            return Err(format!("LRCLIB rate-limited ({status}); honoring Retry-After without early retry"));
         }
         if !status.is_success() {
             return Err(format!("LRCLIB HTTP {status}"));

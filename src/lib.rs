@@ -19,6 +19,7 @@ pub mod eq;
 pub mod experimental_prefs;
 #[cfg(feature = "extensions")]
 pub mod extensions;
+pub mod gpu_telemetry;
 pub mod history;
 pub mod http;
 #[cfg(target_os = "linux")]

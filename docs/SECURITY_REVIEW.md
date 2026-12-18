@@ -1,8 +1,8 @@
-# Phase 0.4 Adversarial Security Review — Spotifast Extension Runtime & Marketplace
+# Phase 0.4.1 Adversarial Security Review — Spotifast Extension Runtime & Marketplace
 
-- **Date**: 2026-12-14
-- **Branch**: `exp/phase-0.4-real-world-usability`
-- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5/5 passing: Marketplace SHA-256, Zip-Slip, Zip-Bomb, SSRF, approval gate, version pinning, rollback, Safe Mode, and zero Spotify token leakage to lyrics providers) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) (DNS-rebinding `SocketAddr` pinning & TLS verification) + [`src/extensions/security.rs`](../src/extensions/security.rs).
+- **Date**: 2026-12-18
+- **Branch**: `exp/phase-0.4.1-stabilization-validation`
+- **Automated Verification Suite**: [`tests/spicetify_security_adversarial.rs`](../tests/spicetify_security_adversarial.rs) (9/9 threat vectors passing) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5/5 passing) + [`tests/phase_0_4_1_validation.rs`](../tests/phase_0_4_1_validation.rs) (9/9 offline tests passing: Marketplace provenance/tamper audit, unpinned remote digest confirmation gate, backup cleanup, custom LRCLIB DNS/SSRF validation, strict `Retry-After` compliance, VDOM leak & snapshot deduplication, FPS pacer, and DXGI VRAM bounds) + [`src/extensions/cosmos.rs`](../src/extensions/cosmos.rs) + [`src/extensions/security.rs`](../src/extensions/security.rs).
 
 ---
 
@@ -68,3 +68,20 @@ Because QuickJS runs **in-process** inside `spotifast.exe` (chosen intentionally
 - **Lyrics Provider Credential Isolation** (`src/lyrics_engine/providers.rs`):
   - External lyrics lookups use a dedicated token-free `reqwest::Client` (`build_lyrics_http_client()` via `crate::http::plain_builder()` / `rustls` ring provider), verified by local mock server inspection to send zero `Authorization` or `Cookie` headers.
   - Custom LRCLIB endpoints enforce `https://`-only public hosts (`validate_custom_lrclib_url`) and `512 KiB` body caps.
+
+---
+
+## 6. Phase 0.4.1 Security & Integrity Hardening Additions
+
+Detailed in [`docs/PHASE_0_4_1_COMPLIANCE_AND_MARKETPLACE_AUDIT.md`](PHASE_0_4_1_COMPLIANCE_AND_MARKETPLACE_AUDIT.md) and verified by [`tests/phase_0_4_1_validation.rs`](../tests/phase_0_4_1_validation.rs):
+
+- **Marketplace Provenance & On-Disk Tamper Auditing (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`)**:
+  - Persists `source_origin`, `digest_pinned`, `approved_at_unix`, and `previous_sha256` on every `InstalledPackage`.
+  - `verify_installed_integrity` / `audit_installed_packages` recompute SHA-256 over installed `.js` files in `extensions_dir` to surface `ModifiedOnDisk` or `MissingOnDisk` anomalies directly in the Marketplace UI.
+  - Unpinned remote HTTPS extensions require an explicit secondary `"Confirm source URL & SHA-256"` acknowledgement toggle before `"Approve & Install"` / `"Approve & Update"` becomes active.
+  - `uninstall_package` canonically verifies and deletes `<state_dir>/marketplace_backups/<safe_id>/` so removed packages leave zero orphaned rollback files.
+- **Custom LRCLIB SSRF & Rate-Limit Etiquette (`src/lyrics_engine/providers.rs`)**:
+  - `validate_custom_lrclib_url` enforces port `443`, rejects embedded credentials and `.internal`/`.local`/`localhost`/`spotify.com` targets, and resolves hostnames to block private/loopback/link-local IP targets.
+  - `lrclib_get_json` strictly honors server-supplied `Retry-After` headers and aborts immediately (never issuing early retries) when `Retry-After > 3 s` or formatted as an HTTP-date.
+- **Bounded Artwork Retry Backoff (`src/images.rs`)**:
+  - `ArtLoader`, `LyricsBackdrop`, and `SoftenedCovers` use bounded exponential retry backoff (stopping after 3–4 consecutive failures, capped at `512` failure records), eliminating infinite offline TLS retry storms and Windows CryptoAPI Private Bytes accumulation.

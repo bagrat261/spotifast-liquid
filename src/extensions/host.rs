@@ -78,6 +78,8 @@ struct JsUiPayload {
     playbar_status_text: Option<String>,
     #[serde(default)]
     queue_header_badge: Option<String>,
+    #[serde(default)]
+    wants_progress_ticks: bool,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +224,7 @@ struct ExtensionSharedState {
     timer_fires: u64,
     timers: Vec<ScheduledTimer>,
     ui_dirty: bool,
+    last_ui_json: String,
     topbar_buttons: Vec<UiTopbarButton>,
     playbar_buttons: Vec<UiPlaybarButton>,
     menu_items: Vec<UiMenuItem>,
@@ -232,6 +235,7 @@ struct ExtensionSharedState {
     shortcuts: Vec<String>,
     playbar_status_text: Option<String>,
     queue_header_badge: Option<String>,
+    wants_progress_ticks: bool,
     modal_update: Option<Option<UiModalState>>,
     missing_apis: BTreeSet<String>,
     missing_dom_selectors: BTreeSet<String>,
@@ -339,6 +343,7 @@ struct ExtensionInstance {
     context: Option<Context>,
     deadline_us: Arc<AtomicU64>,
     epoch: Instant,
+    dispatches_since_gc: u32,
     shared: Arc<Mutex<ExtensionSharedState>>,
 }
 
@@ -386,6 +391,7 @@ impl ExtensionInstance {
             timer_fires: 0,
             timers: Vec::new(),
             ui_dirty: true,
+            last_ui_json: String::new(),
             topbar_buttons: Vec::new(),
             playbar_buttons: Vec::new(),
             menu_items: Vec::new(),
@@ -396,6 +402,7 @@ impl ExtensionInstance {
             shortcuts: Vec::new(),
             playbar_status_text: None,
             queue_header_badge: None,
+            wants_progress_ticks: false,
             modal_update: None,
             missing_apis: BTreeSet::new(),
             missing_dom_selectors: BTreeSet::new(),
@@ -418,6 +425,7 @@ impl ExtensionInstance {
             context: None,
             deadline_us: Arc::new(AtomicU64::new(0)),
             epoch: Instant::now(),
+            dispatches_since_gc: 0,
             shared,
         }
     }
@@ -443,6 +451,8 @@ impl ExtensionInstance {
             s.shortcuts.clear();
             s.playbar_status_text = None;
             s.queue_header_badge = None;
+            s.wants_progress_ticks = false;
+            s.last_ui_json.clear();
             s.ui_dirty = true;
         }
     }
@@ -485,9 +495,10 @@ impl ExtensionInstance {
             }
         };
 
-        // Enforce hard heap, stack, and synchronous execution-time limits
+        // Enforce hard heap, stack, GC threshold, and synchronous execution-time limits
         runtime.set_memory_limit(config.limits.max_memory_bytes);
         runtime.set_max_stack_size(config.limits.max_stack_bytes);
+        runtime.set_gc_threshold(512 * 1024);
         let deadline_clone = Arc::clone(&self.deadline_us);
         let epoch = self.epoch;
         runtime.set_interrupt_handler(Some(Box::new(move || {
@@ -598,7 +609,7 @@ impl ExtensionInstance {
         Ok(())
     }
 
-    fn eval_script(&self, source: &str, limit: Duration) -> Result<(), String> {
+    fn eval_script(&mut self, source: &str, limit: Duration) -> Result<(), String> {
         let Some(ctx) = &self.context else {
             return Ok(());
         };
@@ -621,10 +632,21 @@ impl ExtensionInstance {
         if let Ok(mut s) = self.shared.lock() {
             s.record_cpu_time(started.elapsed());
         }
+        self.maybe_run_periodic_gc();
         out
     }
 
-    fn call_dispatch<A>(&self, method: &str, args: A, limit: Duration) -> Result<Option<String>, String>
+    fn maybe_run_periodic_gc(&mut self) {
+        self.dispatches_since_gc = self.dispatches_since_gc.saturating_add(1);
+        if self.dispatches_since_gc >= 128
+            && let Some(rt) = &self.runtime
+        {
+            self.dispatches_since_gc = 0;
+            rt.run_gc();
+        }
+    }
+
+    fn call_dispatch<A>(&mut self, method: &str, args: A, limit: Duration) -> Result<Option<String>, String>
     where
         A: for<'js> rquickjs::function::IntoArgs<'js>,
     {
@@ -660,6 +682,7 @@ impl ExtensionInstance {
         if let Ok(mut s) = self.shared.lock() {
             s.record_cpu_time(started.elapsed());
         }
+        self.maybe_run_periodic_gc();
         out
     }
 
@@ -1039,10 +1062,14 @@ fn install_host_bindings<'js>(
     // __sf_sync_ui(json)
     let sh = Arc::clone(&shared);
     let f_sync = Function::new(ctx.clone(), move |json: String| {
+        let Ok(mut s) = sh.lock() else { return };
+        if s.last_ui_json == json {
+            return;
+        }
         let Ok(payload) = serde_json::from_str::<JsUiPayload>(&json) else {
             return;
         };
-        let Ok(mut s) = sh.lock() else { return };
+        s.last_ui_json = json;
         let ext_id = s.ext_id.clone();
         s.topbar_buttons = payload
             .topbar_buttons
@@ -1157,6 +1184,7 @@ fn install_host_bindings<'js>(
             .queue_header_badge
             .map(|t| t.trim().chars().take(48).collect::<String>())
             .filter(|t| !t.is_empty());
+        s.wants_progress_ticks = payload.wants_progress_ticks;
         s.record_productive_op();
         s.ui_dirty = true;
     })
@@ -1428,6 +1456,7 @@ pub(crate) fn run_host_loop(
 
     let event_sent = Arc::new(AtomicBool::new(false));
     let mut extensions: Vec<ExtensionInstance> = Vec::new();
+    let mut latest_player_snap: Option<crate::extensions::PlayerSnapshot> = None;
     let mut latest_player_json: Option<String> = None;
     let mut active_modal: Option<UiModalState> = None;
     let mut context_eval: Option<ContextMenuEvalCache> = None;
@@ -1577,6 +1606,7 @@ pub(crate) fn run_host_loop(
                     &mut effective_safe_mode,
                     &mut safe_mode_reason,
                     &mut extensions,
+                    &mut latest_player_snap,
                     &mut latest_player_json,
                     &mut active_modal,
                     &mut context_eval,
@@ -1742,6 +1772,7 @@ fn handle_command(
     effective_safe_mode: &mut bool,
     safe_mode_reason: &mut Option<String>,
     extensions: &mut Vec<ExtensionInstance>,
+    latest_player_snap: &mut Option<crate::extensions::PlayerSnapshot>,
     latest_player_json: &mut Option<String>,
     active_modal: &mut Option<UiModalState>,
     context_eval: &mut Option<ContextMenuEvalCache>,
@@ -1753,12 +1784,43 @@ fn handle_command(
     match cmd {
         ExtensionCommand::Shutdown => return true,
         ExtensionCommand::SyncPlayerState(snap) => {
+            // Detect whether ONLY playback position ticked forward steadily (no track, pause,
+            // volume, seek jump, shuffle, repeat, queue, like, page, or theme change).
+            // `Spicetify.Player.getProgress()` already interpolates position in JS, so extensions
+            // without an `onprogress` / `update` listener can skip redundant 2.5 Hz JSON parses!
+            let progress_only = latest_player_snap.as_ref().is_some_and(|prev| {
+                prev.track == snap.track
+                    && prev.context_uri == snap.context_uri
+                    && prev.is_paused == snap.is_paused
+                    && prev.shuffle == snap.shuffle
+                    && prev.repeat == snap.repeat
+                    && prev.muted == snap.muted
+                    && (prev.volume - snap.volume).abs() <= 0.005
+                    && prev.next_tracks == snap.next_tracks
+                    && prev.prev_tracks == snap.prev_tracks
+                    && prev.liked_uris == snap.liked_uris
+                    && prev.current_page_path == snap.current_page_path
+                    && prev.theme_colors == snap.theme_colors
+                    && snap.position_ms >= prev.position_ms
+                    && snap.position_ms.saturating_sub(prev.position_ms) <= 2_500
+            });
+            *latest_player_snap = Some(snap.clone());
             if let Ok(json) = serde_json::to_string(&snap) {
                 *latest_player_json = Some(json.clone());
                 for ext in extensions.iter_mut() {
-                    if matches!(ext.status, ExtensionStatus::Running)
-                        && let Err(err) = ext.call_dispatch("syncPlayerState", (json.clone(),), limit)
-                    {
+                    if !matches!(ext.status, ExtensionStatus::Running) {
+                        continue;
+                    }
+                    if progress_only {
+                        let wants_ticks = ext
+                            .shared
+                            .lock()
+                            .is_ok_and(|s| s.wants_progress_ticks);
+                        if !wants_ticks {
+                            continue;
+                        }
+                    }
+                    if let Err(err) = ext.call_dispatch("syncPlayerState", (json.clone(),), limit) {
                         ext.record_fault(err, max_faults);
                     }
                 }

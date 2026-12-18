@@ -12,7 +12,8 @@ use fastframe_ui::MenuUi;
 use crate::app::App;
 use crate::extensions::marketplace::{
     MarketplaceCategory, MarketplaceCompat, MarketplaceEntry, MarketplaceKind,
-    NativeEquivalentTarget, PackageSource, PreviewStyle, builtin_marketplace_catalog,
+    NativeEquivalentTarget, PackageIntegrityStatus, PackageSource, PreviewStyle,
+    builtin_marketplace_catalog, verify_installed_integrity,
 };
 use crate::extensions::ExtensionUiAction;
 use crate::model::{Action, Dialog};
@@ -26,6 +27,9 @@ pub struct MarketplaceUiState {
     pub compat: Option<MarketplaceCompat>,
     pub installed_only: bool,
     pub manifest_url_input: String,
+    /// Explicit acknowledgement required before approving a remote HTTPS package without a pinned SHA-256.
+    pub ack_unpinned_remote: bool,
+    pub ack_entry_sha: String,
 }
 
 /// Adds the `"Marketplace"` entry to the account menu.
@@ -65,15 +69,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if extensions_available {
                 let mut sm = safe_mode;
-                if ui
-                    .checkbox(&mut sm, "Safe Mode")
-                    .on_hover_text("Pause all extension execution while reviewing or managing packages.")
-                    .changed()
-                {
+                if toggle_pill(
+                    ui,
+                    &palette,
+                    if sm { "Safe Mode: ON" } else { "Safe Mode" },
+                    sm,
+                    "Pause all extension execution while reviewing or managing packages.",
+                ) {
+                    sm = !sm;
                     app.actions
                         .push(Action::Extension(ExtensionUiAction::SetSafeMode(sm)));
                 }
-                if ui.button("Manage Installed…").clicked() {
+                if card_action_button(ui, &palette, "Manage Installed…", true, false).clicked() {
                     app.actions.push(Action::ShowDialog(Dialog::Extensions));
                 }
             }
@@ -180,7 +187,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         }
         ui.add_space(8.0);
-        ui.checkbox(&mut app.marketplace_ui.installed_only, "Installed only");
+        if toggle_pill(
+            ui,
+            &palette,
+            "Installed only",
+            app.marketplace_ui.installed_only,
+            "Show only extensions currently installed through Marketplace.",
+        ) {
+            app.marketplace_ui.installed_only = !app.marketplace_ui.installed_only;
+        }
     });
 
     ui.add_space(4.0);
@@ -343,14 +358,25 @@ fn approval_panel(
                 .color(palette.secondary),
             );
             let digest_note = if pending.expected_sha256.is_some() {
-                format!("SHA-256 Verified: {}", pending.sha256)
+                format!("SHA-256 Verified (pinned): {}", pending.sha256)
             } else {
-                format!("SHA-256 (computed): {}", pending.sha256)
+                format!("SHA-256 (computed, unpinned remote): {}", pending.sha256)
             };
             ui.label(
                 RichText::new(digest_note)
                     .font(theme::regular(11.0))
-                    .color(palette.dim),
+                    .color(if pending.expected_sha256.is_some() {
+                        palette.accent
+                    } else {
+                        palette.warning
+                    }),
+            );
+            ui.label(
+                RichText::new(
+                    "Sandbox Isolation: QuickJS limits enforced; external HTTPS hosts & write scopes remain DENY-BY-DEFAULT after install.",
+                )
+                .font(theme::regular(10.5))
+                .color(palette.dim),
             );
 
             if !pending.detected_apis.is_empty() {
@@ -395,6 +421,36 @@ fn approval_panel(
                 );
             }
 
+            let needs_unpinned_ack = pending.unpinned_remote_digest();
+            if app.marketplace_ui.ack_entry_sha != pending.sha256 {
+                app.marketplace_ui.ack_entry_sha = pending.sha256.clone();
+                app.marketplace_ui.ack_unpinned_remote = false;
+            }
+            if needs_unpinned_ack {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Unpinned remote digest: the upstream manifest did not supply an expected SHA-256. Verify the source URL and computed SHA-256 above before approving.",
+                    )
+                    .font(theme::medium(11.0))
+                    .color(palette.warning),
+                );
+                ui.add_space(4.0);
+                if toggle_pill(
+                    ui,
+                    palette,
+                    if app.marketplace_ui.ack_unpinned_remote {
+                        "✓ Verified source URL & SHA-256"
+                    } else {
+                        "Confirm source URL & SHA-256"
+                    },
+                    app.marketplace_ui.ack_unpinned_remote,
+                    "Explicitly confirm you reviewed the unpinned remote HTTPS source and SHA-256 digest.",
+                ) {
+                    app.marketplace_ui.ack_unpinned_remote = !app.marketplace_ui.ack_unpinned_remote;
+                }
+            }
+
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let confirm_text = if pending.is_update {
@@ -402,10 +458,19 @@ fn approval_panel(
                 } else {
                     "Approve & Install"
                 };
-                if theme::pill_button(ui, palette, confirm_text, true).clicked() {
+                let can_approve = !needs_unpinned_ack || app.marketplace_ui.ack_unpinned_remote;
+                if ui
+                    .add_enabled_ui(can_approve, |ui| {
+                        theme::pill_button(ui, palette, confirm_text, true)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    app.marketplace_ui.ack_unpinned_remote = false;
                     app.approve_pending_marketplace_install();
                 }
                 if theme::pill_button(ui, palette, "Cancel", false).clicked() {
+                    app.marketplace_ui.ack_unpinned_remote = false;
                     app.pending_marketplace_approval = None;
                 }
             });
@@ -524,6 +589,10 @@ fn render_entry_card(
                 PackageSource::BuiltinExtension { .. } | PackageSource::RemoteHttps { .. } => {
                     let busy = app.marketplace_busy_label.is_some();
                     if let Some(pkg) = installed {
+                        let integrity = app
+                            .extensions
+                            .as_ref()
+                            .map(|m| verify_installed_integrity(&pkg, m.extensions_dir()));
                         ui.label(
                             RichText::new(if pkg.pinned {
                                 format!("Installed v{} (Pinned)", pkg.version)
@@ -533,11 +602,38 @@ fn render_entry_card(
                             .font(theme::semibold(11.5))
                             .color(palette.accent),
                         );
+                        if let Some(status) = integrity {
+                            let (badge_txt, badge_col) = match status {
+                                PackageIntegrityStatus::Verified => (
+                                    if pkg.digest_pinned {
+                                        "SHA-256 Verified"
+                                    } else {
+                                        "On-Disk Verified"
+                                    },
+                                    Color32::from_rgb(76, 224, 128),
+                                ),
+                                PackageIntegrityStatus::ModifiedOnDisk { .. } => (
+                                    "Modified On Disk!",
+                                    Color32::from_rgb(245, 118, 118),
+                                ),
+                                PackageIntegrityStatus::MissingOnDisk => {
+                                    ("Missing On Disk", palette.warning)
+                                }
+                            };
+                            ui.label(
+                                RichText::new(format!("· {badge_txt}"))
+                                    .font(theme::medium(10.5))
+                                    .color(badge_col),
+                            );
+                        }
 
                         if let Some(next_ver) = entry.next_update_version(&pkg) {
-                            let btn = ui.add_enabled(
+                            let btn = card_action_button(
+                                ui,
+                                palette,
+                                &format!("Update → v{next_ver}"),
                                 !pkg.pinned && !busy && extensions_available,
-                                egui::Button::new(format!("Update → v{next_ver}")),
+                                true,
                             );
                             let btn = if pkg.pinned {
                                 btn.on_disabled_hover_text(
@@ -552,20 +648,19 @@ fn render_entry_card(
                         }
 
                         let pin_label = if pkg.pinned { "Unpin" } else { "Pin" };
-                        if ui.button(pin_label).clicked() {
+                        if card_action_button(ui, palette, pin_label, true, false).clicked() {
                             app.toggle_marketplace_pin(&entry.id);
                         }
 
                         if !pkg.backups.is_empty()
-                            && ui
-                                .button("Rollback")
+                            && card_action_button(ui, palette, "Rollback", true, false)
                                 .on_hover_text("Restore the previously installed verified version.")
                                 .clicked()
                         {
                             app.rollback_marketplace_package(&entry.id);
                         }
 
-                        if ui.button("Uninstall").clicked() {
+                        if card_action_button(ui, palette, "Uninstall", true, false).clicked() {
                             app.uninstall_marketplace_package(&entry.id);
                         }
                     } else {
@@ -578,16 +673,94 @@ fn render_entry_card(
                         };
                         let enabled = !busy
                             && (entry.kind == MarketplaceKind::Theme || extensions_available);
-                        if ui
-                            .add_enabled(enabled, egui::Button::new(btn_label))
-                            .clicked()
-                        {
+                        let primary = entry.compat == MarketplaceCompat::FullySupported;
+                        if card_action_button(ui, palette, btn_label, enabled, primary).clicked() {
                             app.begin_marketplace_install(entry.clone(), false);
                         }
                     }
                 }
             });
         });
+}
+
+fn toggle_pill(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    active: bool,
+    hover: &str,
+) -> bool {
+    let fill = if active {
+        palette.accent
+    } else {
+        palette.surface_hover
+    };
+    let fg = if active {
+        Color32::from_rgb(10, 14, 12)
+    } else {
+        palette.text
+    };
+    let stroke = Stroke::new(
+        1.0,
+        if active {
+            palette.accent
+        } else {
+            Color32::from_rgba_unmultiplied(
+                palette.text.r(),
+                palette.text.g(),
+                palette.text.b(),
+                58,
+            )
+        },
+    );
+    ui.add(
+        egui::Button::new(RichText::new(label).font(theme::semibold(11.5)).color(fg))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(12)),
+    )
+    .on_hover_text(hover)
+    .clicked()
+}
+
+fn card_action_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    enabled: bool,
+    accent: bool,
+) -> egui::Response {
+    let fill = if accent {
+        Color32::from_rgba_unmultiplied(
+            palette.accent.r(),
+            palette.accent.g(),
+            palette.accent.b(),
+            36,
+        )
+    } else {
+        palette.surface_hover
+    };
+    let stroke = Stroke::new(
+        1.0,
+        if accent {
+            palette.accent
+        } else {
+            Color32::from_rgba_unmultiplied(
+                palette.text.r(),
+                palette.text.g(),
+                palette.text.b(),
+                48,
+            )
+        },
+    );
+    let fg = if accent { palette.text } else { palette.text };
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).font(theme::semibold(11.5)).color(fg))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(10)),
+    )
 }
 
 fn filter_chip(

@@ -92,9 +92,12 @@ impl SpringScrollState {
     }
 }
 
-/// Checks whether the window is actually visible and active (not minimized, hidden, or occluded).
+/// Checks whether the window is actually visible on screen (not minimized, hidden, or occluded).
+///
+/// Unfocused windows on a secondary display remain visible so multi-monitor karaoke
+/// continues updating smoothly; minimized/hidden/occluded windows emit zero repaints.
 pub fn window_is_visible(app: &App, ctx: &egui::Context) -> bool {
-    if app.window_hidden || app.budget == crate::power::Budget::Background {
+    if app.window_hidden {
         return false;
     }
     ctx.input(|i| {
@@ -197,6 +200,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         if !window_is_visible(app, ui.ctx()) {
             // Window is minimized or occluded: reserve the panel space so layout stays
             // stable without running GPU shaders, font shaping, or animation repaints.
+            app.frame_pacer.idle();
             ui.allocate_space(ui.available_size());
             return;
         }
@@ -323,6 +327,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             if !window_is_visible(app, ui.ctx()) {
                 // Window is minimized or occluded: pause all fullscreen karaoke shaders,
                 // layout updates, and animation repaints until visible again.
+                app.frame_pacer.idle();
                 return;
             }
             let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
@@ -511,14 +516,20 @@ fn cinema_track_strip(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPla
                 )
                 .truncate(),
             );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&now.subtitle)
-                        .font(theme::regular(13.0))
-                        .color(Color32::from_rgba_unmultiplied(235, 240, 250, 200)),
-                )
-                .truncate(),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&now.subtitle)
+                            .font(theme::regular(13.0))
+                            .color(Color32::from_rgba_unmultiplied(235, 240, 250, 200)),
+                    )
+                    .truncate(),
+                );
+                if let Some(badge) = lyrics_attribution_badge(app) {
+                    ui.add_space(6.0);
+                    paint_attribution_pill(ui, &badge);
+                }
+            });
         });
     });
 }
@@ -548,12 +559,20 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         cover,
         radius,
     );
-    // Subtle specular glass border around the album cover
+    // Subtle specular glass border + top catchlight around the album cover
     ui.painter().rect_stroke(
         cover,
         CornerRadius::same(radius as u8),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 48)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 58)),
         StrokeKind::Inside,
+    );
+    let catch_inset = (radius * 0.9).min(cover.width() * 0.25);
+    ui.painter().line_segment(
+        [
+            pos2(cover.left() + catch_inset, cover.top() + 1.0),
+            pos2(cover.right() - catch_inset, cover.top() + 1.0),
+        ],
+        Stroke::new(1.25, Color32::from_rgba_unmultiplied(255, 255, 255, 118)),
     );
 
     let text_rect = Rect::from_min_max(pos2(column.left(), cover.bottom() + 20.0), column.max);
@@ -579,30 +598,65 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         )
         .truncate(),
     );
-    if let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app) {
-        let badge = if let Some(report) = &app.lyrics_lookup_report {
-            report.summary_badge()
-        } else {
-            match rich.precision {
-                TimingPrecision::Syllable => "Syllable-synced".to_string(),
-                TimingPrecision::Word => "Word-synced".to_string(),
-                TimingPrecision::Line => "Line-synced".to_string(),
-                TimingPrecision::Plain => "Unsynced".to_string(),
-            }
-        };
-        let total_off = app.total_lyrics_offset_ms();
-        let off = if total_off != 0 {
-            format!(" · Offset {total_off:+}ms")
-        } else {
-            String::new()
-        };
-        text.add_space(6.0);
-        text.label(
-            egui::RichText::new(format!("{badge}{off}"))
-                .font(theme::regular(11.5))
-                .color(Color32::from_rgba_unmultiplied(210, 222, 240, 175)),
-        );
+    if let Some(badge) = lyrics_attribution_badge(app) {
+        text.add_space(8.0);
+        paint_attribution_pill(&mut text, &badge);
     }
+}
+
+fn lyrics_attribution_badge(app: &App) -> Option<String> {
+    let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app) else {
+        return None;
+    };
+    let badge = if let Some(report) = &app.lyrics_lookup_report {
+        report.summary_badge()
+    } else {
+        let prec = match rich.precision {
+            TimingPrecision::Syllable => "Syllable-synced",
+            TimingPrecision::Word => "Word-synced",
+            TimingPrecision::Line => "Line-synced",
+            TimingPrecision::Plain => "Unsynced",
+        };
+        let src = match rich.source {
+            LyricsSource::SpotifySession => "Spotify",
+            LyricsSource::Lrclib => "LRCLIB",
+            LyricsSource::CustomLrclib => "Custom LRCLIB",
+            LyricsSource::UserImport => "User Import",
+            LyricsSource::LocalSidecarFile => "Local File",
+            LyricsSource::LocalAudioTag => "Audio Tag",
+            LyricsSource::SyntheticDemo => "Demo TTML",
+            LyricsSource::Unknown => "",
+        };
+        if src.is_empty() {
+            prec.to_string()
+        } else {
+            format!("{prec} · {src}")
+        }
+    };
+    let total_off = app.total_lyrics_offset_ms();
+    if total_off != 0 {
+        Some(format!("{badge} · {total_off:+}ms"))
+    } else {
+        Some(badge)
+    }
+}
+
+fn paint_attribution_pill(ui: &mut egui::Ui, label: &str) {
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 24))
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .font(theme::medium(11.0))
+                    .color(Color32::from_rgba_unmultiplied(235, 242, 255, 225)),
+            );
+        });
 }
 
 fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, pos_ms: u32) {
@@ -1462,10 +1516,12 @@ fn format_mmss(ms: u32) -> String {
 }
 
 /// Requests the next animation frame ONLY when the window is visible, playing (or
-/// spring/color crossfade settling), and respects the user's configured 30–240 FPS cap
-/// and Low-Power mode. Emits ZERO repaints when minimized, hidden, occluded, or paused.
-fn schedule_animation_frame(app: &App, ctx: &egui::Context, playing: bool, transition_active: bool) {
+/// spring/color crossfade settling), and enforces the user's exact 30/60/120/144/240 FPS
+/// cap via [`crate::ui::frame_pacer::FramePacer`]. Releases any elevated Windows timer
+/// resolution and emits ZERO repaints when minimized, hidden, occluded, or paused.
+fn schedule_animation_frame(app: &mut App, ctx: &egui::Context, playing: bool, transition_active: bool) {
     if !window_is_visible(app, ctx) {
+        app.frame_pacer.idle();
         return;
     }
     let reduced = crate::motion::reduced(ctx);
@@ -1473,6 +1529,7 @@ fn schedule_animation_frame(app: &App, ctx: &egui::Context, playing: bool, trans
         (playing && (app.exp_prefs.lyrics.animated_background || matches!(&app.synced_lyrics, Loadable::Loaded(Some(l)) if l.has_word_sync())))
             || transition_active;
     if !active_motion || reduced {
+        app.frame_pacer.idle();
         // Still wake at the exact next line boundary if paused-animation or line-only lyrics are playing.
         if playing
             && let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app)
@@ -1494,12 +1551,8 @@ fn schedule_animation_frame(app: &App, ctx: &egui::Context, playing: bool, trans
     }
 
     let fps = app.exp_prefs.lyrics.effective_fps();
-    // On Windows, `request_repaint_after` waits shorter than 15.625 ms snap to the
-    // default 64 Hz system timer tick (~55 FPS). For high-refresh targets (>= 120 FPS),
-    // delegate to upstream's VSync-paced continuous repaint (`Some(0)` -> `request_repaint()`)
-    // so 120/144/240 Hz displays render smoothly at native refresh without timer jitter.
-    let paced_rate = if fps >= 120 { 0 } else { fps };
-    theme::visualiser_frame(ctx, Some(paced_rate));
+    let screen_hz = app.screen_hz;
+    app.frame_pacer.request_frame(ctx, fps, screen_hz);
 }
 
 #[cfg(test)]

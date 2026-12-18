@@ -643,41 +643,50 @@ pub fn paint_glass_surface_ex(
         mesh.add_triangle(0, 2, 3);
         painter.with_clip_rect(rect).add(Shape::mesh(mesh));
 
-        // 4. Outer crisp glass edge stroke (with subtle chromatic tint when accent present)
+        // 4. Outer crisp glass edge stroke (subtle dark silhouette hairline on Light Glass for crisp separation)
+        if !dark {
+            painter.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 34)),
+                StrokeKind::Outside,
+            );
+        }
         let border = if oled {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 38)
         } else if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 50)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 56)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 225)
         };
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
 
-        // 5. Inner specular top catchlight simulating curved glass refraction
+        // 5. Inner specular top catchlight simulating curved glass refraction (cleanly inset past corner arc)
         let inset = rect.shrink(1.0);
-        if inset.width() > radius * 2.0 && inset.height() > 6.0 {
+        let corner_pad = (radius * 0.92).min(inset.width() * 0.30);
+        if inset.width() > corner_pad * 2.2 && inset.height() > 6.0 {
             let y = inset.top() + 0.75;
-            let x0 = inset.left() + radius.min(inset.width() * 0.25);
-            let x1 = inset.right() - radius.min(inset.width() * 0.25);
+            let x0 = inset.left() + corner_pad;
+            let x1 = inset.right() - corner_pad;
             let spec = if oled {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 72)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 76)
             } else if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 108)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 114)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 245)
             };
             painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.25, spec));
         }
 
         // 6. Subtle bottom refractive bounce edge
-        if inset.width() > radius * 2.0 && inset.height() > 8.0 {
+        if inset.width() > corner_pad * 2.2 && inset.height() > 8.0 {
             let y = inset.bottom() - 0.75;
-            let x0 = inset.left() + radius.min(inset.width() * 0.25);
-            let x1 = inset.right() - radius.min(inset.width() * 0.25);
+            let x0 = inset.left() + corner_pad;
+            let x1 = inset.right() - corner_pad;
             let bounce = if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 30)
             } else {
-                Color32::from_rgba_unmultiplied(15, 23, 42, 26)
+                Color32::from_rgba_unmultiplied(15, 23, 42, 28)
             };
             painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.0, bounce));
         }

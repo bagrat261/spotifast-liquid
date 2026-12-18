@@ -361,6 +361,15 @@
   const virtualNodesById = new Map();
   const activeObservers = new Set();
   let semanticUiSyncQueued = false;
+  let lastUiPayloadJson = "";
+
+  function pruneDetachedVirtualSubtree(node) {
+    if (!node || typeof node !== "object") return;
+    if (node._vid !== undefined) virtualNodesById.delete(node._vid);
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) pruneDetachedVirtualSubtree(c);
+    }
+  }
 
   function scheduleSemanticUiSync() {
     if (semanticUiSyncQueued) return;
@@ -815,6 +824,7 @@
       if (this.tagName === "TEXTAREA") {
         this.value = str;
       } else {
+        for (const c of this.children) pruneDetachedVirtualSubtree(c);
         this._text = str;
         this.children = [];
       }
@@ -826,6 +836,7 @@
     get innerHTML() { return this._rawHtml || this.textContent; }
     set innerHTML(html) {
       this._rawHtml = String(html ?? "");
+      for (const c of this.children) pruneDetachedVirtualSubtree(c);
       this.children = [];
       this._text = "";
       if (this.tagName === "STYLE") {
@@ -954,6 +965,7 @@
       if (idx >= 0) {
         this.children.splice(idx, 1);
         child.parentNode = null;
+        pruneDetachedVirtualSubtree(child);
         notifyObservers(this, "childList", { removedNodes: [child] });
         this._maybeSyncSemanticAnchor();
       }
@@ -1743,6 +1755,11 @@
   let currentMuted = false;
 
   const originEvents = new EventTarget();
+  const origAddEv = originEvents.addEventListener.bind(originEvents);
+  originEvents.addEventListener = (t, cb) => {
+    origAddEv(t, cb);
+    if (t === "update") scheduleSemanticUiSync();
+  };
   originEvents.addListener = (t, cb) => originEvents.addEventListener(t, cb);
   originEvents.removeListener = (t, cb) => originEvents.removeEventListener(t, cb);
 
@@ -1828,6 +1845,7 @@
       if (typeof callback !== "function") return;
       if (!(type in playerEventListeners)) playerEventListeners[type] = [];
       playerEventListeners[type].push(callback);
+      if (type === "onprogress") scheduleSemanticUiSync();
     },
     removeEventListener(type, callback) {
       const stack = playerEventListeners[type];
@@ -2038,8 +2056,15 @@
       shortcuts: Array.from(shortcuts.keys()),
       playbar_status_text: computePlaybarStatusText(),
       queue_header_badge: computeQueueHeaderBadge(),
+      wants_progress_ticks: Boolean(
+        (playerEventListeners.onprogress && playerEventListeners.onprogress.length > 0) ||
+        (originEvents._listeners.get("update") && originEvents._listeners.get("update").length > 0)
+      ),
     };
-    host.syncUi(JSON.stringify(payload));
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastUiPayloadJson) return;
+    lastUiPayloadJson = serialized;
+    host.syncUi(serialized);
   }
 
   function extractIconKey(icon) {

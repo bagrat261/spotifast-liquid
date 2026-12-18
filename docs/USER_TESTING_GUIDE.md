@@ -1,55 +1,52 @@
-# User Testing Guide — Spotifast Phase 0.4 (Real-World Usability Update)
+# User Testing Guide — Spotifast Phase 0.4.1 (Stabilization & Real-World Validation)
 
-This guide explains how to launch, test, and troubleshoot the Phase 0.4 Windows x64 portable package and development release build without touching any existing official Spotify or Spicetify installation on your machine.
+This guide explains how to launch, test, and troubleshoot the Phase 0.4.1 Windows x64 portable package and development release build without touching any existing official Spotify or Spicetify installation on your machine.
 
 ---
 
 ## 1. Portable Release Package & Demo Media Locations
 
 - **Standalone Portable Windows x64 Package (Recommended — runs outside the dev repository)**:
-  `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\`
-  - `spotifast.exe` (`44,608,000` bytes / `42.54 MiB`, built with `--no-default-features --features extensions,demo`, built-in Windows system DLLs only, zero Electron/WebView runtime)
+  `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\`
+  - `spotifast.exe` (built with `--no-default-features --features extensions,demo`, built-in Windows system DLLs only, zero Electron/WebView runtime)
   - `spotifast-portable.txt` (`spotifast-portable-v1` marker activating automatic portable data isolation in `spotifast-data\`)
   - `spotifast-data\` (isolated portable config, state, extensions, lyrics cache, Marketplace state, and logs)
   - `LICENSE` (MIT) · `THIRD_PARTY_NOTICES.md` · `README_PORTABLE.md`
-- **Local Phase 0.4 Screenshots & Demonstration Recordings (stored outside git)**:
-  `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4-demos\`
-  - `01_karaoke_fullscreen_v04.png` — Fullscreen Liquid Karaoke (feathered word sweep, duets, Japanese furigana & romaji, GPU aurora shader, floating glass controls)
-  - `02_karaoke_oled_cinema.png` — True-Black OLED Cinema Karaoke
-  - `03_lyrics_sync_editor.png` — Native Lyrics Sync Editor (line/word timestamps, Tap-to-Sync, offsets, TTML/ELRC/LRC/Plain export)
-  - `04_liquid_glass_dark_v04.png` — Native Liquid Glass Dark (refractive sheen + floating playback bar)
-  - `05_liquid_glass_oled.png` — Native Liquid Glass OLED (`#000000` true-black obsidian glass)
-  - `06_liquid_glass_light_v04.png` — Native Liquid Glass Light
-  - `07_theme_manager.png` — Native Theme Manager (4-column presets, custom color schemes, live RGB color pickers, import/export)
-  - `08_native_marketplace.png` — Native Extension & Theme Marketplace (search, filters, compatibility badges, Safe Mode, Spicetify `manifest.json` import)
-  - `demo_01_karaoke_feathered_144hz.mp4` · `demo_02_liquid_glass_oled.mp4` · `demo_03_marketplace_and_theme.mp4`
+- **Local Phase 0.4.1 Visual Verification Screenshots (stored outside git)**:
+  `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4.1-demos\`
+  - `01_karaoke_fullscreen_v041.png` — Fullscreen Liquid Karaoke with precision/provider attribution pill (`Syllable-synced · Demo TTML`) and cover specular catchlight
+  - `02_karaoke_oled_cinema_v041.png` — True-Black OLED Cinema Karaoke with glass attribution pill
+  - `03_liquid_glass_light_v041.png` — Liquid Glass Light with outer silhouette hairline & calibrated floating capsule catchlight
+  - `04_native_marketplace_v041.png` — Native Marketplace with high-contrast pill toggles, bordered action buttons & on-disk SHA-256 integrity indicators
 - **Host Isolation Guarantee**: Spotifast never reads, modifies, or injects into `%APPDATA%\Spotify`, `%LOCALAPPDATA%\Spotify`, `%APPDATA%\spicetify`, or `%LOCALAPPDATA%\spicetify`.
 
 ---
 
 ## 2. Launching Spotifast
 
-### Option A — Real Spotify Account (Daily Driver)
-Double-click `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe` (or run from PowerShell):
+### Option A — Real Spotify Account (User-Controlled Live Validation)
+Double-click `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\spotifast.exe` (or run from PowerShell):
 
 ```powershell
-C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe
+C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\spotifast.exe
 ```
 
 **First-time user-controlled Spotify sign-in (requires Spotify Premium for playback)**:
 1. Open the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), create an app with Redirect URI `http://127.0.0.1:8989/login`, and check **Web API**.
 2. Paste your Client ID into Spotifast and click **Sign in with Spotify**, approving in your browser.
 3. Click the device icon in the bottom player bar -> **Set up playback here** (or open **Settings**) to authorize local `librespot` / Soloist audio playback and Spotify Connect.
-4. See [`docs/PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md`](PHASE_0_4_AUDIT_AND_PLAYBACK_VERIFICATION.md) for the complete 15-item live playback manual verification checklist.
+4. Close and relaunch `spotifast.exe` to confirm automatic session restoration from Windows Credential Manager (while all app state stays isolated in `spotifast-data\`).
+5. See [`docs/PHASE_0_4_1_REAL_WORLD_VALIDATION.md`](PHASE_0_4_1_REAL_WORLD_VALIDATION.md) for the complete user-controlled live verification checklist.
 
 ### Option B — Offline Demo Mode (No Spotify Account Required)
 ```powershell
-$exe = "C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe"
+$exe = "C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\spotifast.exe"
 
 # Standard demo
 & $exe --demo
 
-# Direct demo surfaces
+# Direct Phase 0.4.1 surfaces & exact FPS cap tests (30 / 60 / 120 / 144 / 240 FPS)
+& $exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 120
 & $exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 144
 & $exe --demo --demo-show advanced-lyrics-cinema
 & $exe --demo --demo-show lyrics-editor
@@ -62,29 +59,29 @@ $exe = "C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64
 
 ---
 
-## 3. Using Phase 0.4 Daily-Driver Features
+## 3. What Is New & Stabilized in Phase 0.4.1
 
-All Phase 0.4 dialogs are accessible from the **Account / Profile menu** (top-right corner):
+All dialogs are accessible from the **Account / Profile menu** (top-right corner):
 
-1. **Marketplace (`Profile Menu -> Marketplace`)**:
-   - Browse curated clean-room MIT starters, verified upstream Spicetify extensions, native themes, and transparently labeled **Native Equivalent** / **Partially Supported** / **Unsupported** entries.
-   - Import external Spicetify `manifest.json` repositories via the HTTPS URL box (imported entries are automatically marked **Untested**).
-   - Click **Install…** to inspect SHA-256, SPDX license, detected `Spicetify.*` APIs, and external HTTPS hosts; nothing is written or executed until you click **Approve & Install**.
-   - Installed packages support **Update**, **Pin / Unpin** (blocks updates while pinned), **Rollback** (restores SHA-256-verified prior version), **Uninstall**, and **Safe Mode**.
-2. **Extensions Manager (`Profile Menu -> Extensions`)**:
-   - Manage per-extension enable switches, **Permissions** (explicitly grant/revoke `net:https:<host>`), `SettingsSection` UI, **Install .js…** local file approval, **Hot reload**, **Auto-suspend incompatible**, **Safe mode**, CPU/QuickJS heap stats, and one-click **Copy diagnostics**.
-3. **Native Theme Manager (`Profile Menu -> Theme Manager`)**:
-   - Live-preview **Original Spotifast**, **Liquid Glass Dark**, **Liquid Glass OLED** (`#000000` true black), and **Liquid Glass Light**, plus 4 curated custom color schemes (*Midnight Emerald*, *Aurora Violet*, *Nordic Slate*, *Daylight Frost*).
-   - Customize Accent, Window, Panel, Surface, and Text colors live with RGB color pickers, save custom schemes, **Revert Preview**, **Reset Defaults**, import Spicetify `color.ini` / `--spice-*` / `--liquify-*` CSS variables (with honest unsupported-CSS diagnostics), and export as Spicetify `color.ini` or Spotifast `.json`.
+1. **Exact FPS Pacer (`src/ui/frame_pacer.rs`)**:
+   - Selecting `30`, `60`, `120`, `144`, or `240 FPS` in **Profile Menu -> Liquid Glass & Lyrics** (or `--lyrics-fps <N>`) now enforces the exact target cap across both `144 Hz` and `240 Hz` monitors (a `120 FPS` cap delivers `~120.0 FPS` instead of running away to `238 FPS`).
+   - Uses a scoped RAII Windows `timeBeginPeriod(1)` guard that activates only during active `> 60 FPS` pacing and releases immediately when paused, minimized, occluded, or lowered to `<= 60 FPS`.
+   - Unfocused secondary-monitor karaoke windows continue animating smoothly rather than freezing when focus moves to another monitor.
+2. **Per-Process GPU & VRAM Telemetry (`src/gpu_telemetry.rs`)**:
+   - Passing `--bench-frame-times <path.json>` writes exact frame-time percentiles (`median_frame_ms`, `p95_frame_ms`, `mean_frame_ms`) alongside strict **per-process DXGI Dedicated VRAM and Shared GPU Memory** (`IDXGIAdapter3::QueryVideoMemoryInfo`) strictly for Spotifast's own PID.
+3. **Marketplace Provenance & Integrity Auditing (`Profile Menu -> Marketplace`)**:
+   - Installed packages persist `source_origin`, `digest_pinned`, `approved_at_unix`, and `previous_sha256`, and verify on-disk SHA-256 integrity (`SHA-256 Verified`, `On-Disk Verified`, `Modified On Disk!`, `Missing On Disk`).
+   - Remote HTTPS packages without a pinned manifest SHA-256 require toggling `"Confirm source URL & SHA-256"` before `"Approve & Install"` / `"Approve & Update"` unlocks.
+   - High-contrast bordered pill toggles (`Safe Mode`, `Installed only`) and card action buttons (`Install…`, `Update`, `Pin`, `Rollback`, `Uninstall`). Uninstalling cleanly removes rollback backups.
 4. **Automatic Synchronized Lyrics (`Profile Menu -> Liquid Glass & Lyrics`)**:
-   - Automatic track-start lookup across prioritized providers (**User Edits** -> **Local Files** -> **Spotify Session** -> **LRCLIB** -> optional HTTPS custom LRCLIB).
-   - Reorder provider priorities (`↑`/`↓`), toggle individual providers, adjust duration tolerance (`2–60 s`) and global timing offset (`±5,000 ms`), inspect live lookup diagnostics & attribution, and choose `30 / 60 / 120 / 144 / 240 FPS` or **Low-Power (30 FPS)**.
-5. **Native Lyrics Sync Editor (`Fullscreen / Sidebar Karaoke -> Edit Sync`)**:
-   - Play/Pause, `-2s`/`+2s`, click any line's `▶` to seek preview, edit line & word timestamps inline, **Tap-to-Sync** (`Space` or button in Line or Word mode), adjust per-track & global offsets, **Shift All ±100ms**, **Undo / Redo** (64 steps), **Revert to Provider** (non-destructive), **Save Local Edit**, and import/export `.ttml`, `.elrc`, `.lrc`, or `.txt`.
+   - Verified against live `https://lrclib.net/api` on 12 real EN/JA/KO/RU songs (`12/12` hits, honest `Line-synced` precision without fabricating word timestamps, pure-Rust furigana/romaji/Hangul/Cyrillic support).
+   - Strictly honors server `Retry-After` headers and validates custom HTTPS LRCLIB URLs against SSRF / private IPs / non-443 ports.
+5. **Long-Session Memory Stability**:
+   - Eliminated offline artwork retry storms (`ArtLoader`, `LyricsBackdrop`, `SoftenedCovers` bounded exponential backoff), deduplicated unchanged JS UI snapshots, pruned detached virtual DOM subtrees, and enabled periodic QuickJS GC.
 
 ---
 
-## 4. Safe Mode & Diagnostic Logs
+## 4. Safe Mode, Official Spotify Read-Only Comparison & Diagnostic Logs
 
 ```powershell
 # Start with extension JS execution paused
@@ -96,26 +93,30 @@ All Phase 0.4 dialogs are accessible from the **Account / Profile menu** (top-ri
 # Verbose diagnostics
 & $exe --verbose
 
-# Export frame-time telemetry JSON
-& $exe --demo --demo-show advanced-lyrics-fullscreen --bench-frame-times C:\Temp\frame_times.json
+# Export frame-time + per-process DXGI VRAM telemetry JSON
+& $exe --demo --demo-show advanced-lyrics-fullscreen --lyrics-fps 120 --bench-frame-times C:\Temp\frame_times.json
+
+# Optional read-only comparison while your own official Spotify + Spicetify is open
+python C:\Users\shama\.gemini\antigravity\scratch\spotifast\tools\benchmark_phase_0_4_1.py --compare-spotify --output C:\Temp\spotify_compare.json
 ```
 
 ---
 
 ## 5. Cargo `target/` Size & Safe Manual Cleanup Procedure
 
-During Phase 0.4 development and testing (`debug` test binaries + `release` LTO build), the Cargo build directory grew to:
-- `target/debug/`: **`18,048,694,183` bytes (`17,212.58 MiB` / `16.809 GiB`)**
-- `target/release/`: **`2,331,254,337` bytes (`2,223.26 MiB` / `2.171 GiB`)**
-- **Total `target/`**: **`20,379,953,170` bytes (`19,435.84 MiB` / `18.980 GiB`)**
+> **Policy**: Build caches and repository files are **never** deleted automatically without your explicit approval.
 
-### Safe Cleanup Procedure (Preserves Source Repo, Portable Release & Demo Media)
-1. Confirm the finished portable release package exists outside the repository at `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4-win64\spotifast.exe`.
+Current measured Cargo `target/` disk footprint:
+- `target/debug/`: **`19,294,418,859` bytes (`17.97 GiB`)**
+- `target/release/`: **`2,332,339,106` bytes (`2.17 GiB`)**
+- **Total `target/`**: **`21,626,759,527` bytes (`20.14 GiB`)**
+
+### Safe Manual Cleanup Procedure (Only When You Choose to Reclaim Disk Space)
+1. Confirm the finished portable release exists outside the repository at `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\spotifast.exe`.
 2. Close any running `spotifast.exe` processes.
-3. Remove only disposable Cargo build artifacts and Python bytecode caches (never touching `src/`, `tests/`, `docs/`, `.git/`, `spotifast-portable-v0.4-win64/`, or `phase-0.4-demos/`):
+3. Remove only disposable Cargo build artifacts and Python bytecode caches (never touching `src/`, `tests/`, `docs/`, `.git/`, `spotifast-portable-v0.4.1-win64/`, or `phase-0.4.1-demos/`):
 
 ```powershell
-# Reclaim ~19 GiB of Cargo build artifacts safely (re-run `cargo build --release ...` anytime to rebuild)
 Remove-Item -Path "C:\Users\shama\.gemini\antigravity\scratch\spotifast\target" -Recurse -Force
 Remove-Item -Path "C:\Users\shama\.gemini\antigravity\scratch\spotifast\tools\__pycache__" -Recurse -Force -ErrorAction SilentlyContinue
 ```

@@ -1,8 +1,8 @@
-# Spicetify Extension Compatibility Matrix (Phase 0.2 – Phase 0.4)
+# Spicetify Extension Compatibility Matrix (Phase 0.2 – Phase 0.4.1)
 
-- **Date**: 2026-12-14
-- **Branch**: `exp/phase-0.4-real-world-usability`
-- **Test Harness**: [`tests/spicetify_compat_regression.rs`](../tests/spicetify_compat_regression.rs) (17 automated tests: 29 unmodified upstream extensions verified byte-for-byte via SHA-256 + empirical runtime probes on 4 Phase 0.3 external AGPL/LGPL lyrics & theme bundles) + [`tests/phase_0_3_lyrics_and_themes.rs`](../tests/phase_0_3_lyrics_and_themes.rs) (8 integration tests) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5 integration tests including built-in Marketplace starter extensions, Spicetify `manifest.json` parser, and unified multi-provider lyrics).
+- **Date**: 2026-12-18
+- **Branch**: `exp/phase-0.4.1-stabilization-validation`
+- **Test Harness**: [`tests/spicetify_compat_regression.rs`](../tests/spicetify_compat_regression.rs) (17 automated tests: 29 unmodified upstream extensions verified byte-for-byte via SHA-256 + empirical runtime probes on 4 Phase 0.3 external AGPL/LGPL lyrics & theme bundles) + [`tests/phase_0_3_lyrics_and_themes.rs`](../tests/phase_0_3_lyrics_and_themes.rs) (8 integration tests) + [`tests/phase_0_4_usability_and_security.rs`](../tests/phase_0_4_usability_and_security.rs) (5 integration tests) + [`tests/phase_0_4_1_validation.rs`](../tests/phase_0_4_1_validation.rs) (9 offline tests + 1 live LRCLIB multi-language integration test verifying Marketplace provenance/tamper auditing, unpinned remote digest confirmation, snapshot deduplication, and detached VDOM pruning).
 - **License Segregation**: 23 MIT-licensed extensions in `tests/fixtures/spicetify_extensions/`; 6 official LGPL-2.1 `spicetify/cli` extensions segregated strictly as test-only fixtures in `tests/fixtures/spicetify_extensions_lgpl/` (never compiled into `spotifast.exe`); all Phase 0.3 AGPL-3.0 / All-Rights-Reserved reference projects inspected strictly outside git in `C:\Users\shama\.gemini\antigravity\scratch\spicetify-reference\`.
 
 ---
@@ -110,3 +110,7 @@ Spotifast's native Marketplace (`Dialog::Marketplace`, `src/extensions/marketpla
 Spotifast's Theme Manager (`src/ui/theme_manager.rs`, `src/theme_import.rs`) natively maps Spicetify `color.ini` sections and `--spice-*` / `--liquify-*` custom properties. Arbitrary Chromium CSS features are **not** executed and are explicitly counted in import diagnostics:
 - Arbitrary DOM/Webpack selectors (`.main-topBar-*`, hashed class selectors), CSS Grid/Flexbox layout rewrites, `backdrop-filter`, CSS `@keyframes` animations, SVG `url(#...)` displacement filters, and `::before`/`::after` pseudo-elements.
 - Visual frosted glass, refraction rims, floating playbar, and dynamic album aurora are rendered natively via OpenGL GLSL shaders (`src/ui/liquid_shader.rs`) + `egui` surfaces.
+
+### Phase 0.4.1 Extension Runtime & Marketplace Stability Additions
+- **Zero-Regression Long-Session Compatibility**: Extensions without `onprogress`/`update` listeners skip redundant `2.5 Hz` progress-only `SyncPlayerState` JSON dispatches (while `Spicetify.Player.getProgress()` continues client-side interpolation), identical UI snapshots are deduplicated before revision bumps (`__sf_sync_ui`), detached virtual DOM subtrees are recursively pruned from `virtualNodesById`, and QuickJS runs periodic GC (`512 KiB` threshold + every 128 dispatches). All **15 / 29** functionally active unmodified extensions continue passing identically (`17/17` tests in `spicetify_compat_regression.rs`).
+- **Marketplace Provenance & Integrity**: Installed Marketplace extensions persist `source_origin`, `digest_pinned`, `approved_at_unix`, and `previous_sha256`, verify on-disk SHA-256 integrity on load, gate unpinned remote HTTPS approvals behind an explicit URL+SHA-256 acknowledgement toggle, and remove orphaned backup directories on uninstall.

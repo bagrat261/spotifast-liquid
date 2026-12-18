@@ -235,7 +235,21 @@ pub struct PackageBackup {
     pub backed_up_at_unix: u64,
 }
 
-/// Persistent installation metadata for a Marketplace-managed extension.
+/// Disk integrity check result for an installed Marketplace extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackageIntegrityStatus {
+    /// On-disk `.js` file matches the recorded SHA-256 digest from approval time.
+    Verified,
+    /// On-disk `.js` bytes were modified outside Marketplace after installation.
+    ModifiedOnDisk {
+        expected_sha256: String,
+        actual_sha256: String,
+    },
+    /// Recorded `.js` file is missing from `extensions_dir`.
+    MissingOnDisk,
+}
+
+/// Persistent installation metadata & provenance for a Marketplace-managed extension.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledPackage {
     pub id: String,
@@ -248,7 +262,52 @@ pub struct InstalledPackage {
     pub pinned: bool,
     pub installed_at_unix: u64,
     #[serde(default)]
+    pub approved_at_unix: u64,
+    #[serde(default)]
+    pub source_origin: String,
+    #[serde(default)]
+    pub digest_pinned: bool,
+    #[serde(default)]
+    pub previous_sha256: Option<String>,
+    #[serde(default)]
     pub backups: Vec<PackageBackup>,
+}
+
+/// Verifies that an installed Marketplace package's on-disk `.js` file still matches its
+/// approved SHA-256 digest (detecting out-of-band tampering or accidental deletion).
+pub fn verify_installed_integrity(
+    pkg: &InstalledPackage,
+    extensions_dir: &Path,
+) -> PackageIntegrityStatus {
+    let safe_file = sanitize_extension_id(&pkg.file_name);
+    if safe_file.is_empty() {
+        return PackageIntegrityStatus::MissingOnDisk;
+    }
+    let path = extensions_dir.join(&safe_file);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return PackageIntegrityStatus::MissingOnDisk;
+    };
+    let actual_sha256 = compute_sha256_hex(&bytes);
+    if actual_sha256 == pkg.sha256.to_ascii_lowercase() {
+        PackageIntegrityStatus::Verified
+    } else {
+        PackageIntegrityStatus::ModifiedOnDisk {
+            expected_sha256: pkg.sha256.clone(),
+            actual_sha256,
+        }
+    }
+}
+
+/// Audits every installed Marketplace extension on disk against recorded SHA-256 digests.
+pub fn audit_installed_packages(
+    state: &MarketplaceState,
+    extensions_dir: &Path,
+) -> BTreeMap<String, PackageIntegrityStatus> {
+    state
+        .installed
+        .iter()
+        .map(|(id, pkg)| (id.clone(), verify_installed_integrity(pkg, extensions_dir)))
+        .collect()
 }
 
 /// Persistent Marketplace state stored at `<state_dir>/marketplace_state.json`.
@@ -306,6 +365,14 @@ pub struct PendingMarketplaceApproval {
     pub uses_react_dom: bool,
     pub is_update: bool,
     pub source_origin: String,
+}
+
+impl PendingMarketplaceApproval {
+    /// Returns `true` when this staged package came from an external HTTPS URL without a
+    /// manifest-pinned `expected_sha256`, requiring explicit user acknowledgement before install.
+    pub fn unpinned_remote_digest(&self) -> bool {
+        self.expected_sha256.is_none() && self.source_origin.starts_with("https://")
+    }
 }
 
 /// Author block inside Spicetify's `manifest.json` specification.
@@ -939,6 +1006,7 @@ pub fn commit_approved_extension(
     std::fs::rename(&tmp_path, &dest_path)
         .map_err(|e| format!("Failed installing extension file: {e}"))?;
 
+    let previous_sha256 = state.installed.get(&pending.entry_id).map(|p| p.sha256.clone());
     let installed = InstalledPackage {
         id: pending.entry_id.clone(),
         name: pending.name,
@@ -952,6 +1020,10 @@ pub fn commit_approved_extension(
             .get(&pending.entry_id)
             .is_some_and(|p| p.pinned),
         installed_at_unix: now_unix,
+        approved_at_unix: now_unix,
+        source_origin: pending.source_origin,
+        digest_pinned: pending.expected_sha256.is_some(),
+        previous_sha256,
         backups,
     };
 
@@ -997,6 +1069,7 @@ pub fn rollback_installed_package(
     std::fs::rename(&tmp_path, &dest_path)
         .map_err(|e| format!("Failed committing rollback file: {e}"))?;
 
+    updated.previous_sha256 = Some(updated.sha256.clone());
     updated.version = backup.version;
     updated.sha256 = backup.sha256;
     state.installed.insert(entry_id.to_string(), updated.clone());
@@ -1027,6 +1100,23 @@ pub fn uninstall_package(
                 std::fs::remove_file(&target)
                     .map_err(|e| format!("Failed removing extension file: {e}"))?;
             }
+        }
+    }
+
+    // Safely prune per-package rollback backup directory inside `<state_dir>/marketplace_backups/`.
+    let safe_id = sanitize_extension_id(&removed.id);
+    if !safe_id.is_empty() {
+        let backups_root = state_dir.join("marketplace_backups");
+        let pkg_backup_dir = backups_root.join(&safe_id);
+        if pkg_backup_dir.is_dir()
+            && let (Ok(canon_root), Ok(canon_pkg)) = (
+                std::fs::canonicalize(&backups_root),
+                std::fs::canonicalize(&pkg_backup_dir),
+            )
+            && canon_pkg.starts_with(&canon_root)
+            && canon_pkg != canon_root
+        {
+            let _ = std::fs::remove_dir_all(&canon_pkg);
         }
     }
 

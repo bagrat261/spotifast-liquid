@@ -89,10 +89,14 @@ pub fn effective_palette_from_base(
 /// Automatically halts animations when paused, minimized, or occluded.
 pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
     if !app.exp_prefs.liquid_glass.enabled {
+        if !(app.show_lyrics_panel && app.exp_prefs.lyrics.enabled) {
+            app.frame_pacer.idle();
+        }
         return;
     }
     let ctx = ui.ctx();
     if !window_is_visible(app, ctx) {
+        app.frame_pacer.idle();
         return;
     }
     let lg = app.exp_prefs.liquid_glass.clone();
@@ -157,12 +161,18 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
     );
 
     if visible && !reduced && (animate || colors_moving) {
+        let sidebar_adv_lyrics = app.show_lyrics_panel && app.exp_prefs.lyrics.enabled;
         let fps = if app.exp_prefs.lyrics.low_power {
             30
+        } else if sidebar_adv_lyrics {
+            app.exp_prefs.lyrics.effective_fps()
         } else {
             app.exp_prefs.lyrics.fps_cap.min(60)
         };
-        theme::visualiser_frame(ctx, Some(fps));
+        let screen_hz = app.screen_hz;
+        app.frame_pacer.request_frame(ctx, fps, screen_hz);
+    } else if !(app.show_lyrics_panel && app.exp_prefs.lyrics.enabled) {
+        app.frame_pacer.idle();
     }
 }
 
