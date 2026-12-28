@@ -609,7 +609,8 @@ impl ProbeOptions {
 /// Token-free probe URL for each allowlisted Spotify hostname.
 fn probe_url_for_host(host: &str, port: u16) -> String {
     let path = match host {
-        "api.spotify.com" => "/v1/",
+        "api.spotify.com" => "/v1/me",
+        "accounts.spotify.com" => "/api/token",
         _ => "/",
     };
     if port == SNI_TLS_PORT {
@@ -820,7 +821,7 @@ async fn probe_single_host(host: &str, ip: IpAddr, options: &ProbeOptions) -> Ho
         Ok(response) => {
             let status = response.status();
             let latency_ms = started.elapsed().as_millis() as u64;
-            if is_acceptable_probe_status(status) {
+            if is_acceptable_probe_status(host, status) {
                 HostProbeOutcome {
                     host: host.to_owned(),
                     ip,
@@ -851,11 +852,14 @@ async fn probe_single_host(host: &str, ip: IpAddr, options: &ProbeOptions) -> Ho
     }
 }
 
-/// Accepts verified-TLS HTTP responses from Spotify endpoints while rejecting
-/// proxy auth prompts (407), legal/geo blocks (451), and all 5xx server/gateway failures.
-fn is_acceptable_probe_status(status: StatusCode) -> bool {
-    let code = status.as_u16();
-    (200..500).contains(&code) && code != 407 && code != 451
+/// Unauthenticated probes must distinguish missing credentials from regional denials.
+fn is_acceptable_probe_status(host: &str, status: StatusCode) -> bool {
+    status.is_success()
+        || match host {
+            "api.spotify.com" => status == StatusCode::UNAUTHORIZED,
+            "accounts.spotify.com" => matches!(status.as_u16(), 400 | 401 | 405),
+            _ => matches!(status.as_u16(), 401 | 404 | 405),
+        }
 }
 
 fn classify_probe_error(error: reqwest::Error) -> String {
@@ -953,6 +957,16 @@ pub fn format_check_report(result: &Result<SniSelection, SniProbeFailure>) -> St
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sni_rejects_blocked_or_retired_api_routes() {
+        for code in [302, 403, 404, 407, 410, 429, 451, 503] {
+            assert!(!super::is_acceptable_probe_status(
+                "api.spotify.com",
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+    }
+
     use super::*;
 
     #[test]
