@@ -1,5 +1,7 @@
 # GEMINI.md — Shared Project Context (Spotifast Phase 0.1–0.4.1 Experimental Fork)
 
+> **New Agent? Start Here**: Read [`HANDOFF.md`](HANDOFF.md) first for the complete architecture map, open threads, build commands, and user workflow preferences, then review `AGENTS.md` and `docs/CURRENT_STATE.md`.
+
 This file mirrors and complements `AGENTS.md` for AI coding agents working on the experimental native Spicetify compatibility, automatic synchronized lyrics, Liquid Glass, Theme Manager, and Marketplace fork of Spotifast.
 
 ## Repository & Upstream Provenance

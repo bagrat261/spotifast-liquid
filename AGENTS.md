@@ -258,9 +258,11 @@ was forgotten once already.
 
 ---
 
-## Experimental Fork Addendum — Phase 0.1 Native Spicetify Compatibility
+## Experimental Fork Addendum — Phase 0.1–0.4.1 Native Spicetify Compatibility
 
-This branch (`exp/phase-0.1-spicetify-compat`, forked from upstream `main` at
+> **Agent Handoff**: Start with [`HANDOFF.md`](HANDOFF.md) and [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) for full cross-agent context, open threads, and user workflow preferences (including keeping test/benchmark runs lean and fast unless explicitly asked otherwise).
+
+This branch (`exp/phase-0.4.1-stabilization-validation`, forked from upstream `main` at
 commit `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`) adds a modular, sandboxed
 JavaScript extension compatibility layer without replacing Spotifast's native
 `egui` UI or playback engines.
