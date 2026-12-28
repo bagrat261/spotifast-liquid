@@ -822,7 +822,11 @@ and audio CDN) also follows the configured proxy:
   end-to-end between librespot and Spotify; the bridge never terminates TLS,
   accepts only CONNECT to Spotify service hostnames on ports 80, 443 and
   4070 or supported audio CDN hostnames on 443, and rejects IP literals.
-  A proxy failure never triggers a direct connection.
+  The listener has no client authentication. Other local applications can
+  use it while it is running, subject to the same destination restrictions.
+  A reconnect keeps existing streams on the same bridge when the upstream
+  proxy and credentials are unchanged. A proxy failure never triggers a
+  direct connection.
 - **System**: resolves the same proxy reqwest uses (environment variables and
   OS proxy, respecting `NO_PROXY`) for plain HTTP, authenticated HTTP, and
   `socks5://` / `socks5h://` endpoints. Unsupported proxy schemes (`https://`,

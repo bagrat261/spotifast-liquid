@@ -204,11 +204,12 @@ local playback first, then select the speaker in the device picker.
 
 ### Use a proxy for Spotifast only
 
-In **Settings ? Proxy**, enter the host and port of your running SOCKS5
+In **Settings > Proxy**, enter the host and port of your running SOCKS5
 or HTTP proxy. The built-in player now uses SOCKS5 and authenticated HTTP
 alongside the catalogue. For a local proxy, use its loopback address and
 configured port. Spotifast does not install or start a proxy service.
 The browser sign-in page and Soloist use their own network settings.
+LAN receivers and sandboxed extension requests keep their own routing.
 See [connection details](docs/_reference/how-it-connects.md#proxy).
 
 ### What Was Added (Preserving Native Spotifast)

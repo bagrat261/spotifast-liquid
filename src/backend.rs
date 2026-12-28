@@ -4980,6 +4980,9 @@ impl Worker {
         // configured proxy policy; never carries Spotify OAuth tokens, cookies, or credentials.
         let lyrics_http =
             crate::lyrics_engine::build_lyrics_http_client_with_proxy(&self.engine_config.proxy)
+                .inspect_err(|_| {
+                    log::warn!("External lyrics unavailable: failed to initialize the proxy-aware HTTP client");
+                })
                 .ok();
         let events = self.events.clone();
         let waker = self.waker.clone();

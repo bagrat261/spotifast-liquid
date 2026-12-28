@@ -490,6 +490,7 @@ pub type Notify = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 /// instead of stopping until the new session has loaded it again.
 #[derive(Clone)]
 pub struct KeptPlayer {
+    proxy_bridge: Option<Arc<crate::proxy_bridge::ProxyBridge>>,
     player: Arc<Player>,
     mixer: Arc<dyn Mixer>,
     state: Arc<Mutex<LocalState>>,
@@ -563,7 +564,7 @@ pub struct Engine {
     notify: Notify,
     /// Ephemeral loopback HTTP CONNECT bridge kept alive for this session when
     /// local playback tunnels over SOCKS5 or an authenticated HTTP proxy.
-    proxy_bridge: Option<crate::proxy_bridge::ProxyBridge>,
+    proxy_bridge: Option<Arc<crate::proxy_bridge::ProxyBridge>>,
 }
 
 impl Engine {
@@ -585,7 +586,8 @@ impl Engine {
             crate::proxy_bridge::EngineProxyTarget::Direct => (None, None),
             crate::proxy_bridge::EngineProxyTarget::DirectHttp(url) => (Some(url), None),
             crate::proxy_bridge::EngineProxyTarget::Bridge(upstream) => {
-                let bridge = crate::proxy_bridge::ProxyBridge::start(upstream)
+                let previous = kept.as_ref().and_then(|p| p.proxy_bridge.as_ref());
+                let bridge = crate::proxy_bridge::ProxyBridge::for_session(upstream, previous)
                     .await
                     .context("unable to start local proxy bridge for playback")?;
                 let url = bridge.local_url();
@@ -604,6 +606,7 @@ impl Engine {
         let session = Session::new(session_config, Some(cache));
         let carrying = kept.is_some();
         let KeptPlayer {
+            proxy_bridge: _,
             player,
             mixer,
             state,
@@ -777,6 +780,7 @@ impl Engine {
             Arc::clone(&watch),
         ));
         Ok(KeptPlayer {
+            proxy_bridge: None,
             player,
             mixer,
             state,
@@ -790,6 +794,7 @@ impl Engine {
     /// on until the next engine takes it over or [`KeptPlayer::stop`].
     pub fn keep_player(&self) -> KeptPlayer {
         KeptPlayer {
+            proxy_bridge: self.proxy_bridge.clone(),
             player: Arc::clone(&self.player),
             mixer: Arc::clone(&self.mixer),
             state: Arc::clone(&self.state),
@@ -997,9 +1002,8 @@ impl Engine {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.spirc.shutdown();
-        if let Some(bridge) = &self.proxy_bridge {
-            bridge.shutdown();
-        }
+        // KeptPlayer can outlive this session. The last bridge owner
+        // closes its tunnels when playback stops or changes proxy.
     }
 
     pub fn resume_point(&self) -> Option<PlaybackResume> {

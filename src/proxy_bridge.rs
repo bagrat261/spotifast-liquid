@@ -288,6 +288,7 @@ fn resolve_system_intercept(
 /// Dropping the handle immediately stops accepting new connections and terminates
 /// active tunnel tasks without blocking.
 pub struct ProxyBridge {
+    upstream: Arc<UpstreamProxy>,
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -300,6 +301,21 @@ const _: () = {
 };
 
 impl ProxyBridge {
+    /// A carried player may still be reading an audio stream through this
+    /// listener. Reuse it only when the proxy and credentials are unchanged.
+    pub(crate) async fn for_session(
+        upstream: UpstreamProxy,
+        previous: Option<&Arc<Self>>,
+    ) -> io::Result<Arc<Self>> {
+        if let Some(bridge) = previous
+            && *bridge.upstream == upstream
+            && !*bridge.shutdown_tx.borrow()
+        {
+            return Ok(Arc::clone(bridge));
+        }
+        Self::start(upstream).await.map(Arc::new)
+    }
+
     /// Starts an ephemeral loopback HTTP `CONNECT` bridge forwarding to `upstream`.
     ///
     /// # Errors
@@ -308,7 +324,8 @@ impl ProxyBridge {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let local_addr = listener.local_addr()?;
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let upstream = Arc::new(upstream);
+        let target = Arc::new(upstream);
+        let upstream = Arc::clone(&target);
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
 
         tokio::spawn(async move {
@@ -348,6 +365,7 @@ impl ProxyBridge {
         });
 
         Ok(Self {
+            upstream: target,
             local_addr,
             shutdown_tx,
         })
@@ -423,7 +441,14 @@ async fn handle_client(
         let (head, client_leftover) =
             read_http_head(&mut client, MAX_CONNECT_REQUEST_BYTES).await?;
         let target = parse_connect_request(&head)?;
-        validate_target(&target.host, target.port)?;
+        if let Err(reason) = validate_target(&target.host, target.port) {
+            // Never log client-supplied hostnames, headers or credentials.
+            log::debug!(
+                "Playback proxy refused a destination outside the Spotify allowlist (port {})",
+                target.port
+            );
+            return Err(reason);
+        }
         let (upstream_stream, upstream_leftover) =
             dial_upstream(&upstream, &target.host, target.port).await?;
         Ok::<_, ConnectError>((upstream_stream, client_leftover, upstream_leftover))
@@ -1126,13 +1151,14 @@ mod tests {
             sock.write_all(b"ap-ack-0001").await.unwrap();
         });
 
-        let bridge = ProxyBridge::start(UpstreamProxy::socks5(
+        let upstream = UpstreamProxy::socks5(
             socks_addr.ip().to_string(),
             socks_addr.port(),
             Some(Socks5Auth::new("warp-user".into(), "warp-pass".into())),
-        ))
-        .await
-        .unwrap();
+        );
+        let bridge = ProxyBridge::for_session(upstream.clone(), None)
+            .await
+            .unwrap();
 
         let mut client = TcpStream::connect(bridge.local_addr()).await.unwrap();
         client
@@ -1142,6 +1168,19 @@ mod tests {
         let (resp, _) = read_http_head(&mut client, 1024).await.unwrap();
         assert_eq!(parse_http_status(&resp), Some(200));
 
+        // The old engine disappears while the player keeps the active stream.
+        let kept = Arc::clone(&bridge);
+        drop(bridge);
+        let bridge = ProxyBridge::for_session(upstream, Some(&kept))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&bridge, &kept));
+        let different = UpstreamProxy::socks5("127.0.0.1", socks_addr.port(), None);
+        let replacement = ProxyBridge::for_session(different, Some(&kept))
+            .await
+            .unwrap();
+        assert_ne!(replacement.local_addr(), kept.local_addr());
+        drop(kept);
         client.write_all(b"hello-ap-43").await.unwrap();
         let mut reply = [0u8; 11];
         client.read_exact(&mut reply).await.unwrap();
