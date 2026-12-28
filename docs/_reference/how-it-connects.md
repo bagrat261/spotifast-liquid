@@ -798,19 +798,41 @@ The mode selects the protocol. Host and port are separate fields.
 These settings apply to Spotifast's requests. The external browser used
 for Spotify approval keeps its own network and proxy settings.
 
-The Web API, artwork, lyrics, update checks and downloads, and MilkDrop preset
-downloads follow that mode. Update downloads retain their release-host redirect
-restrictions and checksum verification. Local receivers on the LAN are never sent through a proxy.
+The Web API, artwork, third-party lyrics (LRCLIB and optional custom LRCLIB),
+update checks and downloads, and MilkDrop preset downloads follow that mode.
+Update downloads retain their release-host redirect restrictions and checksum
+verification. Local receivers on the LAN and sandboxed extension requests are
+never routed through this proxy (LAN receivers stay direct, and extensions keep
+their own DNS-pinned HTTPS guard).
 
-Local playback can only use an unauthenticated, plaintext HTTP proxy: that is
-what librespot's CONNECT client supports. Proxy login still covers catalogue
-and control, but the engine then connects to Spotify directly. SOCKS5 behaves
-the same way for local playback. System uses the same proxy reqwest would
-(environment variables, and the OS proxy on macOS and Windows) only when it
-is an unauthenticated `http://` endpoint; authenticated, `https://`, and SOCKS
-system proxies are ignored by the engine. Applying a proxy choice restarts
-local playback when it changes the endpoint used by the current connection,
-including when the system proxy has changed since that connection started.
+Local playback (librespot: access points, Dealer, apresolve, Login5, spclient,
+and audio CDN) also follows the configured proxy:
+
+- **HTTP (unauthenticated)**: librespot connects directly to that plaintext
+  HTTP CONNECT proxy.
+- **SOCKS5** (unauthenticated or username/password, including per-app local
+  SOCKS5 proxies such as Cloudflare WARP proxy mode on `127.0.0.1:40000`,
+  `wireproxy`, or SSH tunnels) and **authenticated HTTP**: Spotifast starts an
+  ephemeral loopback HTTP CONNECT bridge on `127.0.0.1` for the lifetime of the
+  playback session. librespot connects to that loopback endpoint with no
+  credentials in its URL, while the bridge forwards each `CONNECT` tunnel
+  upstream using SOCKS5 remote hostname resolution (`ATYP = DOMAINNAME`, so
+  Spotify hostnames are never resolved through local DNS) or HTTP
+  `Proxy-Authorization`. TLS and Spotify's access-point encryption stay
+  end-to-end between librespot and Spotify; the bridge never terminates TLS,
+  rejects non-CONNECT requests, blocks private/loopback targets and
+  non-Spotify ports, and never falls back to a direct connection if the proxy
+  fails.
+- **System**: resolves the same proxy reqwest uses (environment variables and
+  OS proxy, respecting `NO_PROXY`) for plain HTTP, authenticated HTTP, and
+  `socks5://` / `socks5h://` endpoints. Unsupported proxy schemes (`https://`,
+  `socks4://`) and manual authenticated HTTP proxies with a username but no
+  password fail closed for local playback rather than silently connecting
+  directly.
+
+Applying a proxy choice restarts local playback when it changes the resolved
+upstream route used by the current connection, including when credentials or
+the system proxy have changed since that connection started.
 
 Off and System apply immediately. HTTP and SOCKS5 apply when you press
 **Apply settings**. The same choice is on the sign-in screen, so it can be

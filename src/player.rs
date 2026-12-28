@@ -62,7 +62,7 @@ pub struct EngineConfig {
     pub tap: Arc<AudioTap>,
     /// The equalizer's settings, shared with the window that sets them.
     pub eq: crate::eq::SharedEq,
-    /// Proxy used by the Web API client. Librespot only uses the HTTP form.
+    /// Proxy used by the Web API client and local playback engine.
     pub proxy: crate::settings::ProxyConfig,
     /// The folder a playlist's `spotify:local:` songs play from.
     pub local_files: Option<PathBuf>,
@@ -561,6 +561,9 @@ pub struct Engine {
     carrying: std::sync::atomic::AtomicBool,
     watch: Arc<Mutex<Watch>>,
     notify: Notify,
+    /// Ephemeral loopback HTTP CONNECT bridge kept alive for this session when
+    /// local playback tunnels over SOCKS5 or an authenticated HTTP proxy.
+    proxy_bridge: Option<crate::proxy_bridge::ProxyBridge>,
 }
 
 impl Engine {
@@ -572,16 +575,30 @@ impl Engine {
     /// this engine takes it over, instead of starting a player of its own.
     pub async fn connect(
         config: &EngineConfig,
-        proxy: Option<reqwest::Url>,
+        proxy: crate::proxy_bridge::EngineProxyTarget,
         credentials: Credentials,
         cache: Cache,
         notify: Notify,
         kept: Option<KeptPlayer>,
     ) -> Result<Self> {
+        let (proxy_url, proxy_bridge) = match proxy {
+            crate::proxy_bridge::EngineProxyTarget::Direct => (None, None),
+            crate::proxy_bridge::EngineProxyTarget::DirectHttp(url) => (Some(url), None),
+            crate::proxy_bridge::EngineProxyTarget::Bridge(upstream) => {
+                let bridge = crate::proxy_bridge::ProxyBridge::start(upstream)
+                    .await
+                    .context("unable to start local proxy bridge for playback")?;
+                let url = bridge.local_url();
+                (Some(url), Some(bridge))
+            }
+            crate::proxy_bridge::EngineProxyTarget::Unsupported(reason) => {
+                return Err(anyhow!(reason));
+            }
+        };
         let session_config = SessionConfig {
             device_id: config.device_id(),
             autoplay: Some(config.autoplay),
-            proxy,
+            proxy: proxy_url,
             ..SessionConfig::default()
         };
         let session = Session::new(session_config, Some(cache));
@@ -697,6 +714,7 @@ impl Engine {
             carrying: std::sync::atomic::AtomicBool::new(carrying),
             watch,
             notify: held_notify,
+            proxy_bridge,
         })
     }
 
@@ -968,6 +986,9 @@ impl Engine {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.spirc.shutdown();
         self.player.stop();
+        if let Some(bridge) = &self.proxy_bridge {
+            bridge.shutdown();
+        }
     }
 
     /// Ends the session but leaves the player playing, for an engine that
@@ -976,6 +997,9 @@ impl Engine {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.spirc.shutdown();
+        if let Some(bridge) = &self.proxy_bridge {
+            bridge.shutdown();
+        }
     }
 
     pub fn resume_point(&self) -> Option<PlaybackResume> {

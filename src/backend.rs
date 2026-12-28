@@ -813,8 +813,8 @@ pub enum Command {
     ClearAudioCache,
     /// The disk worker finished clearing cached audio.
     AudioCacheClearFinished(Result<crate::storage::AudioCleared, crate::storage::ClearAudioError>),
-    /// Rebuild the HTTP client. Restart local playback only when its HTTP
-    /// proxy changed; Off, System, and SOCKS5 share a direct engine connection.
+    /// Rebuild the HTTP client. Restart local playback whenever its resolved
+    /// proxy route changed (direct, HTTP, or bridged SOCKS5/authenticated HTTP).
     ApplyProxy {
         request: u64,
         config: ProxyConfig,
@@ -1965,8 +1965,8 @@ struct Worker {
     authorization_attempt: u64,
     session: watch::Sender<u64>,
     engine_config: EngineConfig,
-    /// The resolved proxy handed to the current or in-flight engine connection.
-    engine_proxy: Option<reqwest::Url>,
+    /// The resolved proxy route handed to the current or in-flight engine connection.
+    engine_proxy: crate::proxy_bridge::EngineProxyTarget,
     web_client_id: Option<String>,
     http: Http,
     /// Friends' names and avatars and their playlists' names, kept between
@@ -2106,7 +2106,7 @@ impl Worker {
             session: watch::channel(0).0,
             dirs,
             engine_config,
-            engine_proxy: None,
+            engine_proxy: crate::proxy_bridge::EngineProxyTarget::Direct,
             web_client_id,
             api: Arc::new(ApiGateway::new(http.clone(), activity)),
             made_for_you: Arc::new(crate::made_for_you::MadeForYou::new(http.clone())),
@@ -2164,7 +2164,8 @@ impl Worker {
     /// change leaves the existing connection in place and is reported to the UI.
     fn apply_proxy(&mut self, proxy: ProxyConfig) -> Result<bool, String> {
         let client = crate::http::build_client(&proxy)?;
-        let restart = self.engine_proxy != proxy.librespot_url();
+        let restart =
+            self.engine_proxy != crate::proxy_bridge::EngineProxyTarget::resolve(&proxy);
         self.http.replace(client);
         crate::updates::forget_updater();
         self.engine_config.proxy = proxy;
@@ -4171,7 +4172,7 @@ impl Worker {
         }
         let lease = self.credentials.lease(CredentialSlot::Playback);
         let config = self.engine_config.clone();
-        let proxy = config.proxy.librespot_url();
+        let proxy = crate::proxy_bridge::EngineProxyTarget::resolve(&config.proxy);
         self.engine_proxy = proxy.clone();
         let notify = self.engine_notify();
         let kept = self.kept_player.clone();
@@ -4975,9 +4976,11 @@ impl Worker {
         if let Some(prev) = self.lyrics_task.take() {
             prev.abort();
         }
-        // Dedicated token-free HTTP client for external lyrics providers; never carries
-        // Spotify OAuth tokens, cookies, or session credentials.
-        let lyrics_http = crate::lyrics_engine::build_lyrics_http_client().ok();
+        // Dedicated token-free HTTP client for external lyrics providers following the
+        // configured proxy policy; never carries Spotify OAuth tokens, cookies, or credentials.
+        let lyrics_http =
+            crate::lyrics_engine::build_lyrics_http_client_with_proxy(&self.engine_config.proxy)
+                .ok();
         let events = self.events.clone();
         let waker = self.waker.clone();
         let overrides_dir = self.dirs.state.join("lyrics_overrides");
@@ -8202,12 +8205,15 @@ mod authorization_tests {
         // The system proxy has been removed since the engine connected.
         // Resolve it in a child process so the test never alters desktop settings
         // or the environment used by concurrently running tests.
-        assert_eq!(ProxyConfig::System.librespot_url(), None);
+        assert_eq!(
+            crate::proxy_bridge::EngineProxyTarget::resolve(&ProxyConfig::System),
+            crate::proxy_bridge::EngineProxyTarget::Direct
+        );
         let old_url = reqwest::Url::parse("http://127.0.0.1:7890/").unwrap();
         let (runtime, mut worker, _) = worker("proxy-snapshot");
         let _entered = runtime.enter();
         worker.engine_config.proxy = ProxyConfig::System;
-        worker.engine_proxy = Some(old_url.clone());
+        worker.engine_proxy = crate::proxy_bridge::EngineProxyTarget::DirectHttp(old_url.clone());
         worker.signed_in = true;
         worker.engine_busy = true;
         worker.change_proxy(1, ProxyConfig::Off, None);
@@ -8215,7 +8221,10 @@ mod authorization_tests {
             worker.engine_restart_pending,
             "Off must discard an in-flight connection using the former system proxy"
         );
-        assert_eq!(worker.engine_proxy, Some(old_url));
+        assert_eq!(
+            worker.engine_proxy,
+            crate::proxy_bridge::EngineProxyTarget::DirectHttp(old_url)
+        );
         assert_eq!(worker.engine_config.proxy, ProxyConfig::Off);
 
         let http = crate::settings::Settings {
@@ -8242,15 +8251,27 @@ mod authorization_tests {
         ] {
             assert_eq!(worker.apply_proxy(next).unwrap(), restart);
         }
-        worker.engine_proxy = None;
+        worker.engine_proxy = crate::proxy_bridge::EngineProxyTarget::Direct;
         for (next, restart) in [
             (ProxyConfig::Off, false),
             (ProxyConfig::System, false),
-            (socks.proxy_config().unwrap(), false),
+            (socks.proxy_config().unwrap(), true),
             (http.proxy_config().unwrap(), true),
         ] {
             assert_eq!(worker.apply_proxy(next).unwrap(), restart);
         }
+        let socks_cfg = socks.proxy_config().unwrap();
+        worker.engine_proxy = crate::proxy_bridge::EngineProxyTarget::resolve(&socks_cfg);
+        assert!(!worker.apply_proxy(socks_cfg).unwrap());
+        let other_socks = crate::settings::Settings {
+            proxy_mode: crate::settings::ProxyMode::Socks,
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: "40000".into(),
+            ..Default::default()
+        }
+        .proxy_config()
+        .unwrap();
+        assert!(worker.apply_proxy(other_socks).unwrap());
     }
 
     #[test]

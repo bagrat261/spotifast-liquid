@@ -100,7 +100,7 @@ pub(crate) fn blocking_builder(
     apply_blocking_proxy(plain_blocking_builder().user_agent(user_agent()), proxy)
 }
 
-fn apply_proxy(
+pub(crate) fn apply_proxy(
     builder: reqwest::ClientBuilder,
     proxy: &ProxyConfig,
 ) -> Result<reqwest::ClientBuilder, String> {

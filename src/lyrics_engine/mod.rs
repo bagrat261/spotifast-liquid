@@ -29,9 +29,9 @@ pub use editor::{
 pub use parsers::{LyricsFormatHint, parse_auto, parse_clock_timestamp, parse_lrc_or_elrc, parse_plain, parse_ttml};
 pub use providers::{
     AttemptStatus, LyricsLookupInput, LyricsLookupOutcome, LyricsLookupReport, LyricsProviderConfig,
-    LyricsProviderKind, ProviderAttempt, build_lyrics_http_client, fetch_lrclib_rich,
-    parse_spotify_rich_lyrics, resolve_lyrics_unified, score_candidate_match,
-    validate_custom_lrclib_url,
+    LyricsProviderKind, ProviderAttempt, build_lyrics_http_client,
+    build_lyrics_http_client_with_proxy, fetch_lrclib_rich, parse_spotify_rich_lyrics,
+    resolve_lyrics_unified, score_candidate_match, validate_custom_lrclib_url,
 };
 pub use romanize::{FuriganaSpan, ScriptKind, detect_script, furigana_spans, needs_romanization, romanize_line};
 

@@ -280,12 +280,21 @@ pub struct LyricsLookupOutcome {
 /// Builds a token-free HTTP client dedicated to third-party lyrics providers.
 /// Never carries Spotify OAuth headers, cookies, or session credentials.
 pub fn build_lyrics_http_client() -> Result<reqwest::Client, String> {
-    crate::http::plain_builder()
+    build_lyrics_http_client_with_proxy(&crate::settings::ProxyConfig::System)
+}
+
+/// Builds a token-free HTTP client for third-party lyrics providers following Spotifast's
+/// configured proxy policy (`Off`, `System`, `HTTP`, `SOCKS5`, failing closed on `Invalid`).
+/// Never carries Spotify OAuth headers, cookies, or session credentials.
+pub fn build_lyrics_http_client_with_proxy(
+    proxy: &crate::settings::ProxyConfig,
+) -> Result<reqwest::Client, String> {
+    crate::http::apply_proxy(crate::http::plain_builder(), proxy)?
         .user_agent(LYRICS_USER_AGENT)
         .timeout(PROVIDER_HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(3))
         .build()
-        .map_err(|e| format!("failed to build lyrics HTTP client: {e}"))
+        .map_err(|e| format!("failed to build lyrics HTTP client: {}", e.without_url()))
 }
 
 /// Parses Spotify's authenticated `color-lyrics` JSON response into rich `SyncedLyrics`.
