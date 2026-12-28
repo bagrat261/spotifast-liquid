@@ -2217,12 +2217,17 @@ impl Worker {
 
     /// Effective proxy for non-Spotify hosts (updates, external lyrics).
     /// When experimental SNI override is active, non-Spotify traffic goes direct
-    /// rather than through a paused WARP/saved proxy.
+    /// rather than through a paused WARP/saved proxy. While SNI is probing or
+    /// failed closed, non-Spotify traffic fails closed as well so nothing leaks
+    /// past the saved proxy.
     fn effective_non_spotify_proxy(&self) -> ProxyConfig {
-        if self.sni_override.is_override_active() {
-            ProxyConfig::Off
-        } else {
-            self.engine_config.proxy.clone()
+        match &self.sni_override {
+            crate::sni::SniSessionState::Off => self.engine_config.proxy.clone(),
+            crate::sni::SniSessionState::Active { .. } => ProxyConfig::Off,
+            crate::sni::SniSessionState::Probing { .. }
+            | crate::sni::SniSessionState::Failed { .. } => {
+                ProxyConfig::Invalid("SNI route is probing or failed closed".into())
+            }
         }
     }
 
@@ -2266,9 +2271,12 @@ impl Worker {
         self.sni_override = crate::sni::SniSessionState::Probing {
             summary: spec.summary(),
         };
-        // Hold requests closed while probing so nothing leaks through WARP or direct DNS.
+        // Hold requests closed and stop any live engine while probing so
+        // nothing leaks through WARP or direct DNS during the check.
         self.http
             .block("Probing experimental SNI route".into());
+        crate::updates::forget_updater();
+        self.replace_engine();
         self.emit(Event::SniOverrideUpdated {
             request,
             state: self.sni_override.clone(),
@@ -2300,7 +2308,8 @@ impl Worker {
                             route: selection.route,
                             avg_latency_ms: selection.avg_latency_ms,
                         };
-                        let restart = self.engine_proxy != self.resolve_engine_proxy();
+                        let restart =
+                            self.engine.is_none() || self.engine_proxy != self.resolve_engine_proxy();
                         self.http.replace(client);
                         crate::updates::forget_updater();
                         if restart {
@@ -2346,8 +2355,8 @@ impl Worker {
         let saved = self.engine_config.proxy.clone();
         match crate::http::build_client(&saved) {
             Ok(client) => {
-                let restart =
-                    self.engine_proxy != crate::proxy_bridge::EngineProxyTarget::resolve(&saved);
+                let restart = self.engine.is_none()
+                    || self.engine_proxy != crate::proxy_bridge::EngineProxyTarget::resolve(&saved);
                 self.http.replace(client);
                 crate::updates::forget_updater();
                 if restart {
@@ -3051,11 +3060,15 @@ impl Worker {
                     self.check_for_updates(manual, source)
                 }
                 Command::DownloadUpdate { release, source } => {
+                    let usable = self.http.client().map(|_| ());
                     let proxy = self.effective_non_spotify_proxy();
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::task::spawn_blocking(move || {
-                        let result = crate::updates::updater(&proxy).and_then(|updater| {
+                        let result = usable
+                            .map_err(anyhow::Error::msg)
+                            .and_then(|()| crate::updates::updater(&proxy))
+                            .and_then(|updater| {
                             let updater = updater.with_source(source);
                             let result = updater.download(&release, |received, total| {
                                 let _ = events.send(Event::UpdateProgress { received, total });
@@ -8576,6 +8589,76 @@ mod authorization_tests {
         assert!(worker.http.client().is_ok());
         assert_eq!(worker.effective_non_spotify_proxy(), warp);
         assert!(format!("{:?}", worker.resolve_engine_proxy()).contains("Socks5"));
+    }
+
+    #[test]
+    fn effective_non_spotify_proxy_fails_closed_while_probing_or_failed() {
+        let (_runtime, mut worker, _events) = worker("sni-non-spotify-fail-closed");
+        let warp = crate::settings::Settings {
+            proxy_mode: crate::settings::ProxyMode::Socks,
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: "40000".into(),
+            ..Default::default()
+        }
+        .proxy_config()
+        .unwrap();
+        worker.apply_proxy(warp.clone()).unwrap();
+
+        // Off -> saved proxy
+        worker.sni_override = crate::sni::SniSessionState::Off;
+        assert_eq!(worker.effective_non_spotify_proxy(), warp);
+
+        // Probing -> fail closed (never bypass saved proxy)
+        worker.sni_override = crate::sni::SniSessionState::Probing {
+            summary: "1 candidate".into(),
+        };
+        assert!(matches!(
+            worker.effective_non_spotify_proxy(),
+            ProxyConfig::Invalid(_)
+        ));
+        assert!(crate::updates::updater(&worker.effective_non_spotify_proxy()).is_err());
+
+        // Failed -> fail closed (never bypass saved proxy)
+        worker.sni_override = crate::sni::SniSessionState::Failed {
+            reason: "geo-blocked".into(),
+        };
+        assert!(matches!(
+            worker.effective_non_spotify_proxy(),
+            ProxyConfig::Invalid(_)
+        ));
+        assert!(crate::updates::updater(&worker.effective_non_spotify_proxy()).is_err());
+
+        // Active -> direct (ProxyConfig::Off) for non-Spotify hosts
+        let ip: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        let route = crate::sni::SniRoute::from_host_ips([("api.spotify.com".into(), ip)]).unwrap();
+        worker.sni_override = crate::sni::SniSessionState::Active {
+            route,
+            avg_latency_ms: 10,
+        };
+        assert_eq!(worker.effective_non_spotify_proxy(), ProxyConfig::Off);
+    }
+
+    #[test]
+    fn start_sni_override_requests_engine_stop_and_blocks_http_while_probing() {
+        let (runtime, mut worker, _events) = worker("sni-probing-stops-engine");
+        worker.signed_in = true;
+        worker.engine_busy = true;
+        let spec = crate::sni::SniSpec::parse_text("203.0.113.10", &[]).unwrap();
+        let _guard = runtime.enter();
+        worker.start_sni_override(7, spec);
+        assert!(matches!(
+            worker.sni_override,
+            crate::sni::SniSessionState::Probing { .. }
+        ));
+        assert!(worker.http.client().is_err());
+        assert!(
+            worker.engine_restart_pending,
+            "start_sni_override must call replace_engine() during Probing so live playback cannot stay on the old transport"
+        );
+        assert!(matches!(
+            worker.effective_non_spotify_proxy(),
+            ProxyConfig::Invalid(_)
+        ));
     }
 
     #[test]

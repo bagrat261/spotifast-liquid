@@ -6849,10 +6849,11 @@ impl App {
     fn fetch_presets_if_none(&mut self, ctx: &egui::Context) {
         let folder = self.dirs.milkdrop_dir();
         if self.winamp.presets.downloading().is_none() && !crate::milkdrop::has_presets(&folder) {
-            let proxy = if self.sni_state.is_override_active() {
-                crate::settings::ProxyConfig::Off
-            } else {
-                self.applied_proxy.clone()
+            let proxy = match &self.sni_state {
+                crate::sni::SniSessionState::Off => self.applied_proxy.clone(),
+                crate::sni::SniSessionState::Active { .. } => crate::settings::ProxyConfig::Off,
+                crate::sni::SniSessionState::Probing { .. }
+                | crate::sni::SniSessionState::Failed { .. } => return,
             };
             self.winamp
                 .presets
@@ -7432,6 +7433,10 @@ impl App {
     fn clear_sni_override(&mut self) {
         self.sni_request = self.sni_request.wrapping_add(1);
         let request = self.sni_request;
+        if self.sni_state.is_override_active() {
+            self.sni_state = crate::sni::SniSessionState::Off;
+            self.toast("Experimental SNI disabled; saved proxy settings restored.");
+        }
         self.backend.send(Command::ClearSniOverride { request });
     }
 

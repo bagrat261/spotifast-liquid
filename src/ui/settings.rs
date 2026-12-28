@@ -1761,7 +1761,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         theme::subtle(
             ui,
             &palette,
-            "Opt-in curl --resolve style routing for exact Spotify hosts (api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com) with standard TLS verification and no OS hosts/DNS changes. Temporarily overrides your saved proxy for this session only without modifying settings.json. Non-Spotify hosts stay direct. Soloist uses its own network stack.",
+            "Opt-in curl --resolve style routing for exact Spotify hosts (api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com) with standard TLS verification and no OS hosts/DNS changes. Temporarily overrides your saved proxy for this session only without modifying settings.json. Non-Spotify hosts stay direct.",
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(gettext(
+                    locale,
+                    "Browser sign-in (OAuth) uses your system browser's network, and Soloist runs as a separate Spotify process. Experimental SNI routes only Spotifast's own Spotify requests (Web API and built-in librespot player).",
+                ))
+                .font(theme::regular(13.0))
+                .color(palette.secondary),
+            )
+            .wrap(),
         );
         ui.add_space(6.0);
         ui.add(

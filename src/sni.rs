@@ -63,6 +63,9 @@ pub const MAX_CANDIDATES: usize = 32;
 /// Maximum concurrent probe connections during automatic candidate selection.
 const MAX_CONCURRENT_PROBES: usize = 6;
 
+/// Maximum response body size read from `apresolve.spotify.com` during probing.
+const MAX_APRESOLVE_BODY_BYTES: usize = 16 * 1024;
+
 /// Returns `true` only if `host` is an exact (case-insensitive) match in
 /// [`ALLOWED_SPOTIFY_HOSTS`]. Never accepts wildcards, trailing dots, or suffixes.
 pub fn is_allowed_spotify_host(host: &str) -> bool {
@@ -112,6 +115,9 @@ fn is_usable_ip(ip: IpAddr) -> bool {
                 && v4 != Ipv4Addr::new(169, 254, 169, 254)
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_usable_ip(IpAddr::V4(v4));
+            }
             !v6.is_unspecified() && !v6.is_multicast() && !is_ipv6_link_local(v6)
         }
     }
@@ -409,6 +415,7 @@ impl SniRoute {
     }
 
     /// Constructs a validated route with explicit ports (used by offline local TLS tests).
+    #[doc(hidden)]
     pub fn from_host_addrs_for_test(
         entries: impl IntoIterator<Item = (String, SocketAddr)>,
     ) -> Result<Self, String> {
@@ -575,6 +582,7 @@ impl ProbeOptions {
     /// Test-only probe options allowing a local mock TLS server on an ephemeral
     /// port signed by a test CA while keeping full `rustls` certificate & hostname
     /// verification enabled.
+    #[doc(hidden)]
     pub fn for_local_tls_test(
         timeout: Duration,
         port: u16,
@@ -592,6 +600,7 @@ impl ProbeOptions {
 
     /// Test-only probe options targeting a specific local port using ONLY the
     /// standard system trust store (to verify untrusted/self-signed certs are rejected).
+    #[doc(hidden)]
     pub fn for_local_port_with_system_roots_test(timeout: Duration, port: u16) -> Self {
         Self {
             timeout,
@@ -610,7 +619,8 @@ impl ProbeOptions {
 fn probe_url_for_host(host: &str, port: u16) -> String {
     let path = match host {
         "api.spotify.com" => "/v1/me",
-        "accounts.spotify.com" => "/api/token",
+        "accounts.spotify.com" => "/en/login",
+        "apresolve.spotify.com" => "/?type=accesspoint",
         _ => "/",
     };
     if port == SNI_TLS_PORT {
@@ -816,29 +826,63 @@ async fn probe_single_host(host: &str, ip: IpAddr, options: &ProbeOptions) -> Ho
     };
 
     let url = probe_url_for_host(host, port);
-    // Strictly token-free HEAD request: no Authorization, Cookie, Client ID, or user headers.
-    match client.head(&url).send().await {
-        Ok(response) => {
+    // Strictly token-free probe: no Authorization, Cookie, Client ID, or user headers.
+    let request = if host == "apresolve.spotify.com" {
+        client.get(&url)
+    } else {
+        client.head(&url)
+    };
+    match request.send().await {
+        Ok(mut response) => {
             let status = response.status();
-            let latency_ms = started.elapsed().as_millis() as u64;
-            if is_acceptable_probe_status(host, status) {
-                HostProbeOutcome {
+            if !is_acceptable_probe_status(host, status) {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok());
+                let error = classify_rejected_status(status, location);
+                return HostProbeOutcome {
                     host: host.to_owned(),
                     ip,
-                    latency_ms,
-                    status_code: Some(status.as_u16()),
-                    ok: true,
-                    error: None,
-                }
-            } else {
-                HostProbeOutcome {
-                    host: host.to_owned(),
-                    ip,
-                    latency_ms,
+                    latency_ms: started.elapsed().as_millis() as u64,
                     status_code: Some(status.as_u16()),
                     ok: false,
-                    error: Some(format!("rejected HTTP status {}", status.as_u16())),
+                    error: Some(error),
+                };
+            }
+            if host == "apresolve.spotify.com" {
+                match read_apresolve_body_limited(&mut response).await {
+                    Ok(body) => {
+                        if let Err(reason) = validate_apresolve_body(&body) {
+                            return HostProbeOutcome {
+                                host: host.to_owned(),
+                                ip,
+                                latency_ms: started.elapsed().as_millis() as u64,
+                                status_code: Some(status.as_u16()),
+                                ok: false,
+                                error: Some(reason),
+                            };
+                        }
+                    }
+                    Err(reason) => {
+                        return HostProbeOutcome {
+                            host: host.to_owned(),
+                            ip,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            status_code: Some(status.as_u16()),
+                            ok: false,
+                            error: Some(reason),
+                        };
+                    }
                 }
+            }
+            HostProbeOutcome {
+                host: host.to_owned(),
+                ip,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: Some(status.as_u16()),
+                ok: true,
+                error: None,
             }
         }
         Err(error) => HostProbeOutcome {
@@ -852,14 +896,71 @@ async fn probe_single_host(host: &str, ip: IpAddr, options: &ProbeOptions) -> Ho
     }
 }
 
+async fn read_apresolve_body_limited(response: &mut reqwest::Response) -> Result<Vec<u8>, String> {
+    if let Some(len) = response.content_length()
+        && len > MAX_APRESOLVE_BODY_BYTES as u64
+    {
+        return Err(format!(
+            "apresolve response exceeded {MAX_APRESOLVE_BODY_BYTES} byte limit"
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("failed to read apresolve response: {}", error.without_url()))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_APRESOLVE_BODY_BYTES {
+            return Err(format!(
+                "apresolve response exceeded {MAX_APRESOLVE_BODY_BYTES} byte limit"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn validate_apresolve_body(body: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "apresolve response was not valid JSON".to_owned())?;
+    if value
+        .as_object()
+        .is_some_and(|obj| obj.contains_key("accesspoint"))
+    {
+        Ok(())
+    } else {
+        Err("apresolve JSON missing 'accesspoint' field".to_owned())
+    }
+}
+
+fn classify_rejected_status(status: StatusCode, location: Option<&str>) -> String {
+    if status.is_redirection()
+        && let Some(raw_location) = location
+    {
+        let clean: String = raw_location
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        if clean.to_ascii_lowercase().contains("why-not-available") {
+            return format!("geo-blocked redirect to {clean}");
+        }
+        return format!(
+            "rejected HTTP status {} (redirect to {clean})",
+            status.as_u16()
+        );
+    }
+    format!("rejected HTTP status {}", status.as_u16())
+}
+
 /// Unauthenticated probes must distinguish missing credentials from regional denials.
 fn is_acceptable_probe_status(host: &str, status: StatusCode) -> bool {
-    status.is_success()
-        || match host {
-            "api.spotify.com" => status == StatusCode::UNAUTHORIZED,
-            "accounts.spotify.com" => matches!(status.as_u16(), 400 | 401 | 405),
-            _ => matches!(status.as_u16(), 401 | 404 | 405),
-        }
+    match host {
+        "accounts.spotify.com" => status == StatusCode::OK,
+        "apresolve.spotify.com" => status == StatusCode::OK,
+        "api.spotify.com" => status.is_success() || status == StatusCode::UNAUTHORIZED,
+        _ => status.is_success() || matches!(status.as_u16(), 401 | 404 | 405),
+    }
 }
 
 fn classify_probe_error(error: reqwest::Error) -> String {
@@ -959,12 +1060,86 @@ pub fn format_check_report(result: &Result<SniSelection, SniProbeFailure>) -> St
 mod tests {
     #[test]
     fn sni_rejects_blocked_or_retired_api_routes() {
-        for code in [302, 403, 404, 407, 410, 429, 451, 503] {
+        for code in [200, 204, 401] {
+            assert!(super::is_acceptable_probe_status(
+                "api.spotify.com",
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        for code in [301, 302, 403, 404, 407, 410, 429, 451, 503] {
             assert!(!super::is_acceptable_probe_status(
                 "api.spotify.com",
                 reqwest::StatusCode::from_u16(code).unwrap()
             ));
         }
+    }
+
+    #[test]
+    fn accounts_probe_accepts_only_200_and_diagnoses_geoblock_redirect() {
+        assert!(super::is_acceptable_probe_status(
+            "accounts.spotify.com",
+            reqwest::StatusCode::OK
+        ));
+        for code in [204, 301, 302, 307, 400, 401, 403, 405, 451, 500, 503] {
+            assert!(
+                !super::is_acceptable_probe_status(
+                    "accounts.spotify.com",
+                    reqwest::StatusCode::from_u16(code).unwrap()
+                ),
+                "accounts.spotify.com must reject HTTP {code}"
+            );
+        }
+        let geo = super::classify_rejected_status(
+            reqwest::StatusCode::MOVED_PERMANENTLY,
+            Some("https://www.spotify.com/int/why-not-available/"),
+        );
+        assert!(
+            geo.starts_with("geo-blocked redirect to "),
+            "unexpected geo-block message: {geo}"
+        );
+        assert!(geo.contains("why-not-available"));
+
+        let other_redir = super::classify_rejected_status(
+            reqwest::StatusCode::FOUND,
+            Some("https://example.com/other"),
+        );
+        assert!(other_redir.contains("302"));
+        assert!(other_redir.contains("https://example.com/other"));
+    }
+
+    #[test]
+    fn apresolve_probe_requires_200_and_valid_accesspoint_json() {
+        assert!(super::is_acceptable_probe_status(
+            "apresolve.spotify.com",
+            reqwest::StatusCode::OK
+        ));
+        for code in [204, 301, 302, 401, 403, 404, 405, 451, 503] {
+            assert!(!super::is_acceptable_probe_status(
+                "apresolve.spotify.com",
+                reqwest::StatusCode::from_u16(code).unwrap()
+            ));
+        }
+        assert!(super::validate_apresolve_body(br#"{"accesspoint":["ap-gew1.spotify.com:4070"]}"#).is_ok());
+        assert!(super::validate_apresolve_body(br#"{"spclient":[]}"#).is_err());
+        assert!(super::validate_apresolve_body(b"not json").is_err());
+        assert!(super::validate_apresolve_body(b"[]").is_err());
+    }
+
+    #[test]
+    fn rejects_disallowed_ipv4_mapped_ipv6_addresses() {
+        for bad in [
+            "::ffff:0.0.0.0",
+            "::ffff:169.254.169.254",
+            "::ffff:169.254.1.2",
+            "::ffff:224.0.0.1",
+            "::ffff:255.255.255.255",
+        ] {
+            assert!(
+                validate_candidate_ip(bad).is_err(),
+                "expected IPv4-mapped IPv6 {bad} to be rejected"
+            );
+        }
+        assert!(validate_candidate_ip("::ffff:203.0.113.10").is_ok());
     }
 
     use super::*;

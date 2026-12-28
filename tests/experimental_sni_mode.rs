@@ -267,6 +267,7 @@ fn generate_test_pki() -> TestPki {
                 "api.spotify.com",
                 "accounts.spotify.com",
                 "spclient.wg.spotify.com",
+                "apresolve.spotify.com",
             ],
         ),
         key_pkcs8: leaf_pkcs8,
@@ -299,6 +300,7 @@ fn generate_test_pki() -> TestPki {
                 "api.spotify.com",
                 "accounts.spotify.com",
                 "spclient.wg.spotify.com",
+                "apresolve.spotify.com",
             ],
         ),
         key_pkcs8: untrusted_pkcs8,
@@ -318,6 +320,12 @@ struct ObservedTlsRequests {
     raw_heads: Vec<String>,
 }
 
+struct MockResponse {
+    status_line: &'static str,
+    extra_headers: &'static str,
+    body: &'static str,
+}
+
 /// Spawns a real `rustls` TLS 1.3 HTTP/1.1 server on `listener`, recording every
 /// observed TLS SNI and raw HTTP request head.
 fn spawn_tls_http_server(
@@ -327,6 +335,27 @@ fn spawn_tls_http_server(
     body: &'static str,
     delay: Duration,
 ) -> (Arc<Mutex<ObservedTlsRequests>>, tokio::task::JoinHandle<()>) {
+    spawn_tls_http_server_with_handler(
+        listener,
+        cert,
+        move |_sni, _head| MockResponse {
+            status_line,
+            extra_headers: "",
+            body,
+        },
+        delay,
+    )
+}
+
+fn spawn_tls_http_server_with_handler<F>(
+    listener: TcpListener,
+    cert: &TestCert,
+    handler: F,
+    delay: Duration,
+) -> (Arc<Mutex<ObservedTlsRequests>>, tokio::task::JoinHandle<()>)
+where
+    F: Fn(&str, &str) -> MockResponse + Send + Sync + 'static,
+{
     let config = Arc::new(
         rustls::ServerConfig::builder()
             .with_no_client_auth()
@@ -338,27 +367,31 @@ fn spawn_tls_http_server(
     );
     let observed = Arc::new(Mutex::new(ObservedTlsRequests::default()));
     let observed_clone = Arc::clone(&observed);
+    let handler = Arc::new(handler);
 
     let handle = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let config = Arc::clone(&config);
             let observed = Arc::clone(&observed_clone);
+            let handler = Arc::clone(&handler);
             tokio::spawn(async move {
-                let _ = serve_one_tls_conn(stream, config, observed, status_line, body, delay).await;
+                let _ = serve_one_tls_conn(stream, config, observed, handler, delay).await;
             });
         }
     });
     (observed, handle)
 }
 
-async fn serve_one_tls_conn(
+async fn serve_one_tls_conn<F>(
     mut stream: TcpStream,
     config: Arc<rustls::ServerConfig>,
     observed: Arc<Mutex<ObservedTlsRequests>>,
-    status_line: &str,
-    body: &str,
+    handler: Arc<F>,
     delay: Duration,
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    F: Fn(&str, &str) -> MockResponse + Send + Sync + 'static,
+{
     let mut conn = rustls::ServerConnection::new(config).map_err(std::io::Error::other)?;
     let mut read_buf = [0u8; 4096];
 
@@ -398,8 +431,9 @@ async fn serve_one_tls_conn(
         }
     }
 
-    if let Some(sni) = conn.server_name() {
-        observed.lock().unwrap().snis.push(sni.to_owned());
+    let sni = conn.server_name().unwrap_or_default().to_owned();
+    if !sni.is_empty() {
+        observed.lock().unwrap().snis.push(sni.clone());
     }
 
     // Read HTTP request head over TLS (drain any application data already
@@ -435,16 +469,22 @@ async fn serve_one_tls_conn(
         tokio::time::sleep(delay).await;
     }
 
+    let mock = handler(&sni, &head);
     let is_head = head.starts_with("HEAD ");
     let response = if is_head {
         format!(
-            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            mock.status_line,
+            mock.extra_headers,
+            mock.body.len()
         )
     } else {
         format!(
-            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            mock.status_line,
+            mock.extra_headers,
+            mock.body.len(),
+            mock.body
         )
     };
     std::io::Write::write_all(&mut conn.writer(), response.as_bytes())?;
@@ -520,11 +560,24 @@ async fn sni_probe_selects_working_verified_tls_candidate_and_sends_no_secrets()
         "unavailable",
         Duration::ZERO,
     );
-    let (obs_good, h3) = spawn_tls_http_server(
+    let (obs_good, h3) = spawn_tls_http_server_with_handler(
         good_listener,
         &pki.spotify_leaf,
-        "401 Unauthorized",
-        "no-token-expected",
+        |sni, head| {
+            if sni == "accounts.spotify.com" && head.starts_with("HEAD /en/login ") {
+                MockResponse {
+                    status_line: "200 OK",
+                    extra_headers: "",
+                    body: "login-page",
+                }
+            } else {
+                MockResponse {
+                    status_line: "401 Unauthorized",
+                    extra_headers: "",
+                    body: "no-token-expected",
+                }
+            }
+        },
         Duration::ZERO,
     );
 
@@ -554,6 +607,16 @@ async fn sni_probe_selects_working_verified_tls_candidate_and_sends_no_secrets()
     assert!(seen_snis.contains("accounts.spotify.com"));
     assert!(seen_snis.contains("spclient.wg.spotify.com"));
     assert!(!guard.raw_heads.is_empty());
+    assert!(
+        guard.raw_heads.iter().any(|h| h.starts_with("HEAD /en/login ")),
+        "expected accounts.spotify.com probe to request HEAD /en/login, got {:?}",
+        guard.raw_heads
+    );
+    assert!(
+        guard.raw_heads.iter().any(|h| h.starts_with("HEAD /v1/me ")),
+        "expected api.spotify.com probe to request HEAD /v1/me, got {:?}",
+        guard.raw_heads
+    );
     for head in &guard.raw_heads {
         assert!(head.starts_with("HEAD "), "probe must use HEAD: {head:?}");
         let lower = head.to_ascii_lowercase();
@@ -561,6 +624,179 @@ async fn sni_probe_selects_working_verified_tls_candidate_and_sends_no_secrets()
         assert!(!lower.contains("cookie:"), "probe leaked cookie header");
         assert!(!lower.contains("client_id"), "probe leaked client_id");
     }
+
+    h1.abort();
+    h2.abort();
+    h3.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Geo-blocked accounts.spotify.com redirect rejected in favor of unblocked candidate
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sni_probe_rejects_geoblocked_accounts_redirect_and_selects_unblocked_candidate() {
+    let pki = generate_test_pki();
+    let (port, mut listeners) = bind_loopback_set(&[
+        Ipv4Addr::new(127, 0, 0, 30),
+        Ipv4Addr::new(127, 0, 0, 31),
+    ])
+    .await;
+    let unblocked_listener = listeners.pop().unwrap();
+    let geoblocked_listener = listeners.pop().unwrap();
+
+    // Candidate 1: api.spotify.com returns 401, spclient returns 200, but accounts redirects to why-not-available.
+    let (_, h_geo) = spawn_tls_http_server_with_handler(
+        geoblocked_listener,
+        &pki.spotify_leaf,
+        |sni, _head| match sni {
+            "accounts.spotify.com" => MockResponse {
+                status_line: "301 Moved Permanently",
+                extra_headers: "Location: https://www.spotify.com/int/why-not-available/\r\n",
+                body: "",
+            },
+            "api.spotify.com" => MockResponse {
+                status_line: "401 Unauthorized",
+                extra_headers: "",
+                body: "",
+            },
+            _ => MockResponse {
+                status_line: "200 OK",
+                extra_headers: "",
+                body: "",
+            },
+        },
+        Duration::ZERO,
+    );
+
+    // Candidate 2: accounts HEAD /en/login returns 200 OK.
+    let (_, h_ok) = spawn_tls_http_server_with_handler(
+        unblocked_listener,
+        &pki.spotify_leaf,
+        |sni, head| match sni {
+            "accounts.spotify.com" if head.starts_with("HEAD /en/login ") => MockResponse {
+                status_line: "200 OK",
+                extra_headers: "",
+                body: "",
+            },
+            "api.spotify.com" => MockResponse {
+                status_line: "401 Unauthorized",
+                extra_headers: "",
+                body: "",
+            },
+            _ => MockResponse {
+                status_line: "200 OK",
+                extra_headers: "",
+                body: "",
+            },
+        },
+        Duration::ZERO,
+    );
+
+    let spec = SniSpec::parse_text("127.0.0.30, 127.0.0.31", &[]).unwrap();
+    let opts = ProbeOptions::for_local_tls_test(Duration::from_secs(3), port, &pki.ca_der).unwrap();
+    let selection = probe_and_select_with_options(&spec, &opts)
+        .await
+        .expect("probe must skip geo-blocked candidate and select unblocked candidate");
+
+    let geo_accounts = selection
+        .probes
+        .iter()
+        .find(|p| {
+            p.host == "accounts.spotify.com"
+                && p.ip == IpAddr::V4(Ipv4Addr::new(127, 0, 0, 30))
+        })
+        .expect("expected probe record for geo-blocked accounts candidate");
+    assert!(!geo_accounts.ok, "geo-blocked candidate must be rejected");
+    assert_eq!(geo_accounts.status_code, Some(301));
+    assert!(
+        geo_accounts
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("geo-blocked redirect to") && e.contains("why-not-available")),
+        "unexpected error message: {:?}",
+        geo_accounts.error
+    );
+
+    let winner = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 31)), port);
+    for host in [
+        "api.spotify.com",
+        "accounts.spotify.com",
+        "spclient.wg.spotify.com",
+    ] {
+        assert_eq!(
+            selection.route.resolve_host(host, port),
+            Some(winner),
+            "expected {host} to select unblocked candidate 127.0.0.31"
+        );
+    }
+
+    h_geo.abort();
+    h_ok.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 1c. apresolve.spotify.com requires GET /?type=accesspoint -> 200 valid JSON
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sni_probe_validates_apresolve_json_with_accesspoint_field() {
+    let pki = generate_test_pki();
+    let (port, mut listeners) = bind_loopback_set(&[
+        Ipv4Addr::new(127, 0, 0, 40),
+        Ipv4Addr::new(127, 0, 0, 41),
+        Ipv4Addr::new(127, 0, 0, 42),
+    ])
+    .await;
+    let good_listener = listeners.pop().unwrap();
+    let missing_field_listener = listeners.pop().unwrap();
+    let invalid_json_listener = listeners.pop().unwrap();
+
+    let (_, h1) = spawn_tls_http_server(
+        invalid_json_listener,
+        &pki.spotify_leaf,
+        "200 OK",
+        "not-json",
+        Duration::ZERO,
+    );
+    let (_, h2) = spawn_tls_http_server(
+        missing_field_listener,
+        &pki.spotify_leaf,
+        "200 OK",
+        r#"{"spclient":[]}"#,
+        Duration::ZERO,
+    );
+    let (obs_good, h3) = spawn_tls_http_server(
+        good_listener,
+        &pki.spotify_leaf,
+        "200 OK",
+        r#"{"accesspoint":["ap-gew1.spotify.com:4070"]}"#,
+        Duration::ZERO,
+    );
+
+    let spec = SniSpec::parse_text(
+        "127.0.0.40, 127.0.0.41, 127.0.0.42",
+        &["apresolve.spotify.com".into()],
+    )
+    .unwrap();
+    let opts = ProbeOptions::for_local_tls_test(Duration::from_secs(3), port, &pki.ca_der).unwrap();
+    let selection = probe_and_select_with_options(&spec, &opts)
+        .await
+        .expect("probe must select valid apresolve JSON candidate");
+
+    assert_eq!(
+        selection.route.resolve_host("apresolve.spotify.com", port),
+        Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 42)), port))
+    );
+    let guard = obs_good.lock().unwrap();
+    assert!(
+        guard
+            .raw_heads
+            .iter()
+            .any(|h| h.starts_with("GET /?type=accesspoint ")),
+        "expected GET /?type=accesspoint, got {:?}",
+        guard.raw_heads
+    );
 
     h1.abort();
     h2.abort();
