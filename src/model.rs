@@ -1450,6 +1450,11 @@ pub enum Action {
     /// restarts only when its HTTP proxy changed.
     ApplyProxy,
     ProxyEdited,
+    /// Probe and activate an experimental session-only SNI route (temporarily
+    /// overriding any saved proxy without modifying settings.json).
+    ApplySniOverride,
+    /// Disable the experimental session-only SNI route and restore the saved proxy.
+    ClearSniOverride,
     EnablePlayback,
     ShowWindow,
     HideWindow,

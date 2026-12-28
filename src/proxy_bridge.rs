@@ -95,6 +95,12 @@ enum UpstreamProxyKind {
         /// Pre-encoded `Basic <base64>` header value.
         basic_auth: SecretString,
     },
+    /// Experimental opt-in SNI direct mode: connects exact mapped Spotify hosts
+    /// to their verified IP on port 443 (without terminating TLS or modifying OS
+    /// DNS/hosts) and sends all other allowed Spotify playback hosts directly.
+    SniDirect {
+        route: Arc<crate::sni::SniRoute>,
+    },
 }
 
 impl UpstreamProxy {
@@ -105,6 +111,11 @@ impl UpstreamProxy {
             port,
             auth,
         })
+    }
+
+    /// Constructs an experimental SNI direct-pinning bridge target for `librespot`.
+    pub fn sni_direct(route: Arc<crate::sni::SniRoute>) -> Self {
+        Self(UpstreamProxyKind::SniDirect { route })
     }
 
     /// Constructs an upstream authenticated HTTP `CONNECT` proxy target.
@@ -152,6 +163,10 @@ impl fmt::Debug for UpstreamProxy {
                 .field("port", port)
                 .field("authenticated", &true)
                 .finish(),
+            UpstreamProxyKind::SniDirect { route } => f
+                .debug_struct("SniDirect")
+                .field("route", &route.summary())
+                .finish(),
         }
     }
 }
@@ -176,6 +191,18 @@ impl EngineProxyTarget {
     /// Never silently falls back to [`Self::Direct`] when a proxy is configured in an
     /// invalid or unsupported mode.
     pub fn resolve(proxy: &ProxyConfig) -> Self {
+        Self::resolve_with_sni(proxy, None)
+    }
+
+    /// Resolves Spotifast's transport route for `librespot`, honoring an optional
+    /// experimental session-only SNI override ahead of the saved proxy settings.
+    pub fn resolve_with_sni(
+        proxy: &ProxyConfig,
+        sni: Option<&crate::sni::SniRoute>,
+    ) -> Self {
+        if let Some(route) = sni {
+            return Self::Bridge(UpstreamProxy::sni_direct(Arc::new(route.clone())));
+        }
         match proxy {
             ProxyConfig::Invalid(error) => Self::Unsupported(error.clone()),
             ProxyConfig::Off => Self::Direct,
@@ -650,6 +677,19 @@ async fn dial_upstream(
             port,
             basic_auth,
         } => dial_http_connect(host, *port, basic_auth.as_str(), target_host, target_port).await,
+        UpstreamProxyKind::SniDirect { route } => {
+            let stream = if let Some(pinned) = route.resolve_host(target_host, target_port) {
+                TcpStream::connect(pinned)
+                    .await
+                    .map_err(|_| ConnectError::BadGateway)?
+            } else {
+                TcpStream::connect((target_host, target_port))
+                    .await
+                    .map_err(|_| ConnectError::BadGateway)?
+            };
+            let _ = stream.set_nodelay(true);
+            Ok((stream, Vec::new()))
+        }
     }
 }
 

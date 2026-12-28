@@ -63,7 +63,18 @@ impl From<reqwest::Client> for Http {
 }
 
 pub fn build_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
-    client_builder(proxy)?
+    build_client_with_sni(proxy, None)
+}
+
+/// Builds the shared HTTP client with an optional experimental session-only SNI route.
+/// When `sni` is `Some`, it temporarily overrides `proxy` (including any saved WARP proxy)
+/// without modifying saved settings: exact mapped Spotify hosts resolve to their verified
+/// SNI IP with standard TLS verification, while all other hosts connect directly.
+pub fn build_client_with_sni(
+    proxy: &ProxyConfig,
+    sni: Option<&crate::sni::SniRoute>,
+) -> Result<reqwest::Client, String> {
+    client_builder_with_sni(proxy, sni)?
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|error| error.without_url().to_string())
@@ -72,7 +83,15 @@ pub fn build_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
 /// Collection mutations must not be replayed after an uncertain response.
 /// Keep the configured proxy and user agent, but disable retries and redirects.
 pub(crate) fn build_collection_client(proxy: &ProxyConfig) -> Result<reqwest::Client, String> {
-    client_builder(proxy)?
+    build_collection_client_with_sni(proxy, None)
+}
+
+/// Collection mutations client honoring an optional experimental session-only SNI route.
+pub(crate) fn build_collection_client_with_sni(
+    proxy: &ProxyConfig,
+    sni: Option<&crate::sni::SniRoute>,
+) -> Result<reqwest::Client, String> {
+    client_builder_with_sni(proxy, sni)?
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
@@ -90,8 +109,16 @@ pub fn build_blocking(
         .map_err(|error| error.without_url().to_string())
 }
 
-fn client_builder(proxy: &ProxyConfig) -> Result<reqwest::ClientBuilder, String> {
-    apply_proxy(plain_builder().user_agent(user_agent()), proxy)
+fn client_builder_with_sni(
+    proxy: &ProxyConfig,
+    sni: Option<&crate::sni::SniRoute>,
+) -> Result<reqwest::ClientBuilder, String> {
+    let base = plain_builder().user_agent(user_agent());
+    if let Some(route) = sni {
+        Ok(route.apply_to_reqwest(base))
+    } else {
+        apply_proxy(base, proxy)
+    }
 }
 
 pub(crate) fn blocking_builder(

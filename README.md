@@ -212,6 +212,32 @@ The browser sign-in page and Soloist use their own network settings.
 LAN receivers and sandboxed extension requests keep their own routing.
 See [connection details](docs/_reference/how-it-connects.md#proxy).
 
+### Experimental SNI mode (without WARP, opt-in)
+
+To connect Spotify service hosts directly through a user-supplied IP or
+candidate IP list without WARP, VPN, or OS `hosts`/DNS changes, launch
+Spotifast explicitly with `--sni-ip` or `--sni-list` (or use **Settings >
+Proxy > Experimental SNI mode**):
+
+```sh
+# Probe candidate IPs without tokens and exit (non-GUI verification)
+spotifast --sni-ip 203.0.113.10 --sni-ip 203.0.113.11 --sni-check
+
+# Launch with automatic route selection (temporarily overrides saved WARP proxy in memory)
+spotifast --sni-ip 203.0.113.10
+spotifast --sni-list path/to/sni-ips.txt
+```
+
+SNI mode works like `curl --resolve <host>:443:<ip>` inside this process only:
+it routes strictly exact allowlisted Spotify hostnames (`api.spotify.com`,
+`accounts.spotify.com`, `spclient.wg.spotify.com`, plus verified auxiliary
+Spotify hosts), enforces standard `rustls` TLS certificate and SNI verification,
+leaves all non-Spotify traffic direct, fails closed if no candidate passes, and
+never overwrites your saved `settings.json` or WARP profile. Spotify Soloist
+runs as Spotify's own child process with its own network stack and is not
+routed by SNI mode (use the built-in `librespot` player for SNI playback).
+See [connection details](docs/_reference/how-it-connects.md#experimental-sni-mode).
+
 ### What Was Added (Preserving Native Spotifast)
 
 Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, classic lyrics, equalizer, and Spotify Connect remain intact and unmodified. With **zero Chromium/WebView/Electron** and **zero new Cargo crates** beyond Phase 0.1's `rquickjs`, Phase 0.4 transforms the prototype into a daily-driver native music client:

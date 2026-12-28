@@ -851,6 +851,45 @@ That lookup runs on the credential worker and does not block the interface or
 shutdown. The password belongs to its host, port, and username; editing any of
 these fields clears it. See [password storage and migration](/settings-and-files/).
 
+### Experimental SNI mode
+
+Spotifast also provides an explicit, opt-in experimental SNI mode for connecting
+without WARP or a system VPN, equivalent to `curl --resolve <host>:443:<ip>`
+inside the Spotifast process:
+
+- **Explicit activation**: disabled by default. Activated only by passing
+  `--sni-ip <IP|host=IP>` or `--sni-list <FILE>` on the command line, or by
+  clicking **Probe & Enable SNI** under **Settings → Proxy**. Use
+  `--sni-check` with `--sni-ip` / `--sni-list` to verify candidates from the
+  command line without opening the GUI.
+- **Exact Spotify host allowlist**: applies only to exact allowlisted Spotify
+  service hostnames (`api.spotify.com`, `accounts.spotify.com`,
+  `spclient.wg.spotify.com`, plus auxiliary endpoints
+  `api-partner.spotify.com`, `apresolve.spotify.com`, `login5.spotify.com`,
+  and `clienttoken.spotify.com` when explicitly requested or verified). Wildcards,
+  non-443 ports, and non-Spotify hostnames are rejected. All non-Spotify traffic
+  (artwork CDNs, LRCLIB, GitHub updates, MilkDrop presets, LAN receivers) stays
+  direct.
+- **Standard TLS verification & token-free probes**: candidate IPs are probed
+  automatically with credential-free `HEAD` requests over standard `rustls` TLS
+  (full system root certificate chain and SNI hostname verification; certificate
+  validation is never disabled and redirects are not followed). No OAuth tokens,
+  cookies, Client IDs, or user data are sent during probes. If no candidate
+  passes for every required Spotify host, Spotifast fails closed without falling
+  back to direct DNS or a saved proxy.
+- **Session-only override of saved proxy (such as WARP)**: activating SNI mode
+  temporarily overrides any saved proxy configuration in memory without modifying
+  `settings.json`, the credential store, OS `hosts`, or OS DNS settings.
+  Disabling SNI (**Disable SNI (Restore saved proxy)**) immediately restores the
+  saved proxy configuration including its credentials.
+- **Built-in playback vs. Soloist**: the built-in `librespot` player routes
+  mapped Spotify service hostnames through the ephemeral loopback `ProxyBridge`
+  straight to their verified SNI IP on port 443 without terminating TLS (while
+  audio CDN and other allowed playback hosts connect directly). Spotify Soloist
+  is a separate Spotify-owned binary with its own network stack; Spotifast's SNI
+  mode does not intercept or reroute Soloist's own streaming traffic. The
+  external browser used for OAuth consent also keeps its own network settings.
+
 ## Upcoming albums and countdown links
 
 Artist discovery reuses the `queryArtistOverview` request for play counts with

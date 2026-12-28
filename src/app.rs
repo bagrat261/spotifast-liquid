@@ -445,6 +445,11 @@ pub struct App {
     proxy_request: u64,
     last_proxy_applied: u64,
     proxy_form_edited: bool,
+    /// Experimental session-only SNI override state (never persisted to settings.json).
+    pub(crate) sni_state: crate::sni::SniSessionState,
+    /// User draft input for experimental SNI candidate IPs / `host=IP` entries.
+    pub(crate) sni_input: String,
+    sni_request: u64,
     settings_dirty: bool,
     last_settings_save: Instant,
     pub backend: Backend,
@@ -1303,7 +1308,18 @@ fn link_recording(
 }
 
 impl App {
-    pub fn new(waker: &Waker, dirs: AppDirs, mut settings: Settings, options: AppOptions) -> Self {
+    pub fn new(waker: &Waker, dirs: AppDirs, settings: Settings, options: AppOptions) -> Self {
+        Self::new_with_sni(waker, dirs, settings, options, None, String::new())
+    }
+
+    pub fn new_with_sni(
+        waker: &Waker,
+        dirs: AppDirs,
+        mut settings: Settings,
+        options: AppOptions,
+        initial_sni: Option<crate::sni::SniSpec>,
+        initial_sni_input: String,
+    ) -> Self {
         let milkdrop_backdrop = settings.lyrics_milkdrop;
         // The legacy password file has no endpoint of its own. Keep the old
         // settings beside it until migration binds that password in the store.
@@ -1326,12 +1342,20 @@ impl App {
             std::sync::Arc::clone(&tap),
             std::sync::Arc::clone(&eq),
         );
-        let backend = Backend::spawn(
+        let initial_sni_state = initial_sni.as_ref().map_or(
+            crate::sni::SniSessionState::Off,
+            |spec| crate::sni::SniSessionState::Probing {
+                summary: spec.summary(),
+            },
+        );
+        let initial_sni_request = u64::from(initial_sni.is_some());
+        let backend = Backend::spawn_with_sni(
             dirs.clone(),
             engine_config,
             settings.web_client_id.clone(),
             waker.clone(),
             options.restore_sign_in,
+            initial_sni,
         );
         let locale = settings.language.resolve();
         let applied_proxy = if options.restore_sign_in {
@@ -1411,6 +1435,9 @@ impl App {
             proxy_request: 0,
             last_proxy_applied: 0,
             proxy_form_edited: false,
+            sni_state: initial_sni_state,
+            sni_input: initial_sni_input,
+            sni_request: initial_sni_request,
             settings_dirty: false,
             last_settings_save: Instant::now(),
             backend,
@@ -4769,6 +4796,9 @@ impl App {
                     config,
                     result,
                 } => self.handle_proxy_applied(request, config, result),
+                Event::SniOverrideUpdated { request, state } => {
+                    self.handle_sni_override_updated(request, state)
+                }
                 Event::Error(message) => self.toast_error(message),
                 Event::Rootlist { result } => match result {
                     Ok(rootlist) => {
@@ -6819,9 +6849,14 @@ impl App {
     fn fetch_presets_if_none(&mut self, ctx: &egui::Context) {
         let folder = self.dirs.milkdrop_dir();
         if self.winamp.presets.downloading().is_none() && !crate::milkdrop::has_presets(&folder) {
+            let proxy = if self.sni_state.is_override_active() {
+                crate::settings::ProxyConfig::Off
+            } else {
+                self.applied_proxy.clone()
+            };
             self.winamp
                 .presets
-                .download_missing(folder, ctx.clone(), self.applied_proxy.clone());
+                .download_missing(folder, ctx.clone(), proxy);
             self.toast(gettext(self.locale, "Downloading MilkDrop preset packs"));
         }
     }
@@ -7375,6 +7410,61 @@ impl App {
             self.settings.proxy_password_legacy = false;
             self.save_settings();
         }
+    }
+
+    fn request_sni_override(&mut self) {
+        let spec = match crate::sni::SniSpec::parse_text(&self.sni_input, &[]) {
+            Ok(spec) => spec,
+            Err(error) => {
+                self.toast_error(error);
+                return;
+            }
+        };
+        self.sni_request = self.sni_request.wrapping_add(1);
+        let request = self.sni_request;
+        self.sni_state = crate::sni::SniSessionState::Probing {
+            summary: spec.summary(),
+        };
+        self.backend
+            .send(Command::ApplySniOverride { request, spec });
+    }
+
+    fn clear_sni_override(&mut self) {
+        self.sni_request = self.sni_request.wrapping_add(1);
+        let request = self.sni_request;
+        self.backend.send(Command::ClearSniOverride { request });
+    }
+
+    fn handle_sni_override_updated(
+        &mut self,
+        request: u64,
+        state: crate::sni::SniSessionState,
+    ) {
+        if request < self.sni_request {
+            return;
+        }
+        self.sni_request = request;
+        match &state {
+            crate::sni::SniSessionState::Active {
+                route,
+                avg_latency_ms,
+            } => {
+                self.toast(format!(
+                    "Experimental SNI active ({avg_latency_ms} ms): {}",
+                    route.summary()
+                ));
+            }
+            crate::sni::SniSessionState::Failed { reason } => {
+                self.toast_error(reason.clone());
+            }
+            crate::sni::SniSessionState::Off => {
+                if self.sni_state.is_override_active() {
+                    self.toast("Experimental SNI disabled; saved proxy settings restored.");
+                }
+            }
+            crate::sni::SniSessionState::Probing { .. } => {}
+        }
+        self.sni_state = state;
     }
 
     fn request_proxy(&mut self, sign_in: bool) {
@@ -15730,10 +15820,18 @@ impl App {
                 // The Client ID typed on the sign-in screen is kept for the
                 // next sign-in, as Settings keeps it.
                 self.save_settings();
-                self.request_proxy(true);
+                if self.sni_state.is_override_active() && !self.proxy_form_edited {
+                    self.backend.send(Command::SignInCurrentTransport {
+                        client_id: self.settings.web_client_id.clone(),
+                    });
+                } else {
+                    self.request_proxy(true);
+                }
             }
             Action::ApplyProxy => self.request_proxy(false),
             Action::ProxyEdited => self.proxy_form_edited = true,
+            Action::ApplySniOverride => self.request_sni_override(),
+            Action::ClearSniOverride => self.clear_sni_override(),
             Action::CancelSignIn => {
                 self.backend.send(Command::CancelSignIn);
                 self.sign_in_url = None;

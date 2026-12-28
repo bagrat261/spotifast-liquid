@@ -74,6 +74,28 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     bench_frame_times: Option<std::path::PathBuf>,
 
+    /// Experimental opt-in SNI mode (without WARP): candidate IP(s) or exact
+    /// Spotify `host=IP` mappings (repeatable or comma-separated). Temporarily
+    /// overrides any saved proxy for this session only without modifying settings
+    /// or OS DNS/hosts.
+    #[arg(long = "sni-ip", value_name = "IP_OR_HOST=IP")]
+    sni_ip: Vec<String>,
+
+    /// Path to a plain-text file with SNI candidate IPs or `host=IP` mappings
+    /// (one per line, `#` comments ignored).
+    #[arg(long = "sni-list", value_name = "FILE")]
+    sni_list: Option<std::path::PathBuf>,
+
+    /// Restrict experimental SNI mode to specific exact allowed Spotify hostnames
+    /// (repeatable; defaults to api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com).
+    #[arg(long = "sni-host", value_name = "HOST")]
+    sni_host: Vec<String>,
+
+    /// Run the token-free SNI TLS probe from the command line, print the selected
+    /// route or refusal diagnostics, and exit without starting the GUI.
+    #[arg(long = "sni-check")]
+    sni_check: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -431,6 +453,65 @@ pub(crate) fn run() -> eframe::Result<()> {
     if let Some(control) = cli.control {
         std::process::exit(run_control(control));
     }
+    // Experimental opt-in SNI mode: validate explicit CLI inputs before acquiring
+    // single-instance or touching any profile directories. Never falls back silently.
+    let sni_requested =
+        !cli.sni_ip.is_empty() || cli.sni_list.is_some() || !cli.sni_host.is_empty() || cli.sni_check;
+    let (initial_sni, initial_sni_input) = if sni_requested {
+        if cli.sni_ip.is_empty() && cli.sni_list.is_none() {
+            eprintln!(
+                "Experimental SNI mode requires at least one --sni-ip <IP> or --sni-list <FILE>"
+            );
+            std::process::exit(2);
+        }
+        let spec = match spotifast::sni::SniSpec::from_inputs(
+            &cli.sni_ip,
+            cli.sni_list.as_deref(),
+            &cli.sni_host,
+        ) {
+            Ok(spec) => spec,
+            Err(error) => {
+                eprintln!("Invalid experimental SNI configuration: {error}");
+                std::process::exit(2);
+            }
+        };
+        if cli.sni_check {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    eprintln!("Unable to initialize async runtime for --sni-check: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let result = rt.block_on(spotifast::sni::probe_and_select(
+                &spec,
+                spotifast::sni::DEFAULT_PROBE_TIMEOUT,
+            ));
+            let report = spotifast::sni::format_check_report(&result);
+            if result.is_ok() {
+                print!("{report}");
+                std::process::exit(0);
+            } else {
+                eprint!("{report}");
+                std::process::exit(1);
+            }
+        }
+        let mut display_input = cli.sni_ip.join("\n");
+        if let Some(path) = &cli.sni_list
+            && let Ok(text) = std::fs::read_to_string(path)
+        {
+            if !display_input.is_empty() {
+                display_input.push('\n');
+            }
+            display_input.push_str(text.trim());
+        }
+        (Some(spec), display_input)
+    } else {
+        (None, String::new())
+    };
     // A link is read before anything starts: one that is not a Spotify
     // link ends the launch here rather than reaching the running instance.
     let link = cli
@@ -594,7 +675,14 @@ pub(crate) fn run() -> eframe::Result<()> {
         fastframe_dock::set_dock_icon_visible(false);
     }
     #[allow(unused_mut)]
-    let mut app = app::App::new(&waker, dirs, settings, options);
+    let mut app = app::App::new_with_sni(
+        &waker,
+        dirs,
+        settings,
+        options,
+        initial_sni,
+        initial_sni_input,
+    );
     if guarded {
         app.remember_newest_run();
         app.enable_desktop_themes();

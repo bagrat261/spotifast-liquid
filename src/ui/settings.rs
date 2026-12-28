@@ -1749,6 +1749,80 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 },
             );
         }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Experimental SNI mode (without WARP, session only)")
+                .font(theme::medium(13.5))
+                .color(palette.text),
+        );
+        ui.add_space(2.0);
+        theme::subtle(
+            ui,
+            &palette,
+            "Opt-in curl --resolve style routing for exact Spotify hosts (api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com) with standard TLS verification and no OS hosts/DNS changes. Temporarily overrides your saved proxy for this session only without modifying settings.json. Non-Spotify hosts stay direct. Soloist uses its own network stack.",
+        );
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut app.sni_input)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Candidate IP(s) or host=IP, one per line (e.g. 203.0.113.10 or api.spotify.com=203.0.113.10)"),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let probing = matches!(app.sni_state, crate::sni::SniSessionState::Probing { .. });
+            if ui
+                .add_enabled(
+                    !probing && !app.sni_input.trim().is_empty(),
+                    egui::Button::new("Probe & Enable SNI"),
+                )
+                .clicked()
+            {
+                app.actions.push(Action::ApplySniOverride);
+            }
+            if app.sni_state.is_override_active()
+                && ui
+                    .button("Disable SNI (Restore saved proxy)")
+                    .clicked()
+            {
+                app.actions.push(Action::ClearSniOverride);
+            }
+        });
+        ui.add_space(4.0);
+        match &app.sni_state {
+            crate::sni::SniSessionState::Off => {
+                theme::subtle(ui, &palette, "SNI override: Off (saved proxy settings apply).");
+            }
+            crate::sni::SniSessionState::Probing { summary } => {
+                theme::subtle(
+                    ui,
+                    &palette,
+                    &format!("SNI override: Probing {summary} (token-free TLS check)…"),
+                );
+            }
+            crate::sni::SniSessionState::Active {
+                route,
+                avg_latency_ms,
+            } => {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "SNI override: Active ({avg_latency_ms} ms): {} (saved proxy paused, untouched on disk)",
+                        route.summary()
+                    ))
+                    .font(theme::regular(12.5))
+                    .color(palette.accent),
+                );
+            }
+            crate::sni::SniSessionState::Failed { reason } => {
+                ui.label(
+                    egui::RichText::new(format!("SNI override failed (blocked): {reason}"))
+                        .font(theme::regular(12.5))
+                        .color(palette.danger),
+                );
+            }
+        }
     });
         });
     }

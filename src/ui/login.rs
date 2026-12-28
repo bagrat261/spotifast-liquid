@@ -613,6 +613,29 @@ fn proxy_fields(ui: &mut egui::Ui, app: &mut App) {
             }
         });
     }
+    if app.sni_state.is_override_active() {
+        ui.add_space(6.0);
+        let status = match &app.sni_state {
+            crate::sni::SniSessionState::Probing { summary } => {
+                format!("Experimental SNI override probing: {summary}")
+            }
+            crate::sni::SniSessionState::Active {
+                route,
+                avg_latency_ms,
+            } => format!(
+                "Experimental SNI override active ({avg_latency_ms} ms): {}",
+                route.summary()
+            ),
+            crate::sni::SniSessionState::Failed { reason } => {
+                format!("Experimental SNI override failed (blocked): {reason}")
+            }
+            crate::sni::SniSessionState::Off => String::new(),
+        };
+        theme::subtle(ui, &palette, &status);
+        if ui.button("Disable SNI (Restore saved proxy)").clicked() {
+            app.actions.push(Action::ClearSniOverride);
+        }
+    }
     if changed {
         app.actions.push(Action::ProxyEdited);
         app.mark_settings_dirty();

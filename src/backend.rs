@@ -803,6 +803,12 @@ pub enum Command {
         /// The listener's own app, from the sign-in screen.
         client_id: Option<String>,
     },
+    /// Start Web API sign-in using the currently active transport (used when an
+    /// experimental session-only SNI override is active so saved proxy settings
+    /// are not overwritten or re-applied).
+    SignInCurrentTransport {
+        client_id: Option<String>,
+    },
     CancelSignIn,
     SignOut,
     /// Authorize local playback on this computer (a separate browser grant).
@@ -818,6 +824,21 @@ pub enum Command {
     ApplyProxy {
         request: u64,
         config: ProxyConfig,
+    },
+    /// Probe candidate SNI IPs without tokens and activate an experimental
+    /// session-only SNI route, temporarily overriding any saved proxy.
+    ApplySniOverride {
+        request: u64,
+        spec: crate::sni::SniSpec,
+    },
+    /// Internal completion of an async SNI probe task.
+    SniProbeFinished {
+        request: u64,
+        result: Result<crate::sni::SniSelection, crate::sni::SniProbeFailure>,
+    },
+    /// Clear the experimental session-only SNI override and restore the saved proxy.
+    ClearSniOverride {
+        request: u64,
     },
     Player(PlayerCommand),
     Api(ApiRequest),
@@ -1061,6 +1082,11 @@ pub enum Event {
         request: u64,
         config: ProxyConfig,
         result: Result<bool, String>,
+    },
+    /// Experimental session-only SNI override state changed (probing, active, failed, or off).
+    SniOverrideUpdated {
+        request: u64,
+        state: crate::sni::SniSessionState,
     },
     /// Whether this copy can install the release just checked, or what the
     /// update window says instead.
@@ -1314,6 +1340,24 @@ impl Backend {
         waker: Waker,
         restore_sign_in: bool,
     ) -> Self {
+        Self::spawn_with_sni(
+            dirs,
+            engine_config,
+            web_client_id,
+            waker,
+            restore_sign_in,
+            None,
+        )
+    }
+
+    pub fn spawn_with_sni(
+        dirs: AppDirs,
+        engine_config: EngineConfig,
+        web_client_id: Option<String>,
+        waker: Waker,
+        restore_sign_in: bool,
+        initial_sni: Option<crate::sni::SniSpec>,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1322,7 +1366,9 @@ impl Backend {
             .enable_all()
             .build()
             .expect("unable to start the async runtime");
-        let http = if restore_sign_in {
+        let http = if initial_sni.is_some() {
+            Http::unavailable("Probing experimental SNI route".into())
+        } else if restore_sign_in {
             Http::unavailable("Restoring proxy settings".into())
         } else {
             Http::from_proxy(&engine_config.proxy).unwrap_or_else(|error| {
@@ -1358,6 +1404,9 @@ impl Backend {
                     worker.soloist_output_volume = worker_output_volume;
                     if restore_sign_in {
                         worker.restore_session();
+                    }
+                    if let Some(spec) = initial_sni {
+                        worker.start_sni_override(1, spec);
                     }
                     worker.run(command_rx).await;
                 });
@@ -1967,6 +2016,10 @@ struct Worker {
     engine_config: EngineConfig,
     /// The resolved proxy route handed to the current or in-flight engine connection.
     engine_proxy: crate::proxy_bridge::EngineProxyTarget,
+    /// Experimental session-only SNI override. When non-`Off`, temporarily overrides
+    /// `engine_config.proxy` in memory without overwriting saved profile settings.
+    sni_override: crate::sni::SniSessionState,
+    sni_request: u64,
     web_client_id: Option<String>,
     http: Http,
     /// Friends' names and avatars and their playlists' names, kept between
@@ -2107,6 +2160,8 @@ impl Worker {
             dirs,
             engine_config,
             engine_proxy: crate::proxy_bridge::EngineProxyTarget::Direct,
+            sni_override: crate::sni::SniSessionState::Off,
+            sni_request: 0,
             web_client_id,
             api: Arc::new(ApiGateway::new(http.clone(), activity)),
             made_for_you: Arc::new(crate::made_for_you::MadeForYou::new(http.clone())),
@@ -2160,21 +2215,163 @@ impl Worker {
         self.waker.wake();
     }
 
+    /// Effective proxy for non-Spotify hosts (updates, external lyrics).
+    /// When experimental SNI override is active, non-Spotify traffic goes direct
+    /// rather than through a paused WARP/saved proxy.
+    fn effective_non_spotify_proxy(&self) -> ProxyConfig {
+        if self.sni_override.is_override_active() {
+            ProxyConfig::Off
+        } else {
+            self.engine_config.proxy.clone()
+        }
+    }
+
+    fn resolve_engine_proxy(&self) -> crate::proxy_bridge::EngineProxyTarget {
+        match &self.sni_override {
+            crate::sni::SniSessionState::Off => {
+                crate::proxy_bridge::EngineProxyTarget::resolve(&self.engine_config.proxy)
+            }
+            crate::sni::SniSessionState::Active { route, .. } => {
+                crate::proxy_bridge::EngineProxyTarget::resolve_with_sni(
+                    &self.engine_config.proxy,
+                    Some(route),
+                )
+            }
+            crate::sni::SniSessionState::Probing { .. } => {
+                crate::proxy_bridge::EngineProxyTarget::Unsupported(
+                    "Probing experimental SNI route".into(),
+                )
+            }
+            crate::sni::SniSessionState::Failed { reason } => {
+                crate::proxy_bridge::EngineProxyTarget::Unsupported(reason.clone())
+            }
+        }
+    }
+
     /// Build before replacing either transport configuration. A rejected
     /// change leaves the existing connection in place and is reported to the UI.
     fn apply_proxy(&mut self, proxy: ProxyConfig) -> Result<bool, String> {
         let client = crate::http::build_client(&proxy)?;
         let restart =
             self.engine_proxy != crate::proxy_bridge::EngineProxyTarget::resolve(&proxy);
+        self.sni_override = crate::sni::SniSessionState::Off;
         self.http.replace(client);
         crate::updates::forget_updater();
         self.engine_config.proxy = proxy;
         Ok(restart)
     }
 
+    fn start_sni_override(&mut self, request: u64, spec: crate::sni::SniSpec) {
+        self.sni_request = request;
+        self.sni_override = crate::sni::SniSessionState::Probing {
+            summary: spec.summary(),
+        };
+        // Hold requests closed while probing so nothing leaks through WARP or direct DNS.
+        self.http
+            .block("Probing experimental SNI route".into());
+        self.emit(Event::SniOverrideUpdated {
+            request,
+            state: self.sni_override.clone(),
+        });
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result =
+                crate::sni::probe_and_select(&spec, crate::sni::DEFAULT_PROBE_TIMEOUT).await;
+            let _ = commands.send(Command::SniProbeFinished { request, result });
+        });
+    }
+
+    fn finish_sni_probe(
+        &mut self,
+        request: u64,
+        result: Result<crate::sni::SniSelection, crate::sni::SniProbeFailure>,
+    ) {
+        if request != self.sni_request {
+            return;
+        }
+        match result {
+            Ok(selection) => {
+                match crate::http::build_client_with_sni(
+                    &self.engine_config.proxy,
+                    Some(&selection.route),
+                ) {
+                    Ok(client) => {
+                        self.sni_override = crate::sni::SniSessionState::Active {
+                            route: selection.route,
+                            avg_latency_ms: selection.avg_latency_ms,
+                        };
+                        let restart = self.engine_proxy != self.resolve_engine_proxy();
+                        self.http.replace(client);
+                        crate::updates::forget_updater();
+                        if restart {
+                            self.replace_engine();
+                        }
+                        self.emit(Event::SniOverrideUpdated {
+                            request,
+                            state: self.sni_override.clone(),
+                        });
+                        self.finish_proxy_restore();
+                    }
+                    Err(error) => {
+                        self.sni_override = crate::sni::SniSessionState::Failed {
+                            reason: error.clone(),
+                        };
+                        self.http.block(error);
+                        self.replace_engine();
+                        self.emit(Event::SniOverrideUpdated {
+                            request,
+                            state: self.sni_override.clone(),
+                        });
+                    }
+                }
+            }
+            Err(failure) => {
+                // Fail closed: never silently fall back to WARP or direct DNS.
+                self.sni_override = crate::sni::SniSessionState::Failed {
+                    reason: failure.reason.clone(),
+                };
+                self.http.block(failure.reason);
+                self.replace_engine();
+                self.emit(Event::SniOverrideUpdated {
+                    request,
+                    state: self.sni_override.clone(),
+                });
+            }
+        }
+    }
+
+    fn clear_sni_override(&mut self, request: u64) {
+        self.sni_request = request;
+        self.sni_override = crate::sni::SniSessionState::Off;
+        let saved = self.engine_config.proxy.clone();
+        match crate::http::build_client(&saved) {
+            Ok(client) => {
+                let restart =
+                    self.engine_proxy != crate::proxy_bridge::EngineProxyTarget::resolve(&saved);
+                self.http.replace(client);
+                crate::updates::forget_updater();
+                if restart {
+                    self.replace_engine();
+                }
+            }
+            Err(error) => {
+                self.http.block(error.clone());
+                self.emit(Event::Error(format!(
+                    "Network configuration failed: {error}"
+                )));
+            }
+        }
+        self.emit(Event::SniOverrideUpdated {
+            request,
+            state: crate::sni::SniSessionState::Off,
+        });
+        self.finish_proxy_restore();
+    }
+
     /// Applies a proxy, then signs in with `sign_in`'s Client ID when that
     /// is the sign-in screen's button.
     fn change_proxy(&mut self, request: u64, proxy: ProxyConfig, sign_in: Option<Option<String>>) {
+        let had_sni = self.sni_override.is_override_active();
         let result = self.apply_proxy(proxy.clone());
         if result.as_ref().is_ok_and(|restart| *restart) {
             self.replace_engine();
@@ -2182,6 +2379,13 @@ impl Worker {
         let applied = result.is_ok();
         if applied {
             self.proxy_revision = request;
+            if had_sni {
+                self.sni_request = self.sni_request.wrapping_add(1);
+                self.emit(Event::SniOverrideUpdated {
+                    request: self.sni_request,
+                    state: crate::sni::SniSessionState::Off,
+                });
+            }
         }
         self.emit(Event::ProxyApplied {
             request,
@@ -2270,20 +2474,29 @@ impl Worker {
             if let Some(password) = &password {
                 config.restore_password(password);
             }
-            if let Err(error) = self.apply_proxy(config.clone()) {
-                self.http.block(error.clone());
-                config = ProxyConfig::Invalid(error.clone());
+            if self.sni_override.is_override_active() {
+                // Keep the restored saved proxy (including WARP credentials) ready
+                // for when the user disables SNI, without overriding active SNI routing.
                 self.engine_config.proxy = config.clone();
-                self.emit(Event::Error(format!(
-                    "Network configuration failed: {error}"
-                )));
+                self.emit(Event::ProxyRestored { config, password });
+            } else {
+                if let Err(error) = self.apply_proxy(config.clone()) {
+                    self.http.block(error.clone());
+                    config = ProxyConfig::Invalid(error.clone());
+                    self.engine_config.proxy = config.clone();
+                    self.emit(Event::Error(format!(
+                        "Network configuration failed: {error}"
+                    )));
+                }
+                self.emit(Event::ProxyRestored { config, password });
             }
-            self.emit(Event::ProxyRestored { config, password });
         }
         if protected {
             self.emit(Event::ProxyPasswordStored);
         }
-        self.finish_proxy_restore();
+        if !self.sni_override.is_override_active() || self.sni_override.active_route().is_some() {
+            self.finish_proxy_restore();
+        }
     }
 
     fn finish_proxy_restore(&mut self) {
@@ -2309,7 +2522,11 @@ impl Worker {
                     &command,
                     Command::ProxyRestored { .. }
                         | Command::ApplyProxy { .. }
+                        | Command::ApplySniOverride { .. }
+                        | Command::SniProbeFinished { .. }
+                        | Command::ClearSniOverride { .. }
                         | Command::SignIn { .. }
+                        | Command::SignInCurrentTransport { .. }
                         | Command::SignOut
                         | Command::CancelSignIn
                         | Command::Shutdown
@@ -2521,6 +2738,7 @@ impl Worker {
                     config,
                     client_id,
                 } => self.change_proxy(request, config, Some(client_id)),
+                Command::SignInCurrentTransport { client_id } => self.sign_in(client_id),
                 Command::CancelSignIn => {
                     self.authorization_attempt += 1;
                     if let Some(cancel) = self.cancel_signin.take() {
@@ -2572,6 +2790,13 @@ impl Worker {
                     self.resume_engine();
                 }
                 Command::ApplyProxy { request, config } => self.change_proxy(request, config, None),
+                Command::ApplySniOverride { request, spec } => {
+                    self.start_sni_override(request, spec)
+                }
+                Command::SniProbeFinished { request, result } => {
+                    self.finish_sni_probe(request, result)
+                }
+                Command::ClearSniOverride { request } => self.clear_sni_override(request),
                 Command::Player(command) => {
                     if matches!(&command, PlayerCommand::Load(_)) {
                         self.resume = None;
@@ -2826,7 +3051,7 @@ impl Worker {
                     self.check_for_updates(manual, source)
                 }
                 Command::DownloadUpdate { release, source } => {
-                    let proxy = self.engine_config.proxy.clone();
+                    let proxy = self.effective_non_spotify_proxy();
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::task::spawn_blocking(move || {
@@ -2857,7 +3082,7 @@ impl Worker {
                     prepared,
                     arguments,
                 } => {
-                    let proxy = self.engine_config.proxy.clone();
+                    let proxy = self.effective_non_spotify_proxy();
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::task::spawn_blocking(move || {
@@ -4172,7 +4397,7 @@ impl Worker {
         }
         let lease = self.credentials.lease(CredentialSlot::Playback);
         let config = self.engine_config.clone();
-        let proxy = crate::proxy_bridge::EngineProxyTarget::resolve(&config.proxy);
+        let proxy = self.resolve_engine_proxy();
         self.engine_proxy = proxy.clone();
         let notify = self.engine_notify();
         let kept = self.kept_player.clone();
@@ -4527,7 +4752,7 @@ impl Worker {
         // A proxy still being restored or refused blocks the check, as it
         // blocks every other request.
         let usable = self.http.client().map(|_| ());
-        let proxy = self.engine_config.proxy.clone();
+        let proxy = self.effective_non_spotify_proxy();
         let events = self.events.clone();
         let waker = self.waker.clone();
         tokio::task::spawn_blocking(move || {
@@ -4840,7 +5065,21 @@ impl Worker {
             });
             return;
         };
-        let http = crate::http::build_collection_client(&self.engine_config.proxy);
+        let http = match &self.sni_override {
+            crate::sni::SniSessionState::Off => {
+                crate::http::build_collection_client(&self.engine_config.proxy)
+            }
+            crate::sni::SniSessionState::Active { route, .. } => {
+                crate::http::build_collection_client_with_sni(
+                    &self.engine_config.proxy,
+                    Some(route),
+                )
+            }
+            crate::sni::SniSessionState::Probing { .. } => {
+                Err("Probing experimental SNI route".into())
+            }
+            crate::sni::SniSessionState::Failed { reason } => Err(reason.clone()),
+        };
         let commands = self.commands.clone();
         let mut cancelled = self.session.subscribe();
         tokio::spawn(async move {
@@ -4978,8 +5217,9 @@ impl Worker {
         }
         // Dedicated token-free HTTP client for external lyrics providers following the
         // configured proxy policy; never carries Spotify OAuth tokens, cookies, or credentials.
+        let lyrics_proxy = self.effective_non_spotify_proxy();
         let lyrics_http =
-            crate::lyrics_engine::build_lyrics_http_client_with_proxy(&self.engine_config.proxy)
+            crate::lyrics_engine::build_lyrics_http_client_with_proxy(&lyrics_proxy)
                 .inspect_err(|_| {
                     log::warn!("External lyrics unavailable: failed to initialize the proxy-aware HTTP client");
                 })
@@ -8275,6 +8515,67 @@ mod authorization_tests {
         .proxy_config()
         .unwrap();
         assert!(worker.apply_proxy(other_socks).unwrap());
+    }
+
+    #[test]
+    fn sni_override_temporarily_bypasses_saved_warp_fails_closed_and_restores_cleanly() {
+        let (_runtime, mut worker, _events) = worker("sni-override-warp");
+        let warp = crate::settings::Settings {
+            proxy_mode: crate::settings::ProxyMode::Socks,
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: "40000".into(),
+            ..Default::default()
+        }
+        .proxy_config()
+        .unwrap();
+        worker.apply_proxy(warp.clone()).unwrap();
+        assert_eq!(worker.engine_config.proxy, warp);
+        assert_eq!(worker.effective_non_spotify_proxy(), warp);
+
+        // Activate verified SNI route: temporarily overrides WARP without erasing saved proxy.
+        let ip: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        let route = crate::sni::SniRoute::from_host_ips([
+            ("api.spotify.com".into(), ip),
+            ("accounts.spotify.com".into(), ip),
+            ("spclient.wg.spotify.com".into(), ip),
+        ])
+        .unwrap();
+        worker.sni_request = 1;
+        worker.finish_sni_probe(
+            1,
+            Ok(crate::sni::SniSelection {
+                route: route.clone(),
+                avg_latency_ms: 12,
+                probes: Vec::new(),
+            }),
+        );
+        assert_eq!(worker.engine_config.proxy, warp, "saved WARP config stays intact");
+        assert_eq!(worker.effective_non_spotify_proxy(), ProxyConfig::Off);
+        assert!(worker.http.client().is_ok());
+        assert!(format!("{:?}", worker.resolve_engine_proxy()).contains("SniDirect"));
+
+        // Failed SNI probe fails closed: blocks HTTP & engine without falling back to WARP or direct.
+        worker.sni_request = 2;
+        worker.finish_sni_probe(
+            2,
+            Err(crate::sni::SniProbeFailure {
+                reason: "SNI probe failed closed: cert mismatch".into(),
+                probes: Vec::new(),
+            }),
+        );
+        assert!(worker.http.client().is_err(), "failed SNI must block HTTP fail-closed");
+        assert!(matches!(
+            worker.resolve_engine_proxy(),
+            crate::proxy_bridge::EngineProxyTarget::Unsupported(_)
+        ));
+        assert_eq!(worker.engine_config.proxy, warp, "saved WARP config still intact");
+
+        // Clearing SNI override cleanly restores the saved WARP SOCKS5 proxy.
+        worker.clear_sni_override(3);
+        assert_eq!(worker.sni_override, crate::sni::SniSessionState::Off);
+        assert!(worker.http.client().is_ok());
+        assert_eq!(worker.effective_non_spotify_proxy(), warp);
+        assert!(format!("{:?}", worker.resolve_engine_proxy()).contains("Socks5"));
     }
 
     #[test]
