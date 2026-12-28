@@ -1253,10 +1253,17 @@ mod tests {
 
     #[tokio::test]
     async fn bridge_fails_closed_on_blocked_targets_non_connect_and_dead_upstream() {
-        // Reserve an unused port and drop it so upstream connect fails immediately.
+        // Keep the port reserved. Dropping the listener before dialing lets
+        // another test reuse it and can turn a refusal into a timeout.
         let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
+        let refuse = tokio::spawn(async move {
+            let (mut sock, _) = dead.accept().await.unwrap();
+            let mut greeting = [0u8; 2];
+            sock.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting[0], 5);
+            // Close before the SOCKS handshake can complete.
+        });
 
         let bridge = ProxyBridge::start(UpstreamProxy::socks5(
             dead_addr.ip().to_string(),
@@ -1283,5 +1290,6 @@ mod tests {
                 "request {request:?}"
             );
         }
+        refuse.await.unwrap();
     }
 }
