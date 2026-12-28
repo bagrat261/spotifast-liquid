@@ -33,7 +33,7 @@ use std::sync::Mutex;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the release files are.
-const DOWNLOADS: &str = "https://github.com/crmne/spotifast/releases/download";
+const DOWNLOADS: &str = "https://github.com/bagrat261/spotifast-liquid/releases/download";
 
 type UpdaterCache = Mutex<Option<(crate::settings::ProxyConfig, Updater)>>;
 static UPDATER: UpdaterCache = Mutex::new(None);
@@ -47,12 +47,15 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     // Releases publish an Ed25519 signature for checksums.txt. Require it
     // before downloading an update, using the release workflow's public key.
     publisher_key: Some(include_str!("../assets/update-public-key.hex")),
+    // Pre-release builds follow newer pre-releases and stable releases from
+    // the fork; stable builds only check GitHub's latest release.
+    prereleases: fastframe_update::Prereleases::WhenRunningPrerelease,
     // Releases build their AppImages before publishing, so the signed
     // checksums.txt lists them (#737): an AppImage replaces itself with the
     // next one.
     appimage: true,
     ..UpdateConfig::new(
-        "crmne/spotifast",
+        "bagrat261/spotifast-liquid",
         "Spotifast",
         "spotifast",
         env!("CARGO_PKG_VERSION"),
@@ -474,6 +477,17 @@ mod tests {
         CONFIG.validate().unwrap();
     }
 
+    #[test]
+    fn liquid_fork_config_offers_newer_prereleases_automatically() {
+        CONFIG.validate().unwrap();
+        assert_eq!(CONFIG.repository, "bagrat261/spotifast-liquid");
+        assert_eq!(
+            CONFIG.prereleases,
+            fastframe_update::Prereleases::WhenRunningPrerelease
+        );
+        assert_eq!(offer("0.18.1-beta.2", true, Some(VERSION)), Offer::Automatic);
+    }
+
     /// An AppImage may replace itself only because the release workflow
     /// builds the AppImages into the signed checksums.txt;
     /// packaging/test-release-names.py checks that side.
@@ -699,7 +713,7 @@ mod tests {
         assert_eq!(
             flatpak.download(),
             Some(
-                "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
+                "https://github.com/bagrat261/spotifast-liquid/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
             )
         );
         assert_eq!(

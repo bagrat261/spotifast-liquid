@@ -7785,7 +7785,7 @@ impl App {
                 MenuCommand::ToggleMute => (Action::ToggleMute, false),
                 MenuCommand::CheckForUpdates => (Action::CheckForUpdates, false),
                 MenuCommand::OpenRepo => (
-                    Action::OpenUrl("https://github.com/crmne/spotifast".into()),
+                    Action::OpenUrl("https://github.com/bagrat261/spotifast-liquid".into()),
                     false,
                 ),
                 MenuCommand::Home => (Action::Open(Page::Home), true),

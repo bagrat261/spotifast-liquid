@@ -47,20 +47,21 @@
 
 ## Быстрый старт (Windows x64)
 
-### 1. Скачивание и распаковка
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай архив `spotifast-liquid-v0.4.2-beta.1-win64.zip` (~20 МБ).
-2. **Распакуй весь архив в любую папку** (например, `C:\Games\Spotifast-Liquid\` или `%LOCALAPPDATA%\Programs\Spotifast-Liquid\`). Не запускай файлы прямо внутри ZIP-архива.
+### 1. Установка (рекомендуется) или портативная версия
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.18.1-beta.1-x86_64-pc-windows-msvc-setup.exe`**.
+   - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
+   - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
+   - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.18.1-beta.1-x86_64-pc-windows-msvc.zip` и распакуй весь архив в любую папку (не запускай файлы прямо внутри ZIP-архива).
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI + Soloist-only)
-Запусти один из готовых лаунчеров внутри распакованной папки:
-- **`Start-Spotifast.vbs`** — тихий запуск без чёрного окна консоли (рекомендуется для ежедневного использования).
-- **`Start-Spotifast.cmd`** — тот же запуск через `cmd`.
-
-Оба лаунчера запускают:
+После установки открой ярлык **Spotifast Liquid** (в меню «Пуск» или на рабочем столе). Он запускает:
 ```bat
-spotifast.exe --no-librespot --sni-list sni-proxies.txt
+spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liquid\sni-proxies.txt"
 ```
+Для работы без SNI (напрямую или через локальный SOCKS5/HTTP прокси) используй ярлык **Spotifast Liquid (Direct or Proxy)**, а для проверки адресов — **Spotifast Liquid (Check SNI)** (`Check-SNI.cmd`).
+
 Приложение автоматически проверит список кандидатов из `sni-proxies.txt`, отсеет геоблокированные адреса и выберет самый быстрый рабочий SNI-маршрут.
 
 ### 3. Первый вход в Spotify (OAuth)
@@ -74,7 +75,7 @@ spotifast.exe --no-librespot --sni-list sni-proxies.txt
 
 ### 4. Настройка плеера Spotify Soloist
 1. После входа в мастере настройки выбери **Spotify Soloist** (официальный плеер Spotify) и следуй подсказкам на экране.
-2. В режиме `Start-Spotifast.vbs` / `--no-librespot` (а также при включённом `soloist_enabled`) встроенный `librespot` полностью заблокирован и не делает ни одного запроса к твоему аккаунту.
+2. При запуске через ярлык **Spotifast Liquid** / `--no-librespot` (а также при включённом `soloist_enabled`) встроенный `librespot` полностью заблокирован и не делает ни одного запроса к твоему аккаунту.
 
 ### 5. Портативный режим
 Файл `spotifast-portable.txt` рядом с `spotifast.exe` включает портативный режим: все настройки, кэш и данные хранятся в папке `spotifast-data\` рядом с программой. Если хочешь использовать стандартный профиль Windows (`%APPDATA%\paolino\spotifast`), просто удали `spotifast-portable.txt`.

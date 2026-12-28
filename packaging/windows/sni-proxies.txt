@@ -1,0 +1,14 @@
+# Spotifast Liquid — verified SNI proxy IP candidates
+# One IPv4 address per line. Lines starting with # are comments.
+# Used only in-process for the 7 exact Spotify HTTPS hostnames on port 443.
+# TLS certificate verification (rustls + Windows roots) stays enabled.
+# Edit freely in Notepad and run Check-SNI.cmd to test which addresses respond.
+
+31.31.207.68
+31.58.216.201
+143.20.64.192
+217.144.190.216
+109.120.187.249
+37.221.93.141
+37.221.93.128
+192.255.159.240
