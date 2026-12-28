@@ -60,3 +60,9 @@ cargo build --offline --release --no-default-features --features extensions,demo
   - Private Bytes Leak Fix: **`-0.06 MiB`** over 80 s steady post-fix check (2-hour soak cancelled early per user request; harness ready in `tools/benchmark_phase_0_4_1.py --soak-2h`).
 - **Standalone Portable Package**: `C:\Users\shama\.gemini\antigravity\scratch\spotifast-portable-v0.4.1-win64\` (built-in Windows system DLLs only, `spotifast-portable.txt` verified isolating state in `spotifast-data\`).
 - **Local Visual Verification Screenshots (outside git)**: `C:\Users\shama\.gemini\antigravity\scratch\phase-0.4.1-demos\` (4 fresh GPU captures).
+
+## Phase 0.4.2 Completion Snapshot (`exp/phase-0.4.2-sni-soloist` / `phase-0.4.2-beta.1`)
+
+- **App-Scoped Proxy Bridge (`src/proxy_bridge.rs`)**: Ephemeral loopback HTTP `CONNECT` bridge for SOCKS5 (remote DNS + RFC 1929 auth) and auth HTTP proxies with strict Spotify/CDN allowlist (`80/443/4070`) and fail-closed routing.
+- **Experimental Opt-In SNI Mode without WARP (`src/sni.rs`)**: Clean-room `curl --resolve`-style IP pinning strictly for 7 exact Spotify hostnames on port 443 with full `rustls` TLS verification, token-free geo-block probing (`HEAD accounts.spotify.com/en/login -> 200 OK`, rejecting `why-not-available` redirects; `GET apresolve.spotify.com/?type=accesspoint` JSON validation), strict fail-closed during `Probing`/`Failed` (including lyrics, MilkDrop, updates, and playback), CLI flags (`--sni-ip`, `--sni-list`, `--sni-host`, `--sni-check`), and session-only UI without touching `src/settings.rs`, `settings.json`, or OS DNS/WARP.
+- **Strict Soloist-Only / `--no-librespot` Mode**: Blocks all `librespot` connection/retry/authorization paths from startup (before `restore_session()`) whenever `soloist_enabled = true` or `--no-librespot` is set, verified live on Windows without WARP (`warp-cli disconnect`).

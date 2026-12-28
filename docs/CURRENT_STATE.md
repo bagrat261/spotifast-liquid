@@ -163,3 +163,17 @@ All 8 Phase 0.4 milestones are implemented, visually verified, tested, dual-moni
 
 ## Phase 0.4.1 Status: Complete
 Phase 0.4.1 stabilization, FPS pacer fix, DXGI VRAM telemetry, Private Bytes leak fix, live multilingual LRCLIB validation, Marketplace & compliance hardening, UI polish, and standalone Windows x64 portable package are complete on `exp/phase-0.4.1-stabilization-validation`.
+
+## Phase 0.4.2 Milestones (App-Scoped Proxy Bridge, Experimental SNI Mode without WARP & Strict Soloist-Only — `exp/phase-0.4.2-sni-soloist`)
+
+- [x] **App-Scoped Proxy Bridge (`569eccc`, `3263a5a`, `e0740aa`, `eefc76b`)**:
+  - Added ephemeral loopback HTTP `CONNECT` adapter (`src/proxy_bridge.rs`) bridging SOCKS5 (RFC 1928 remote DNS + RFC 1929 auth) and authenticated HTTP proxies for `librespot` and lyrics (`src/lyrics_engine/providers.rs`) with strict Spotify/CDN host+port allowlist (`80/443/4070`), fail-closed handling, and zero credential leaks.
+- [x] **Experimental Opt-In SNI Mode without WARP (`e3c1d7b`, `5fcc2ce`, `d7b9331`)**:
+  - Implemented clean-room `curl --resolve`-style IP pinning (`src/sni.rs`) strictly for 7 exact Spotify hostnames on HTTPS port 443 with full `rustls` certificate and hostname verification, zero OS `hosts`/DNS changes, and zero changes to `src/settings.rs` or user `settings.json`.
+  - Token-free automatic candidate probing detects geo-blocks via `HEAD accounts.spotify.com/en/login` (`200 OK` required; rejects `3xx` `why-not-available` redirects), `HEAD api.spotify.com/v1/me` (`2xx`/`401`), and bounded `GET apresolve.spotify.com/?type=accesspoint` (`200` + JSON `"accesspoint"`).
+  - Enforced strict fail-closed behavior during `Probing` and `Failed` across Web API, lyrics (LRCLIB), MilkDrop presets, `DownloadUpdate`, and live playback; added CLI flags `--sni-ip`, `--sni-list`, `--sni-host`, `--sni-check` and session-only UI in `Settings -> Proxy`.
+  - Verified by independent static review (Claude Sonnet 5.5) and targeted tests (`experimental_sni_mode` 8/8, `sni::` 7/7, `proxy_bridge::` 8/8, `backend::authorization_tests` 59/59, `check-dependency-sources.py`, `check-new-settings.py --base main`, `check-review-evidence.py`).
+- [x] **Strict Soloist-Only / `--no-librespot` Mode (`d1488d3`)**:
+  - Added `--no-librespot` CLI flag and automatic `librespot` blocking from startup (before `restore_session()`) whenever `soloist_enabled = true` or `--no-librespot` is active, guaranteeing zero `librespot` network connections even if a saved `playback_grant` remains in the system credential store.
+  - Verified live on Windows with Cloudflare WARP completely disconnected (`warp-cli disconnect`): Spotify library, search, and official Soloist playback work cleanly without VPN/WARP and with `librespot` fully disabled.
+
