@@ -820,9 +820,9 @@ and audio CDN) also follows the configured proxy:
   Spotify hostnames are never resolved through local DNS) or HTTP
   `Proxy-Authorization`. TLS and Spotify's access-point encryption stay
   end-to-end between librespot and Spotify; the bridge never terminates TLS,
-  rejects non-CONNECT requests, blocks private/loopback targets and
-  non-Spotify ports, and never falls back to a direct connection if the proxy
-  fails.
+  accepts only CONNECT to Spotify service hostnames on ports 80, 443 and
+  4070 or supported audio CDN hostnames on 443, and rejects IP literals.
+  A proxy failure never triggers a direct connection.
 - **System**: resolves the same proxy reqwest uses (environment variables and
   OS proxy, respecting `NO_PROXY`) for plain HTTP, authenticated HTTP, and
   `socks5://` / `socks5h://` endpoints. Unsupported proxy schemes (`https://`,

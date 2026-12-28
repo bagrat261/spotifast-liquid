@@ -202,6 +202,15 @@ local playback first, then select the speaker in the device picker.
 
 > **Status & Compliance Notice**: This branch (`exp/phase-0.4.1-stabilization-validation`, forked from upstream `crmne/spotifast` `v0.18.0` @ `f2c2d40a`, preserving `phase-0.1-final` @ `f862ace`, `phase-0.2-final` @ `c7cabe8`, `phase-0.3-final` @ `978e199`, and `phase-0.4-final` @ `56df17c`) is an **experimental research prototype**. It is **not** intended for public binary distribution prior to a Spotify Developer Terms and third-party licensing review. It contains **zero** proprietary Spotify code/assets, **zero** AGPL-3.0 or unlicensed code/assets (100% clean-room MIT Rust + GLSL), **zero** ad-block/DRM/Premium bypasses, and never modifies existing host Spotify or Spicetify installations.
 
+### Use a proxy for Spotifast only
+
+In **Settings ? Proxy**, enter the host and port of your running SOCKS5
+or HTTP proxy. The built-in player now uses SOCKS5 and authenticated HTTP
+alongside the catalogue. For a local proxy, use its loopback address and
+configured port. Spotifast does not install or start a proxy service.
+The browser sign-in page and Soloist use their own network settings.
+See [connection details](docs/_reference/how-it-connects.md#proxy).
+
 ### What Was Added (Preserving Native Spotifast)
 
 Spotifast's native `egui` UI, `librespot` / Soloist playback engines, mini players, Winamp & WMP skins, MilkDrop visualizers, classic lyrics, equalizer, and Spotify Connect remain intact and unmodified. With **zero Chromium/WebView/Electron** and **zero new Cargo crates** beyond Phase 0.1's `rquickjs`, Phase 0.4 transforms the prototype into a daily-driver native music client:

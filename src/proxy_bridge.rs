@@ -594,87 +594,19 @@ fn is_valid_hostname(host: &str) -> bool {
     })
 }
 
-/// Defense-in-depth policy: restrict `CONNECT` tunnels to Spotify-compatible ports
-/// and public destinations so the loopback bridge cannot be abused as an SSRF pivot
-/// to localhost, LAN, or arbitrary local services.
+/// The listener has no client authentication. Only tunnel playback hosts,
+/// never arbitrary destinations using the user's proxy credentials. DNS is
+/// resolved upstream, so checking literal private addresses alone is insufficient.
 fn validate_target(host: &str, port: u16) -> Result<(), ConnectError> {
-    if !ALLOWED_TARGET_PORTS.contains(&port) {
-        return Err(ConnectError::Forbidden);
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(ConnectError::Forbidden);
-        }
-        return Ok(());
-    }
-    let lower = host.to_ascii_lowercase();
-    if !lower.contains('.')
-        || lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".localdomain")
-        || lower.ends_with(".internal")
-        || lower.ends_with(".home.arpa")
-        || lower.ends_with(".lan")
-        || lower.ends_with(".home")
-        || lower.ends_with(".corp")
-        || lower.ends_with(".intranet")
-        || lower.ends_with(".arpa")
-    {
-        return Err(ConnectError::Forbidden);
-    }
-    Ok(())
-}
-
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            let cgnat = a == 100 && (b & 0b1100_0000) == 64;
-            let benchmark = a == 198 && (b == 18 || b == 19);
-            let test_net = (a == 192 && b == 0 && c == 2)
-                || (a == 198 && b == 51 && c == 100)
-                || (a == 203 && b == 0 && c == 113);
-            let reserved = a >= 240;
-            let this_net = a == 0;
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || cgnat
-                || benchmark
-                || test_net
-                || reserved
-                || this_net)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(v4));
-            }
-            if let Some(v4) = v6.to_ipv4() {
-                return is_public_ip(IpAddr::V4(v4));
-            }
-            let segs = v6.segments();
-            let ula = (segs[0] & 0xfe00) == 0xfc00;
-            let link_local = (segs[0] & 0xffc0) == 0xfe80;
-            let site_local = (segs[0] & 0xffc0) == 0xfec0;
-            let nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b;
-            let six_to_four = segs[0] == 0x2002;
-            let documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            let discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || ula
-                || link_local
-                || site_local
-                || nat64
-                || six_to_four
-                || documentation
-                || discard)
-        }
+    let host = host.to_ascii_lowercase();
+    let spotify = host.ends_with(".spotify.com");
+    let audio = host.ends_with(".spotifycdn.com")
+        || host.ends_with(".scdn.co")
+        || host == "audio-ak-spotify-com.akamaized.net";
+    if (spotify && ALLOWED_TARGET_PORTS.contains(&port)) || (audio && port == 443) {
+        Ok(())
+    } else {
+        Err(ConnectError::Forbidden)
     }
 }
 
@@ -770,25 +702,9 @@ async fn dial_socks5(
     // RFC 1928 CONNECT request. Hostnames always use ATYP 0x03 (remote DNS).
     let mut connect_req = Vec::with_capacity(7 + target_host.len());
     connect_req.extend_from_slice(&[0x05, 0x01, 0x00]);
-    match target_host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => {
-            connect_req.push(0x01);
-            connect_req.extend_from_slice(&v4.octets());
-        }
-        Ok(IpAddr::V6(v6)) => {
-            connect_req.push(0x04);
-            connect_req.extend_from_slice(&v6.octets());
-        }
-        Err(_) => {
-            let host_bytes = target_host.as_bytes();
-            if host_bytes.len() > u8::MAX as usize {
-                return Err(ConnectError::BadRequest);
-            }
-            connect_req.push(0x03);
-            connect_req.push(host_bytes.len() as u8);
-            connect_req.extend_from_slice(host_bytes);
-        }
-    }
+    let len = u8::try_from(target_host.len()).map_err(|_| ConnectError::BadRequest)?;
+    connect_req.extend_from_slice(&[0x03, len]);
+    connect_req.extend_from_slice(target_host.as_bytes());
     connect_req.extend_from_slice(&target_port.to_be_bytes());
     stream
         .write_all(&connect_req)
@@ -857,10 +773,7 @@ async fn dial_http_connect(
         .map_err(|_| ConnectError::BadGateway)?;
     let _ = stream.set_nodelay(true);
 
-    let authority = match target_host.parse::<IpAddr>() {
-        Ok(IpAddr::V6(v6)) => format!("[{v6}]:{target_port}"),
-        _ => format!("{target_host}:{target_port}"),
-    };
+    let authority = format!("{target_host}:{target_port}");
     let request = format!(
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: {basic_auth_header}\r\n\r\n"
     );
@@ -1085,6 +998,11 @@ mod tests {
         assert!(validate_target("ap-gew4.spotify.com", 80).is_ok());
         assert!(validate_target("audio-cf.spotifycdn.com", 443).is_ok());
 
+        assert!(validate_target("audio4-fa.scdn.co", 443).is_ok());
+        assert!(validate_target("audio-ak-spotify-com.akamaized.net", 443).is_ok());
+        assert!(validate_target("AP.SPOTIFY.COM", 443).is_ok());
+        assert!(validate_target("audio-cf.spotifycdn.com", 4070).is_err());
+
         // Non-Spotify ports are refused.
         assert_eq!(
             validate_target("apresolve.spotify.com", 22),
@@ -1097,6 +1015,11 @@ mod tests {
 
         // Localhost, LAN, metadata, NAT64, and single-label hosts are refused.
         for blocked in [
+            "example.org",
+            "other.akamaized.net",
+            "spotify.com.example.org",
+            "nonspotify.com",
+            "203.1.2.3",
             "127.0.0.1",
             "10.0.0.1",
             "172.16.0.1",
@@ -1308,6 +1231,7 @@ mod tests {
             ("GET http://apresolve.spotify.com/ HTTP/1.1\r\n\r\n", 405),
             ("CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n", 403),
             ("CONNECT localhost:443 HTTP/1.1\r\n\r\n", 403),
+            ("CONNECT example.org:443 HTTP/1.1\r\n\r\n", 403),
             ("CONNECT apresolve.spotify.com:22 HTTP/1.1\r\n\r\n", 403),
             ("CONNECT apresolve.spotify.com:443 HTTP/1.1\r\n\r\n", 502),
         ] {
