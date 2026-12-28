@@ -1347,9 +1347,12 @@ impl Backend {
             waker,
             restore_sign_in,
             None,
+            false,
+            false,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_with_sni(
         dirs: AppDirs,
         engine_config: EngineConfig,
@@ -1357,6 +1360,8 @@ impl Backend {
         waker: Waker,
         restore_sign_in: bool,
         initial_sni: Option<crate::sni::SniSpec>,
+        no_librespot: bool,
+        soloist_enabled: bool,
     ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
@@ -1402,6 +1407,10 @@ impl Backend {
                         waker,
                     );
                     worker.soloist_output_volume = worker_output_volume;
+                    // Set before restore_session so restored playback_grant can never
+                    // start librespot ahead of Command::Soloist.
+                    worker.librespot_forced_off = no_librespot;
+                    worker.soloist_blocks_librespot = soloist_enabled;
                     if restore_sign_in {
                         worker.restore_session();
                     }
@@ -2101,6 +2110,10 @@ struct Worker {
     /// The user asked to set up playback and the saved grant is being tried
     /// first. Only Spotify rejecting it opens the browser.
     authorize_if_rejected: bool,
+    /// Forced off via CLI `--no-librespot` for the lifetime of this session.
+    librespot_forced_off: bool,
+    /// Mirrors `settings.soloist_enabled` from startup and `Command::Soloist`.
+    soloist_blocks_librespot: bool,
 }
 
 /// A failed Connect probe setup must still reconcile departed provisional rows.
@@ -2207,6 +2220,57 @@ impl Worker {
             engine_retry_generation: 0,
             engine_retry_quiet: false,
             authorize_if_rejected: false,
+            librespot_forced_off: false,
+            soloist_blocks_librespot: false,
+        }
+    }
+
+    fn librespot_blocked(&self) -> bool {
+        self.librespot_forced_off || self.soloist_blocks_librespot
+    }
+
+    fn librespot_blocked_message(&self) -> &'static str {
+        if self.librespot_forced_off {
+            "Built-in playback (librespot) is disabled for this session (--no-librespot)."
+        } else {
+            "Built-in playback (librespot) is disabled while Soloist is enabled."
+        }
+    }
+
+    fn halt_librespot(&mut self, emit_unavailable: bool) {
+        let had_engine = self.engine.is_some();
+        let had_kept = self.kept_player.is_some();
+        let was_busy = self.engine_busy;
+        let was_waiting = self.waiting_for_network;
+        let was_retrying = self.engine_retries > 0;
+        self.engine_busy = false;
+        self.engine_restart_pending = false;
+        self.pending_playback_grant = None;
+        self.waiting_for_network = false;
+        self.authorize_if_rejected = false;
+        self.engine_retry_quiet = false;
+        self.engine_attempt = self.engine_attempt.wrapping_add(1);
+        self.cancel_engine_retry();
+        self.resume = None;
+        self.resume_verify = None;
+        self.stall_pickup = false;
+        self.album_type_lookup.clear_engine_work();
+        self.playlist_header_lookup.clear_engine_work();
+        self.radio_waiting.clear();
+        self.fail_waiting_prerelease(self.librespot_blocked_message());
+        self.carry_volume();
+        if self.authorizing_source.is_none()
+            && let Some(cancel) = self.cancel_signin.take()
+        {
+            self.authorization_attempt += 1;
+            let _ = cancel.send(true);
+        }
+        if let Some(engine) = self.engine.take() {
+            engine.shutdown();
+        }
+        self.stop_kept_player();
+        if emit_unavailable && (had_engine || had_kept || was_busy || was_waiting || was_retrying) {
+            self.emit(Event::Playback(LocalPlayback::Unavailable));
         }
     }
 
@@ -2550,6 +2614,10 @@ impl Worker {
                     key,
                     prefs,
                 } => {
+                    self.soloist_blocks_librespot = enabled;
+                    if enabled {
+                        self.halt_librespot(true);
+                    }
                     if enabled
                         && key.is_none()
                         && self.soloist.as_ref().is_some_and(|soloist| {
@@ -3016,7 +3084,9 @@ impl Worker {
                     self.network_reachable = reachable;
                     self.emit(Event::NetworkStatus(reachable));
                     if !reachable {
-                        self.waiting_for_network = true;
+                        if !self.librespot_blocked() {
+                            self.waiting_for_network = true;
+                        }
                     } else if self.engine.is_some() {
                         self.waiting_for_network = false;
                     } else if self.waiting_for_network && !self.engine_busy {
@@ -3426,7 +3496,9 @@ impl Worker {
         match grant {
             Some(StoredGrant::Playback(grant)) => {
                 self.playback_grant = Some(grant);
-                self.resume_engine();
+                if !self.librespot_blocked() {
+                    self.resume_engine();
+                }
             }
             Some(StoredGrant::Web(token)) => {
                 let source = if slot == CredentialSlot::Shared {
@@ -3923,6 +3995,13 @@ impl Worker {
     // ---- local playback engine -------------------------------------------
 
     fn on_playback_authorized(&mut self, access_token: String) {
+        if self.librespot_blocked() {
+            self.halt_librespot(false);
+            self.emit(Event::Playback(LocalPlayback::Failed(
+                self.librespot_blocked_message().into(),
+            )));
+            return;
+        }
         let Some(credentials) = playback_credentials(self.api.account(), access_token) else {
             self.engine_busy = false;
             self.emit(Event::Playback(LocalPlayback::Failed(
@@ -3972,7 +4051,8 @@ impl Worker {
     /// Bring the engine up from a credential stored by a previous playback
     /// authorization, if there is one. Silent when there is nothing to resume.
     fn resume_engine(&mut self) {
-        if !self.signed_in
+        if self.librespot_blocked()
+            || !self.signed_in
             || self.engine.is_some()
             || self.engine_busy
             || self.premium == Some(false)
@@ -4007,6 +4087,10 @@ impl Worker {
     /// an HTTP proxy). Does not count toward the drop limiter: flipping a
     /// setting is not the session falling over.
     fn replace_engine(&mut self) {
+        if self.librespot_blocked() {
+            self.halt_librespot(true);
+            return;
+        }
         if !self.signed_in {
             return;
         }
@@ -4071,6 +4155,10 @@ impl Worker {
     /// Six drops in ten minutes stop the loop so a flapping session cannot
     /// sit there reconnecting forever.
     fn reconnect_engine(&mut self) {
+        if self.librespot_blocked() {
+            self.halt_librespot(false);
+            return;
+        }
         if !self.signed_in {
             return;
         }
@@ -4109,7 +4197,7 @@ impl Worker {
     /// it got to. A stall during a reconnect needs nothing here: that
     /// reconnect's pickup loads it again.
     fn on_playback_stalled(&mut self) {
-        if !self.signed_in || self.engine_busy {
+        if self.librespot_blocked() || !self.signed_in || self.engine_busy {
             return;
         }
         let Some(engine) = &self.engine else {
@@ -4150,7 +4238,11 @@ impl Worker {
     /// noticed. The engine is replaced the way a dropped one is, keeping
     /// its player, so the stalled song is still picked up.
     fn check_stalled_session(&mut self, attempt: u64) {
-        if attempt != self.engine_attempt || !self.signed_in || self.engine_busy {
+        if self.librespot_blocked()
+            || attempt != self.engine_attempt
+            || !self.signed_in
+            || self.engine_busy
+        {
             return;
         }
         let Some(engine) = &self.engine else {
@@ -4166,6 +4258,9 @@ impl Worker {
     /// Try the saved grant again after a backoff. Each failure in a row
     /// waits longer, up to the last of `ENGINE_RETRY_DELAYS`.
     fn schedule_engine_retry(&mut self) {
+        if self.librespot_blocked() {
+            return;
+        }
         let delay = ENGINE_RETRY_DELAYS[self.engine_retries.min(ENGINE_RETRY_DELAYS.len() - 1)];
         self.engine_retries += 1;
         self.engine_retry_generation += 1;
@@ -4187,7 +4282,8 @@ impl Worker {
     /// stays until the engine is back, and network reachability still
     /// decides whether to connect at all.
     fn retry_engine(&mut self, generation: u64) {
-        if generation != self.engine_retry_generation
+        if self.librespot_blocked()
+            || generation != self.engine_retry_generation
             || !self.signed_in
             || self.engine.is_some()
             || self.engine_busy
@@ -4260,6 +4356,13 @@ impl Worker {
     /// account is tried first; the browser opens only when there is none or
     /// Spotify rejects it (#818, #824).
     fn authorize_playback(&mut self) {
+        if self.librespot_blocked() {
+            self.halt_librespot(false);
+            self.emit(Event::Playback(LocalPlayback::Failed(
+                self.librespot_blocked_message().into(),
+            )));
+            return;
+        }
         if self.cancel_signin.is_some() {
             return;
         }
@@ -4298,6 +4401,13 @@ impl Worker {
     /// a distinct grant from the Web API sign-in: it uses Spotify's streaming
     /// client identity, the one librespot can play with.
     fn authorize_playback_in_browser(&mut self) {
+        if self.librespot_blocked() {
+            self.halt_librespot(false);
+            self.emit(Event::Playback(LocalPlayback::Failed(
+                self.librespot_blocked_message().into(),
+            )));
+            return;
+        }
         let http = match self.http.client() {
             Ok(http) => http,
             Err(error) => {
@@ -4377,6 +4487,13 @@ impl Worker {
     /// on "Connecting to Spotify"). Reusable credentials stay in memory until
     /// this worker receives the connected engine and persists them securely.
     fn connect_engine(&mut self, credentials: Credentials) {
+        if self.librespot_blocked() {
+            self.pending_playback_grant = None;
+            self.engine_busy = false;
+            self.engine_restart_pending = false;
+            self.waiting_for_network = false;
+            return;
+        }
         if let Err(error) = self.http.client() {
             self.pending_playback_grant = None;
             self.emit(Event::Playback(LocalPlayback::Failed(error)));
@@ -4480,6 +4597,13 @@ impl Worker {
         error: Option<String>,
         attempt: u64,
     ) {
+        if self.librespot_blocked() {
+            self.halt_librespot(false);
+            if let Some(engine) = engine {
+                engine.shutdown();
+            }
+            return;
+        }
         if !self.signed_in || session_generation != self.album_type_lookup.session_generation {
             if let Some(engine) = engine {
                 engine.shutdown();
@@ -4624,7 +4748,7 @@ impl Worker {
             self.stop_kept_player();
             self.pending_playback_grant = None;
             let credential_stored = self.playback_grant.is_some();
-            if credential_stored {
+            if credential_stored && !self.librespot_blocked() {
                 self.emit(Event::Playback(LocalPlayback::Failed(
                     PREMIUM_NEEDED.into(),
                 )));
@@ -5132,6 +5256,10 @@ impl Worker {
             return;
         }
         let Some(engine) = self.engine.clone() else {
+            if self.librespot_blocked() {
+                self.fail_waiting_prerelease(self.librespot_blocked_message());
+                return;
+            }
             if self.restore_pending[CredentialSlot::Playback.index()] || self.engine_busy {
                 return;
             }
@@ -8659,6 +8787,173 @@ mod authorization_tests {
             worker.effective_non_spotify_proxy(),
             ProxyConfig::Invalid(_)
         ));
+    }
+
+    #[test]
+    fn soloist_blocks_all_librespot_launch_paths_even_with_saved_grant() {
+        let (runtime, mut worker, events) = worker("soloist-blocks-librespot");
+        let _guard = runtime.enter();
+        verify(&mut worker, ApiSource::Shared, "alice");
+        worker.soloist_blocks_librespot = true;
+        worker.playback_grant = Some(Credentials::with_password("alice", "saved-grant"));
+        worker.pending_playback_grant = Some(Credentials::with_password("alice", "pending-grant"));
+
+        // Restored playback grant must not resume librespot.
+        let lease = worker.credentials.lease(CredentialSlot::Playback);
+        worker.on_credentials_restored(
+            CredentialSlot::Playback,
+            lease,
+            Ok(crate::credentials::Loaded {
+                grant: Some(StoredGrant::Playback(Credentials::with_password(
+                    "alice",
+                    "restored-grant",
+                ))),
+                warning: None,
+            }),
+        );
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+
+        // Direct launch helpers must all stay inert.
+        worker.resume_engine();
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+
+        worker.connect_engine(Credentials::with_password("alice", "direct-grant"));
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(worker.pending_playback_grant.is_none());
+        assert!(!worker.engine_restart_pending);
+
+        worker.reconnect_engine();
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+
+        worker.authorize_playback();
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(worker.cancel_signin.is_none());
+
+        worker.on_playback_authorized("dummy-streaming-token".into());
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(worker.pending_playback_grant.is_none());
+
+        // SNI transitions and proxy changes keep updating HTTP without starting librespot.
+        let ip: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        let route = crate::sni::SniRoute::from_host_ips([
+            ("api.spotify.com".into(), ip),
+            ("accounts.spotify.com".into(), ip),
+            ("spclient.wg.spotify.com".into(), ip),
+        ])
+        .unwrap();
+        worker.sni_request = 10;
+        worker.finish_sni_probe(
+            10,
+            Ok(crate::sni::SniSelection {
+                route,
+                avg_latency_ms: 15,
+                probes: Vec::new(),
+            }),
+        );
+        assert!(worker.http.client().is_ok());
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(!worker.engine_restart_pending);
+
+        worker.clear_sni_override(11);
+        assert!(worker.http.client().is_ok());
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(!worker.engine_restart_pending);
+
+        worker.change_proxy(12, ProxyConfig::Off, None);
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(!worker.engine_restart_pending);
+
+        let recorded: Vec<_> = events.try_iter().collect();
+        assert!(recorded.iter().any(|event| {
+            matches!(
+                event,
+                Event::Playback(LocalPlayback::Failed(message)) if message.contains("Soloist")
+            )
+        }));
+    }
+
+    #[test]
+    fn no_librespot_flag_blocks_engine_even_when_soloist_is_disabled() {
+        let (runtime, mut worker, events) = worker("no-librespot-forced-off");
+        let _guard = runtime.enter();
+        verify(&mut worker, ApiSource::Shared, "alice");
+        worker.librespot_forced_off = true;
+        worker.soloist_blocks_librespot = false;
+        worker.playback_grant = Some(Credentials::with_password("alice", "saved-grant"));
+        worker.pending_playback_grant = Some(Credentials::with_password("alice", "pending-grant"));
+
+        worker.resume_engine();
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+
+        worker.connect_engine(Credentials::with_password("alice", "direct-grant"));
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(worker.pending_playback_grant.is_none());
+
+        worker.authorize_playback();
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        assert!(worker.cancel_signin.is_none());
+
+        worker.on_playback_authorized("dummy-streaming-token".into());
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+
+        let recorded: Vec<_> = events.try_iter().collect();
+        assert!(recorded.iter().any(|event| {
+            matches!(
+                event,
+                Event::Playback(LocalPlayback::Failed(message)) if message.contains("--no-librespot")
+            )
+        }));
+    }
+
+    #[test]
+    fn command_soloist_enabled_blocks_librespot_and_clears_pending_restart() {
+        let (runtime, mut worker, events) = worker("command-soloist-halts-librespot");
+        let _guard = runtime.enter();
+        worker.signed_in = true;
+        worker.engine_busy = true;
+        worker.engine_restart_pending = true;
+        worker.waiting_for_network = true;
+        worker.pending_playback_grant = Some(Credentials::with_password("alice", "pending-grant"));
+
+        let (commands, receiver) = mpsc::unbounded_channel();
+        commands
+            .send(Command::Soloist {
+                enabled: true,
+                key: None,
+                prefs: crate::soloist::quality::Prefs::default(),
+            })
+            .unwrap();
+        commands.send(Command::Shutdown).unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), worker.run(receiver))
+                .await
+                .unwrap();
+        });
+
+        assert!(worker.soloist_blocks_librespot);
+        assert!(!worker.engine_restart_pending);
+        assert!(!worker.engine_busy);
+        assert!(!worker.waiting_for_network);
+        assert!(worker.pending_playback_grant.is_none());
+        assert!(worker.engine.is_none());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Playback(LocalPlayback::Unavailable)))
+        );
     }
 
     #[test]

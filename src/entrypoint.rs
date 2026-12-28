@@ -96,6 +96,11 @@ struct Cli {
     #[arg(long = "sni-check")]
     sni_check: bool,
 
+    /// Force-disable the built-in librespot playback engine for this session
+    /// (official Web API and Soloist only).
+    #[arg(long = "no-librespot")]
+    no_librespot: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -682,6 +687,7 @@ pub(crate) fn run() -> eframe::Result<()> {
         options,
         initial_sni,
         initial_sni_input,
+        cli.no_librespot,
     );
     if guarded {
         app.remember_newest_run();
@@ -1846,5 +1852,10 @@ mod tests {
 
         let bare = Cli::try_parse_from(["spotifast"]).expect("a plain launch parses");
         assert!(bare.link.is_none() && bare.control.is_none());
+        assert!(!bare.no_librespot);
+
+        let no_librespot =
+            Cli::try_parse_from(["spotifast", "--no-librespot"]).expect("--no-librespot parses");
+        assert!(no_librespot.no_librespot);
     }
 }

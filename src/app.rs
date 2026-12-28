@@ -586,6 +586,8 @@ pub struct App {
     /// Setup is open for someone whose Soloist was already set up, who can
     /// leave it again without giving the player up.
     pub(crate) soloist_setup_optional: bool,
+    /// True when launched with `--no-librespot` to keep built-in librespot disabled.
+    pub no_librespot: bool,
     pub local: LocalState,
     pub remote: Option<RemoteSnapshot>,
     remote_polled_at: Instant,
@@ -1309,7 +1311,7 @@ fn link_recording(
 
 impl App {
     pub fn new(waker: &Waker, dirs: AppDirs, settings: Settings, options: AppOptions) -> Self {
-        Self::new_with_sni(waker, dirs, settings, options, None, String::new())
+        Self::new_with_sni(waker, dirs, settings, options, None, String::new(), false)
     }
 
     pub fn new_with_sni(
@@ -1319,6 +1321,7 @@ impl App {
         options: AppOptions,
         initial_sni: Option<crate::sni::SniSpec>,
         initial_sni_input: String,
+        no_librespot: bool,
     ) -> Self {
         let milkdrop_backdrop = settings.lyrics_milkdrop;
         // The legacy password file has no endpoint of its own. Keep the old
@@ -1356,6 +1359,8 @@ impl App {
             waker.clone(),
             options.restore_sign_in,
             initial_sni,
+            no_librespot,
+            settings.soloist_enabled,
         );
         let locale = settings.language.resolve();
         let applied_proxy = if options.restore_sign_in {
@@ -1506,6 +1511,7 @@ impl App {
             soloist_resume: false,
             soloist_setup_chosen: false,
             soloist_setup_optional: false,
+            no_librespot,
             local: LocalState::default(),
             remote: None,
             remote_polled_at: Instant::now() - REMOTE_POLL_UNSEEN,
@@ -16222,7 +16228,7 @@ impl App {
                     std::sync::Arc::clone(&self.winamp.eq),
                 );
                 self.backend.send(Command::RestartEngine(config));
-                if self.local_ready {
+                if self.local_ready && !self.no_librespot && !self.settings.soloist_enabled {
                     self.toast(gettext(self.locale, "Restarting local playback"));
                 }
             }
@@ -16253,6 +16259,21 @@ impl App {
                 }
             }
             Action::EnablePlayback => {
+                if self.no_librespot || self.settings.soloist_enabled {
+                    let message = if self.no_librespot {
+                        gettext(
+                            self.locale,
+                            "Built-in playback (librespot) is disabled for this session (--no-librespot).",
+                        )
+                    } else {
+                        gettext(
+                            self.locale,
+                            "Built-in playback (librespot) is disabled while Soloist is enabled.",
+                        )
+                    };
+                    self.toast(message);
+                    return;
+                }
                 let free = self
                     .user
                     .as_ref()
@@ -27492,6 +27513,23 @@ mod tests {
             SoloistOnboarding::Complete
         );
         app.backend.shutdown();
+    }
+
+    #[test]
+    fn enable_playback_is_blocked_with_toast_in_soloist_only_or_no_librespot_mode() {
+        let ctx = egui::Context::default();
+        for (soloist_enabled, no_librespot) in [(true, false), (false, true)] {
+            let mut app = test_app("enable-playback-blocked");
+            app.settings.soloist_enabled = soloist_enabled;
+            app.no_librespot = no_librespot;
+            app.settings.playback_authorized = false;
+            app.settings_dirty = false;
+            app.apply(Action::EnablePlayback, &ctx);
+            assert!(!app.settings.playback_authorized);
+            assert!(!app.settings_dirty);
+            assert!(!app.toasts.is_empty());
+            app.backend.shutdown();
+        }
     }
 
     #[test]
