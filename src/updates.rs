@@ -485,7 +485,10 @@ mod tests {
             CONFIG.prereleases,
             fastframe_update::Prereleases::WhenRunningPrerelease
         );
-        assert_eq!(offer("0.18.1-beta.2", true, Some(VERSION)), Offer::Automatic);
+        assert_eq!(
+            offer("0.18.1-liquid.2", true, Some(VERSION)),
+            Offer::Automatic
+        );
     }
 
     /// An AppImage may replace itself only because the release workflow

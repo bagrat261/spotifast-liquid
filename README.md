@@ -48,11 +48,11 @@
 ## Быстрый старт (Windows x64)
 
 ### 1. Установка (рекомендуется) или портативная версия
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.18.1-beta.1-x86_64-pc-windows-msvc-setup.exe`**.
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.18.1-liquid.1-x86_64-pc-windows-msvc-setup.exe`**.
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.18.1-beta.1-x86_64-pc-windows-msvc.zip` и распакуй весь архив в любую папку (не запускай файлы прямо внутри ZIP-архива).
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.18.1-liquid.1-x86_64-pc-windows-msvc.zip` и распакуй весь архив в любую папку (не запускай файлы прямо внутри ZIP-архива).
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI + Soloist-only)
