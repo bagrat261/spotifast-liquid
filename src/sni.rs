@@ -152,10 +152,14 @@ impl SniSpec {
             combined.push('\n');
         }
         if let Some(path) = list_file {
-            let contents = std::fs::read_to_string(path).map_err(|error| {
+            // Tolerate UTF-8 BOM or Windows ANSI/CP1251 comments (e.g. edited
+            // in Notepad or rewritten by an installer); IPv4/host entries are
+            // pure ASCII and still parse strictly.
+            let bytes = std::fs::read(path).map_err(|error| {
                 format!("unable to read SNI list '{}': {error}", path.display())
             })?;
-            combined.push_str(&contents);
+            let contents = String::from_utf8_lossy(&bytes);
+            combined.push_str(contents.trim_start_matches('\u{feff}'));
             combined.push('\n');
         }
         Self::parse_text(&combined, explicit_hosts)

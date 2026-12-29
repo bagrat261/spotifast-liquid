@@ -1,4 +1,4 @@
-# Spotifast Liquid — verified SNI proxy IP candidates
+# Spotifast Liquid - verified SNI proxy IP candidates
 # One IPv4 address per line. Lines starting with # are comments.
 # Used only in-process for the 7 exact Spotify HTTPS hostnames on port 443.
 # TLS certificate verification (rustls + Windows roots) stays enabled.

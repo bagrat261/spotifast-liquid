@@ -171,7 +171,7 @@ end;
 
 // Remove the Moscow REG.RU SNI entry (31.31.207.68) from existing user lists on
 // upgrade because Spotify returns HTTP 403 on authenticated Web API /v1/me calls
-// through it, while preserving any custom IPs the user added.
+// through it, writing back valid UTF-8 without BOM while preserving user IPs.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ListPath: String;
@@ -202,7 +202,7 @@ begin
   end;
   if Changed then begin
     SetArrayLength(Kept, OutCount);
-    SaveStringsToFile(ListPath, Kept, False);
+    SaveStringsToUTF8FileWithoutBOM(ListPath, Kept, False);
     Log('Removed blocked Moscow SNI IP 31.31.207.68 from existing sni-proxies.txt');
   end;
 end;
