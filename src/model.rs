@@ -1638,6 +1638,8 @@ pub enum Action {
     /// Disable the experimental session-only SNI route and restore the saved proxy.
     ClearSniOverride,
     EnablePlayback,
+    /// User explicitly requested a new session without the CLI block.
+    RestartWithLibrespot,
     ShowWindow,
     HideWindow,
     ClearArtCache,
