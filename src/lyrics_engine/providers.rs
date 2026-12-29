@@ -14,13 +14,18 @@
 //! - NEVER exposes Spotify credentials or OAuth tokens to external lyrics providers.
 //! - Negative-result caching ONLY stores clean misses (never transient network errors).
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::cache::{BoundedLyricsCache, CacheLookup, UserLyricsStore};
-use super::parsers::{LyricsFormatHint, parse_auto, parse_lrc_or_elrc, parse_plain};
+use super::cache::{BoundedLyricsCache, CACHE_SCHEMA_VERSION, CacheLookup, UserLyricsStore};
+use super::parsers::{
+    LyricsFormatHint, parse_auto, parse_lrc_or_elrc, parse_netease_lrc, parse_plain, parse_yrc,
+};
 use super::{
     DuetSide, LyricLine, LyricSyllable, LyricWord, LyricsSource, SyncedLyrics, TimingPrecision,
     VocalRole, load_local_sidecar_lyrics,
@@ -28,15 +33,39 @@ use super::{
 
 /// Default LRCLIB public REST endpoint.
 pub const DEFAULT_LRCLIB_API: &str = "https://lrclib.net/api";
+/// Default NetEase Cloud Music token-free public API origin.
+pub const DEFAULT_NETEASE_API: &str = "https://music.163.com";
+/// Strict upper bound on duration mismatch between playing track and candidate lyrics (5 seconds).
+pub const STRICT_MAX_DURATION_TOLERANCE_SECS: u32 = 5;
 /// Descriptive client User-Agent requested by LRCLIB API guidelines.
 pub const LYRICS_USER_AGENT: &str =
     concat!("Spotifast/", env!("CARGO_PKG_VERSION"), " (https://spotifast.rocks)");
 /// Per-request HTTP timeout for third-party lyrics lookups.
 const PROVIDER_HTTP_TIMEOUT: Duration = Duration::from_secs(6);
+/// Per-request HTTP timeout for NetEase Cloud Music lookups.
+const NETEASE_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Minimum polite interval between outbound NetEase requests on non-loopback hosts.
+const NETEASE_MIN_INTERVAL: Duration = Duration::from_millis(350);
+/// Hard cap on NetEase search requests per track lookup.
+const MAX_NETEASE_SEARCH_REQUESTS: usize = 2;
+/// Hard cap on NetEase lyric detail fetches per track lookup.
+const MAX_NETEASE_LYRIC_FETCHES: usize = 2;
 /// Hard upper bound on a single third-party HTTP response body (512 KiB).
 const MAX_PROVIDER_BODY_BYTES: usize = 512 * 1024;
+/// Maximum number of validated HTTPS redirects followed per provider request.
+const MAX_PROVIDER_REDIRECTS: usize = 3;
 /// Maximum Retry-After we will politely wait during a single track lookup.
 const MAX_POLITE_RETRY_WAIT: Duration = Duration::from_secs(3);
+/// Upper bound on recorded per-origin LRCLIB cooldown duration (5 minutes).
+const MAX_RECORDED_COOLDOWN_SECS: u64 = 300;
+/// Default cooldown when a server sends an unparseable HTTP-date Retry-After.
+const DEFAULT_HTTP_DATE_COOLDOWN: Duration = Duration::from_secs(60);
+/// Bound on the per-endpoint cooldown map so memory stays constant.
+const MAX_COOLDOWN_ENTRIES: usize = 32;
+/// Timeout for non-blocking async DNS validation on custom endpoints and redirects.
+const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+/// Current provider config migration version (v2 adds NetEase to default enabled providers).
+const CURRENT_PROVIDER_CONFIG_VERSION: u32 = 2;
 
 /// Supported lyrics providers in Spotifast's unified resolver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,6 +75,7 @@ pub enum LyricsProviderKind {
     LocalFiles,
     SpotifySession,
     Lrclib,
+    Netease,
     CustomLrclib,
 }
 
@@ -56,6 +86,7 @@ impl LyricsProviderKind {
             Self::LocalFiles => "Local Files & Tags",
             Self::SpotifySession => "Spotify Session",
             Self::Lrclib => "LRCLIB (lrclib.net)",
+            Self::Netease => "NetEase Cloud Music",
             Self::CustomLrclib => "Custom LRCLIB Server",
         }
     }
@@ -66,6 +97,7 @@ impl LyricsProviderKind {
             Self::LocalFiles => "Local Audio File / Sidecar",
             Self::SpotifySession => "Spotify (Authorized Session)",
             Self::Lrclib => "LRCLIB Community Database (lrclib.net)",
+            Self::Netease => "NetEase Cloud Music (Public Lyrics API)",
             Self::CustomLrclib => "User-Configured LRCLIB Endpoint",
         }
     }
@@ -76,6 +108,7 @@ impl LyricsProviderKind {
             Self::LocalFiles => LyricsSource::LocalSidecarFile,
             Self::SpotifySession => LyricsSource::SpotifySession,
             Self::Lrclib => LyricsSource::Lrclib,
+            Self::Netease => LyricsSource::Netease,
             Self::CustomLrclib => LyricsSource::CustomLrclib,
         }
     }
@@ -86,6 +119,7 @@ impl LyricsProviderKind {
             Self::LocalFiles,
             Self::SpotifySession,
             Self::Lrclib,
+            Self::Netease,
         ]
     }
 
@@ -95,6 +129,7 @@ impl LyricsProviderKind {
             Self::LocalFiles,
             Self::SpotifySession,
             Self::Lrclib,
+            Self::Netease,
             Self::CustomLrclib,
         ]
     }
@@ -113,12 +148,15 @@ pub struct LyricsProviderConfig {
     /// When `true`, if an earlier provider returns only Plain or Line-synced lyrics, continue
     /// checking subsequent enabled providers in case one offers authentic Word/Syllable timing.
     pub prefer_authentic_word_sync: bool,
-    /// Preferred duration match tolerance in seconds (`2..=60`).
+    /// Strict duration match tolerance in seconds (`1..=5`, default `5`).
     pub duration_tolerance_secs: u32,
     /// Optional user folder containing local `.ttml` / `.elrc` / `.lrc` / `.txt` files.
     pub local_lyrics_dir: Option<PathBuf>,
     /// Optional HTTPS-only LRCLIB-compatible custom endpoint (disabled unless CustomLrclib is enabled).
     pub custom_lrclib_url: Option<String>,
+    /// Internal schema version for one-time non-destructive defaults migration.
+    #[serde(default)]
+    pub config_version: u32,
 }
 
 impl Default for LyricsProviderConfig {
@@ -128,18 +166,42 @@ impl Default for LyricsProviderConfig {
             provider_order: LyricsProviderKind::default_priority(),
             enabled_providers: LyricsProviderKind::default_priority(),
             prefer_authentic_word_sync: true,
-            duration_tolerance_secs: 12,
+            duration_tolerance_secs: STRICT_MAX_DURATION_TOLERANCE_SECS,
             local_lyrics_dir: None,
             custom_lrclib_url: None,
+            config_version: CURRENT_PROVIDER_CONFIG_VERSION,
         }
     }
 }
 
 impl LyricsProviderConfig {
     pub fn sanitize(&mut self) {
-        self.duration_tolerance_secs = self.duration_tolerance_secs.clamp(2, 60);
+        self.duration_tolerance_secs = self
+            .duration_tolerance_secs
+            .clamp(1, STRICT_MAX_DURATION_TOLERANCE_SECS);
         if self.provider_order.is_empty() {
             self.provider_order = LyricsProviderKind::default_priority();
+        }
+        // One-time migration from pre-NetEase configs: enable NetEase once without
+        // overriding a user's subsequent explicit toggle.
+        if self.config_version < CURRENT_PROVIDER_CONFIG_VERSION {
+            if !self.enabled_providers.contains(&LyricsProviderKind::Netease)
+                && self.enabled_providers.contains(&LyricsProviderKind::Lrclib)
+            {
+                self.enabled_providers.push(LyricsProviderKind::Netease);
+            }
+            if !self.provider_order.contains(&LyricsProviderKind::Netease) {
+                if let Some(pos) = self
+                    .provider_order
+                    .iter()
+                    .position(|&p| p == LyricsProviderKind::CustomLrclib)
+                {
+                    self.provider_order.insert(pos, LyricsProviderKind::Netease);
+                } else {
+                    self.provider_order.push(LyricsProviderKind::Netease);
+                }
+            }
+            self.config_version = CURRENT_PROVIDER_CONFIG_VERSION;
         }
         // Deduplicate while preserving order
         let mut seen = Vec::new();
@@ -285,6 +347,8 @@ pub fn build_lyrics_http_client() -> Result<reqwest::Client, String> {
 
 /// Builds a token-free HTTP client for third-party lyrics providers following Spotifast's
 /// configured proxy policy (`Off`, `System`, `HTTP`, `SOCKS5`, failing closed on `Invalid`).
+/// Automatic redirects are disabled on the client so every redirect hop is explicitly
+/// validated (HTTPS-only, public host/IP, non-blocking async DNS) before following.
 /// Never carries Spotify OAuth headers, cookies, or session credentials.
 pub fn build_lyrics_http_client_with_proxy(
     proxy: &crate::settings::ProxyConfig,
@@ -292,7 +356,7 @@ pub fn build_lyrics_http_client_with_proxy(
     crate::http::apply_proxy(crate::http::plain_builder(), proxy)?
         .user_agent(LYRICS_USER_AGENT)
         .timeout(PROVIDER_HTTP_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("failed to build lyrics HTTP client: {}", e.without_url()))
 }
@@ -530,44 +594,599 @@ pub fn is_instrumental_lyrics(lyrics: &SyncedLyrics) -> bool {
     false
 }
 
-/// Normalizes track titles for metadata comparison (strips remaster/feat/edition suffixes).
-pub fn normalize_title(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
-    for sep in [" - ", " (", " ["] {
-        if let Some((head, tail)) = s.split_once(sep) {
-            let low = tail.to_ascii_lowercase();
-            if low.contains("remaster")
-                || low.contains("feat.")
-                || low.contains("ft.")
-                || low.contains("radio edit")
-                || low.contains("deluxe")
-                || low.contains("bonus")
-                || low.contains("version")
-            {
-                s = head.trim().to_string();
+/// Arrangement/timing version qualifier that distinguishes recordings of the same song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VersionKind {
+    Remix,
+    Slowed,
+    SpedUp,
+    Nightcore,
+    Live,
+    Acoustic,
+    Extended,
+    RadioEdit,
+    Instrumental,
+    Demo,
+    Karaoke,
+}
+
+/// Structured decomposition of a track title into its base title, version qualifiers,
+/// specific remix identifiers, and any featured artists embedded in the title.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackVersionProfile {
+    pub base_title: String,
+    pub kinds: BTreeSet<VersionKind>,
+    pub remix_tokens: BTreeSet<String>,
+    pub featured_artists: Vec<String>,
+}
+
+/// Extracts base title, version qualifiers (`Remix`, `Slowed`, `SpedUp`, `Nightcore`,
+/// `Live`, `Acoustic`, `Extended`, `RadioEdit`, `Instrumental`, `Demo`, `Karaoke`),
+/// specific remix identity tokens (e.g. `"It's Different Remix"` -> `{"its", "different"}`),
+/// and featured artists from a track title.
+pub fn extract_version_profile(raw_title: &str) -> TrackVersionProfile {
+    let cleaned_input: String = raw_title
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
+        .collect();
+    let trimmed = cleaned_input.trim();
+    if trimmed.is_empty() {
+        return TrackVersionProfile::default();
+    }
+
+    let mut kinds = BTreeSet::new();
+    let mut remix_tokens = BTreeSet::new();
+    let mut featured_artists = Vec::new();
+
+    // 1. Extract and classify bracketed/parenthetical segments `(...)`, `[...]`, `（...）`, `【...】`.
+    let mut without_brackets = String::with_capacity(trimmed.len());
+    let mut rest = trimmed;
+    while let Some((open_idx, open_ch, close_ch)) = find_first_bracket(rest) {
+        let after_open = &rest[open_idx + open_ch.len_utf8()..];
+        let Some(close_rel) = after_open.find(close_ch) else {
+            break;
+        };
+        let inner = after_open[..close_rel].trim();
+        let mut seg_kinds = BTreeSet::new();
+        let mut seg_remix = BTreeSet::new();
+        let mut seg_feat = Vec::new();
+        let is_noise_or_version =
+            classify_segment(inner, &mut seg_kinds, &mut seg_remix, &mut seg_feat);
+        if is_noise_or_version {
+            without_brackets.push_str(rest[..open_idx].trim_end());
+            without_brackets.push(' ');
+            kinds.extend(seg_kinds);
+            remix_tokens.extend(seg_remix);
+            featured_artists.extend(seg_feat);
+        } else {
+            without_brackets
+                .push_str(&rest[..open_idx + open_ch.len_utf8() + close_rel + close_ch.len_utf8()]);
+        }
+        rest = &after_open[close_rel + close_ch.len_utf8()..];
+    }
+    without_brackets.push_str(rest);
+
+    // 2. Iteratively peel trailing dash-separated version/noise segments (` - `, ` — `, ` – `).
+    let mut working = without_brackets.trim().to_string();
+    loop {
+        let Some((dash_idx, dash_len)) = rfind_title_dash(&working) else {
+            break;
+        };
+        let head = working[..dash_idx].trim();
+        let tail = working[dash_idx + dash_len..].trim();
+        if head.is_empty() || tail.is_empty() {
+            break;
+        }
+        let mut seg_kinds = BTreeSet::new();
+        let mut seg_remix = BTreeSet::new();
+        let mut seg_feat = Vec::new();
+        if classify_segment(tail, &mut seg_kinds, &mut seg_remix, &mut seg_feat) {
+            kinds.extend(seg_kinds);
+            remix_tokens.extend(seg_remix);
+            featured_artists.extend(seg_feat);
+            working = head.to_string();
+        } else {
+            break;
+        }
+    }
+
+    // 3. Strip trailing unbracketed `feat. X` / `ft. X` / `featuring X`.
+    if let Some((head, feat_tail)) = split_inline_feat(&working) {
+        for a in split_artist_names(feat_tail) {
+            if !a.is_empty() && !featured_artists.contains(&a) {
+                featured_artists.push(a);
+            }
+        }
+        working = head.trim().to_string();
+    }
+
+    // 4. Detect explicit trailing unbracketed version suffixes (e.g. "song slowed",
+    //    "song sped up", "song nightcore", "song radio edit") when preceded by a base title.
+    let mut norm_words: Vec<String> = normalize_alnum(&working)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if norm_words.len() >= 2 {
+        peel_trailing_version_words(&mut norm_words, &mut kinds);
+    }
+
+    let mut base_title = norm_words.join(" ");
+    if base_title.is_empty() {
+        // Song literally named e.g. "Acoustic" or "(Remix)" — keep original normalized title.
+        base_title = normalize_alnum(trimmed);
+        kinds.clear();
+        remix_tokens.clear();
+    }
+
+    TrackVersionProfile {
+        base_title,
+        kinds,
+        remix_tokens,
+        featured_artists,
+    }
+}
+
+fn find_first_bracket(s: &str) -> Option<(usize, char, char)> {
+    let mut best: Option<(usize, char, char)> = None;
+    for (open, close) in [('(', ')'), ('[', ']'), ('（', '）'), ('【', '】')] {
+        if let Some(idx) = s.find(open)
+            && best.is_none_or(|(b, _, _)| idx < b)
+        {
+            best = Some((idx, open, close));
+        }
+    }
+    best
+}
+
+fn rfind_title_dash(s: &str) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for sep in [" - ", " — ", " – ", " ― ", " -", "- "] {
+        // Prefer spaced dashes; only accept asymmetric spaced dashes for em/en-dash or trailing version tags.
+        if (sep == " -" || sep == "- ") && !s.contains(" - ") {
+            continue;
+        }
+        if let Some(idx) = s.rfind(sep)
+            && best.is_none_or(|(b, _)| idx > b)
+        {
+            best = Some((idx, sep.len()));
+        }
+    }
+    for sep in ["—", "–"] {
+        if let Some(idx) = s.rfind(sep)
+            && best.is_none_or(|(b, _)| idx > b)
+        {
+            best = Some((idx, sep.len()));
+        }
+    }
+    best
+}
+
+fn split_inline_feat(s: &str) -> Option<(&str, &str)> {
+    let lower = s.to_ascii_lowercase();
+    for marker in [" feat. ", " feat ", " ft. ", " ft ", " featuring "] {
+        if let Some(idx) = lower.find(marker)
+            && idx > 0
+            && s.is_char_boundary(idx)
+            && s.is_char_boundary(idx + marker.len())
+        {
+            return Some((&s[..idx], &s[idx + marker.len()..]));
+        }
+    }
+    None
+}
+
+fn has_word_seq(words: &[String], seq: &[&str]) -> bool {
+    if seq.is_empty() || words.len() < seq.len() {
+        return false;
+    }
+    words
+        .windows(seq.len())
+        .any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
+}
+
+fn classify_segment(
+    segment: &str,
+    kinds: &mut BTreeSet<VersionKind>,
+    remix_tokens: &mut BTreeSet<String>,
+    featured_artists: &mut Vec<String>,
+) -> bool {
+    let seg_norm = normalize_alnum(segment);
+    let words: Vec<String> = seg_norm.split_whitespace().map(str::to_string).collect();
+    if words.is_empty() {
+        return false;
+    }
+
+    // Featured artist segment: `(feat. X)`, `(ft. X)`, `(featuring X)`, `(with X)`
+    if matches!(
+        words[0].as_str(),
+        "feat" | "ft" | "featuring" | "with"
+    ) {
+        let rest_raw = segment
+            .trim()
+            .split_once(|c: char| c.is_whitespace() || c == '.')
+            .map(|(_, tail)| tail.trim().trim_start_matches('.').trim())
+            .unwrap_or("");
+        for a in split_artist_names(rest_raw) {
+            if !a.is_empty() && !featured_artists.contains(&a) {
+                featured_artists.push(a);
+            }
+        }
+        return true;
+    }
+
+    let mut matched_version = false;
+
+    // Remix / Rework / Bootleg / Club/VIP/Dub mix
+    let is_remix = has_word_seq(&words, &["remix"])
+        || has_word_seq(&words, &["rmx"])
+        || has_word_seq(&words, &["rework"])
+        || has_word_seq(&words, &["bootleg"])
+        || has_word_seq(&words, &["mashup"])
+        || has_word_seq(&words, &["flip"])
+        || has_word_seq(&words, &["vip", "mix"])
+        || has_word_seq(&words, &["club", "mix"])
+        || has_word_seq(&words, &["dub", "mix"]);
+    if is_remix {
+        kinds.insert(VersionKind::Remix);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["slowed"])
+        || has_word_seq(&words, &["slow", "down"])
+        || has_word_seq(&words, &["chopped", "and", "screwed"])
+        || has_word_seq(&words, &["chopped", "screwed"])
+        || has_word_seq(&words, &["super", "slowed"])
+    {
+        kinds.insert(VersionKind::Slowed);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["sped", "up"])
+        || has_word_seq(&words, &["speed", "up"])
+        || has_word_seq(&words, &["spedup"])
+        || has_word_seq(&words, &["speedup"])
+        || has_word_seq(&words, &["fast", "version"])
+        || has_word_seq(&words, &["accelerated"])
+    {
+        kinds.insert(VersionKind::SpedUp);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["nightcore"]) {
+        kinds.insert(VersionKind::Nightcore);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["live"])
+        || has_word_seq(&words, &["unplugged"])
+        || has_word_seq(&words, &["concert"])
+        || has_word_seq(&words, &["tiny", "desk"])
+    {
+        kinds.insert(VersionKind::Live);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["acoustic"])
+        || has_word_seq(&words, &["stripped"])
+        || has_word_seq(&words, &["piano", "version"])
+        || has_word_seq(&words, &["guitar", "version"])
+    {
+        kinds.insert(VersionKind::Acoustic);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["extended"])
+        || has_word_seq(&words, &["full", "length"])
+        || has_word_seq(&words, &["12", "inch"])
+    {
+        kinds.insert(VersionKind::Extended);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["radio", "edit"])
+        || has_word_seq(&words, &["radio", "mix"])
+        || has_word_seq(&words, &["radio", "version"])
+        || has_word_seq(&words, &["short", "edit"])
+    {
+        kinds.insert(VersionKind::RadioEdit);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["instrumental"]) || words.iter().any(|w| w == "inst") {
+        kinds.insert(VersionKind::Instrumental);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["demo"]) || has_word_seq(&words, &["rough", "mix"]) {
+        kinds.insert(VersionKind::Demo);
+        matched_version = true;
+    }
+
+    if has_word_seq(&words, &["karaoke"])
+        || has_word_seq(&words, &["off", "vocal"])
+        || has_word_seq(&words, &["minus", "one"])
+    {
+        kinds.insert(VersionKind::Karaoke);
+        matched_version = true;
+    }
+
+    if is_remix {
+        const GENERIC_REMIX_WORDS: &[&str] = &[
+            "remix",
+            "rmx",
+            "rework",
+            "bootleg",
+            "mashup",
+            "flip",
+            "mix",
+            "edit",
+            "version",
+            "ver",
+            "official",
+            "audio",
+            "video",
+            "music",
+            "vip",
+            "club",
+            "dub",
+            "radio",
+            "extended",
+            "slowed",
+            "reverb",
+            "sped",
+            "speed",
+            "up",
+            "down",
+            "nightcore",
+            "live",
+            "acoustic",
+            "stripped",
+            "instrumental",
+            "inst",
+            "demo",
+            "karaoke",
+            "original",
+            "clean",
+            "explicit",
+            "remaster",
+            "remastered",
+            "deluxe",
+            "bonus",
+            "track",
+            "the",
+            "by",
+            "a",
+            "an",
+            "feat",
+            "ft",
+            "featuring",
+            "with",
+            "and",
+            "x",
+            "full",
+            "short",
+            "length",
+        ];
+        for w in &words {
+            let is_year = w.len() == 4 && w.chars().all(|c| c.is_ascii_digit());
+            if !is_year && !GENERIC_REMIX_WORDS.contains(&w.as_str()) {
+                remix_tokens.insert(w.clone());
             }
         }
     }
-    normalize_alnum(&s)
+
+    if matched_version {
+        return true;
+    }
+
+    // Edition / mastering noise (stripped from base title without changing version identity)
+    const EDITION_NOISE: &[&[&str]] = &[
+        &["remaster"],
+        &["remastered"],
+        &["deluxe"],
+        &["bonus"],
+        &["expanded"],
+        &["anniversary"],
+        &["explicit"],
+        &["clean"],
+        &["mono"],
+        &["stereo"],
+        &["album", "version"],
+        &["single", "version"],
+        &["original", "mix"],
+        &["original", "version"],
+        &["rerecorded"],
+        &["re", "recorded"],
+        &["official", "audio"],
+        &["official", "video"],
+    ];
+    EDITION_NOISE.iter().any(|seq| has_word_seq(&words, seq))
 }
 
-/// Normalizes artist names for metadata comparison.
+fn peel_trailing_version_words(words: &mut Vec<String>, kinds: &mut BTreeSet<VersionKind>) {
+    loop {
+        let len = words.len();
+        if len < 2 {
+            break;
+        }
+        if len >= 4
+            && words[len - 3] == "slowed"
+            && words[len - 2] == "and"
+            && words[len - 1] == "reverb"
+        {
+            words.truncate(len - 3);
+            kinds.insert(VersionKind::Slowed);
+            continue;
+        }
+        if len >= 3 && words[len - 2] == "slowed" && words[len - 1] == "reverb" {
+            words.truncate(len - 2);
+            kinds.insert(VersionKind::Slowed);
+            continue;
+        }
+        if len >= 3 && words[len - 2] == "slowed" && words[len - 1] == "down" {
+            words.truncate(len - 2);
+            kinds.insert(VersionKind::Slowed);
+            continue;
+        }
+        if len >= 3
+            && (words[len - 2] == "sped" || words[len - 2] == "speed")
+            && words[len - 1] == "up"
+        {
+            words.truncate(len - 2);
+            kinds.insert(VersionKind::SpedUp);
+            continue;
+        }
+        if len >= 3 && words[len - 2] == "radio" && words[len - 1] == "edit" {
+            words.truncate(len - 2);
+            kinds.insert(VersionKind::RadioEdit);
+            continue;
+        }
+        if len >= 3
+            && words[len - 2] == "extended"
+            && (words[len - 1] == "mix" || words[len - 1] == "version")
+        {
+            words.truncate(len - 2);
+            kinds.insert(VersionKind::Extended);
+            continue;
+        }
+        match words[len - 1].as_str() {
+            "slowed" => {
+                words.pop();
+                kinds.insert(VersionKind::Slowed);
+            }
+            "spedup" | "speedup" => {
+                words.pop();
+                kinds.insert(VersionKind::SpedUp);
+            }
+            "nightcore" => {
+                words.pop();
+                kinds.insert(VersionKind::Nightcore);
+            }
+            "remix" | "rmx" => {
+                words.pop();
+                kinds.insert(VersionKind::Remix);
+            }
+            "acoustic" => {
+                words.pop();
+                kinds.insert(VersionKind::Acoustic);
+            }
+            "instrumental" => {
+                words.pop();
+                kinds.insert(VersionKind::Instrumental);
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Normalizes track titles to their base title for comparison.
+pub fn normalize_title(raw: &str) -> String {
+    extract_version_profile(raw).base_title
+}
+
+/// Returns the primary (first) artist string before collaboration separators, preserving
+/// original casing for API query parameters (e.g. LRCLIB step-2 `/get` without `album_name`).
+pub fn primary_artist(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let head = split_inline_feat(trimmed).map(|(h, _)| h).unwrap_or(trimmed);
+    let mut best = head;
+    for sep in [",", ";", " & ", " / ", "/", "、", " × ", " x "] {
+        if let Some((before, _)) = best.split_once(sep)
+            && !before.trim().is_empty()
+        {
+            best = before.trim();
+        }
+    }
+    best.trim().to_string()
+}
+
+/// Normalizes the primary artist name for metadata comparison.
 pub fn normalize_artist(raw: &str) -> String {
-    let primary = raw
-        .split([',', '&', ';'])
-        .next()
-        .unwrap_or(raw)
-        .trim();
-    normalize_alnum(primary)
+    normalize_alnum(&primary_artist(raw))
+}
+
+fn split_artist_names(raw: &str) -> Vec<String> {
+    let mut parts = vec![raw.to_string()];
+    for sep in [
+        ",",
+        ";",
+        " & ",
+        " / ",
+        "/",
+        "、",
+        " × ",
+        " x ",
+        " feat. ",
+        " feat ",
+        " ft. ",
+        " ft ",
+        " featuring ",
+        " with ",
+    ] {
+        let mut next = Vec::new();
+        for p in parts {
+            // Case-insensitive split for word separators
+            let low = p.to_ascii_lowercase();
+            let mut from = 0;
+            while let Some(rel) = low[from..].find(sep) {
+                let idx = from + rel;
+                if p.is_char_boundary(idx) && p.is_char_boundary(idx + sep.len()) {
+                    next.push(p[from..idx].to_string());
+                    from = idx + sep.len();
+                } else {
+                    break;
+                }
+            }
+            next.push(p[from..].to_string());
+        }
+        parts = next;
+    }
+    let mut out = Vec::new();
+    for p in parts {
+        let norm = normalize_alnum(&p);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn fold_diacritic(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ž' | 'ź' | 'ż' => 'z',
+        'š' | 'ś' | 'ŝ' | 'ş' => 's',
+        'ё' => 'е',
+        'й' => 'и',
+        other => other,
+    }
 }
 
 fn normalize_alnum(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut last_space = true;
     for ch in s.chars() {
+        // Collapse intra-word apostrophes (`It's` -> `its`) so punctuation variants match.
+        if matches!(ch, '\'' | '’' | '`') {
+            continue;
+        }
         if ch.is_alphanumeric() {
             for lc in ch.to_lowercase() {
-                out.push(lc);
+                out.push(fold_diacritic(lc));
             }
             last_space = false;
         } else if !last_space {
@@ -578,71 +1197,245 @@ fn normalize_alnum(s: &str) -> String {
     out.trim().to_string()
 }
 
-/// Scores an LRCLIB candidate record against `query` using metadata, duration tolerance,
-/// and authentic timing granularity. Returns `None` if candidate exceeds max duration drift
-/// or fails basic title/artist matching.
+fn artist_tokens(artists: &[String]) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for a in artists {
+        for tok in a.split_whitespace() {
+            if !tok.is_empty() {
+                set.insert(tok.to_string());
+            }
+        }
+    }
+    set
+}
+
+fn whole_word_contains(haystack: &str, needle: &str) -> bool {
+    if needle.chars().count() < 4 {
+        return false;
+    }
+    let h_words: Vec<&str> = haystack.split_whitespace().collect();
+    let n_words: Vec<&str> = needle.split_whitespace().collect();
+    if n_words.is_empty() || h_words.len() < n_words.len() {
+        return false;
+    }
+    h_words
+        .windows(n_words.len())
+        .any(|w| w == n_words.as_slice())
+}
+
+fn versions_compatible(
+    q_prof: &TrackVersionProfile,
+    c_prof: &TrackVersionProfile,
+    q_artist_tokens: &BTreeSet<String>,
+    c_artist_tokens: &BTreeSet<String>,
+) -> bool {
+    // Version qualifiers (Remix, Slowed, SpedUp, Nightcore, Live, Acoustic, Extended,
+    // RadioEdit, Instrumental, Demo, Karaoke) must match strictly and symmetrically.
+    if q_prof.kinds != c_prof.kinds {
+        return false;
+    }
+    if q_prof.kinds.contains(&VersionKind::Remix) {
+        let q_rem = &q_prof.remix_tokens;
+        let c_rem = &c_prof.remix_tokens;
+        match (q_rem.is_empty(), c_rem.is_empty()) {
+            (true, true) => {}
+            (false, false) => {
+                if q_rem != c_rem {
+                    // Allow subset only when the extra tokens appear in the other side's artist credits.
+                    let q_in_c = q_rem
+                        .iter()
+                        .all(|t| c_rem.contains(t) || c_artist_tokens.contains(t));
+                    let c_in_q = c_rem
+                        .iter()
+                        .all(|t| q_rem.contains(t) || q_artist_tokens.contains(t));
+                    if !(q_in_c && c_in_q) {
+                        return false;
+                    }
+                }
+            }
+            (false, true) => {
+                // Query names a specific remixer, candidate only says generic "Remix":
+                // accept ONLY if the remixer tokens appear in candidate's artist list.
+                if !q_rem.iter().all(|t| c_artist_tokens.contains(t)) {
+                    return false;
+                }
+            }
+            (true, false) => {
+                // Candidate names a specific remixer, query only says generic "Remix":
+                // accept ONLY if the remixer tokens appear in query's artist list.
+                if !c_rem.iter().all(|t| q_artist_tokens.contains(t)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Shared strict matcher used by LRCLIB (`/get` step 1, `/get` step 2, `/search`)
+/// and NetEase Cloud Music search candidates.
+///
+/// Enforces:
+/// - Exact/high-overlap base title matching
+/// - Strict version & specific remix identity checking
+/// - Primary/multi-artist verification
+/// - Strict `<= 5s` duration tolerance (clamped by `STRICT_MAX_DURATION_TOLERANCE_SECS`)
+fn score_track_candidate(
+    cand_title: &str,
+    cand_artist: &str,
+    cand_album: Option<&str>,
+    cand_duration_ms: Option<i64>,
+    query: &crate::lyrics::Query,
+    tolerance_secs: u32,
+    extra_version_hints: &[String],
+) -> Option<(i32, Option<i32>)> {
+    let q_prof = extract_version_profile(&query.title);
+    let mut c_prof = extract_version_profile(cand_title);
+
+    // Fold version-bearing alias strings (common on NetEase, e.g. `alias: ["It's Different Remix"]`)
+    // into candidate's version profile without corrupting `base_title` with marketing text.
+    for hint in extra_version_hints {
+        let mut hint_kinds = BTreeSet::new();
+        let mut hint_remix = BTreeSet::new();
+        let mut hint_feat = Vec::new();
+        if classify_segment(hint, &mut hint_kinds, &mut hint_remix, &mut hint_feat)
+            && !hint_kinds.is_empty()
+        {
+            c_prof.kinds.extend(hint_kinds);
+            c_prof.remix_tokens.extend(hint_remix);
+            c_prof.featured_artists.extend(hint_feat);
+        }
+    }
+
+    if q_prof.base_title.is_empty() || c_prof.base_title.is_empty() {
+        return None;
+    }
+
+    // 1. Base title matching (strict; avoids false substring matches like "week" in "fashion week")
+    let mut score = 0i32;
+    if c_prof.base_title == q_prof.base_title {
+        score += 120;
+    } else {
+        let q_words: BTreeSet<&str> = q_prof.base_title.split_whitespace().collect();
+        let c_words: BTreeSet<&str> = c_prof.base_title.split_whitespace().collect();
+        if !q_words.is_empty() && q_words == c_words {
+            score += 105;
+        } else {
+            let shared = q_words.intersection(&c_words).count();
+            let min_len = q_words.len().min(c_words.len());
+            let max_len = q_words.len().max(c_words.len());
+            if min_len >= 2 && shared == min_len && shared * 4 >= max_len * 3 {
+                score += 65;
+            } else {
+                return None;
+            }
+        }
+    }
+
+    // 2. Artist matching (supports multi-artist credits & featured artists while verifying primary)
+    let mut q_artists = split_artist_names(&query.artist);
+    for fa in &q_prof.featured_artists {
+        if !q_artists.contains(fa) {
+            q_artists.push(fa.clone());
+        }
+    }
+    let mut c_artists = split_artist_names(cand_artist);
+    for fa in &c_prof.featured_artists {
+        if !c_artists.contains(fa) {
+            c_artists.push(fa.clone());
+        }
+    }
+
+    let q_art_toks = artist_tokens(&q_artists);
+    let c_art_toks = artist_tokens(&c_artists);
+
+    // 3. Strict version & specific remix compatibility check
+    if !versions_compatible(&q_prof, &c_prof, &q_art_toks, &c_art_toks) {
+        return None;
+    }
+    if !q_prof.kinds.is_empty() {
+        score += 35;
+    }
+
+    if !q_artists.is_empty() && !c_artists.is_empty() {
+        let q_primary = &q_artists[0];
+        let c_primary = &c_artists[0];
+        if c_primary == q_primary {
+            score += 100;
+        } else if c_artists.iter().any(|a| a == q_primary)
+            || q_artists.iter().any(|a| a == c_primary)
+        {
+            score += 90;
+        } else if whole_word_contains(c_primary, q_primary)
+            || whole_word_contains(q_primary, c_primary)
+        {
+            score += 55;
+        } else {
+            return None;
+        }
+    } else if !q_artists.is_empty() {
+        return None;
+    }
+
+    // 4. Optional album bonus
+    let q_album = normalize_alnum(&query.album);
+    if !q_album.is_empty()
+        && let Some(c_alb) = cand_album
+        && normalize_alnum(c_alb) == q_album
+    {
+        score += 25;
+    }
+
+    // 5. Strict duration check (clamped strictly to <= 5s)
+    let mut duration_delta_ms = None;
+    if query.duration_ms > 0 {
+        let max_drift_ms =
+            i64::from(tolerance_secs.clamp(1, STRICT_MAX_DURATION_TOLERANCE_SECS)) * 1000;
+        match cand_duration_ms.filter(|&ms| ms > 0) {
+            Some(rec_ms) => {
+                let delta_ms = (rec_ms - i64::from(query.duration_ms)).abs();
+                if delta_ms > max_drift_ms {
+                    return None;
+                }
+                duration_delta_ms = Some((rec_ms - i64::from(query.duration_ms)) as i32);
+                score += 80 - ((delta_ms / 100) as i32).min(50);
+            }
+            None => {
+                // Non-original versions (remix/slowed/sped up/extended/radio edit/live)
+                // require a verifiable duration so wrong arrangements never slip through.
+                if !q_prof.kinds.is_empty() {
+                    return None;
+                }
+                score -= 25;
+            }
+        }
+    }
+
+    Some((score, duration_delta_ms))
+}
+
+/// Scores an LRCLIB candidate record against `query` using strict base-title, artist,
+/// version/remix, `<= 5s` duration tolerance, and authentic timing granularity checks.
+/// Returns `None` if the candidate fails any metadata, version, or duration check.
 pub fn score_candidate_match(
     record: &LrclibRecord,
     query: &crate::lyrics::Query,
     tolerance_secs: u32,
 ) -> Option<(i32, Option<i32>)> {
-    let q_title = normalize_title(&query.title);
-    let q_artist = normalize_artist(&query.artist);
-    let r_title = normalize_title(&record.track_name);
-    let r_artist = normalize_artist(&record.artist_name);
-    if q_title.is_empty() || r_title.is_empty() {
-        return None;
-    }
+    let rec_ms = record
+        .duration
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| (d * 1000.0).round() as i64);
 
-    let mut score = 0i32;
-    if r_title == q_title {
-        score += 120;
-    } else if r_title.contains(&q_title) || q_title.contains(&r_title) {
-        score += 65;
-    } else {
-        return None;
-    }
-
-    if !q_artist.is_empty() && !r_artist.is_empty() {
-        if r_artist == q_artist {
-            score += 100;
-        } else if r_artist.contains(&q_artist) || q_artist.contains(&r_artist) {
-            score += 55;
-        } else {
-            return None;
-        }
-    }
-
-    let q_album = normalize_alnum(&query.album);
-    if !q_album.is_empty()
-        && let Some(r_alb) = record.album_name.as_deref()
-        && normalize_alnum(r_alb) == q_album
-    {
-        score += 25;
-    }
-
-    let mut duration_delta_ms = None;
-    if query.duration_ms > 0
-        && let Some(rec_secs) = record.duration
-        && rec_secs.is_finite()
-        && rec_secs > 0.0
-    {
-        let rec_ms = (rec_secs * 1000.0).round() as i64;
-        let delta_ms = (rec_ms - i64::from(query.duration_ms)).abs();
-        let max_drift_ms = i64::from(tolerance_secs.max(2)) * 1000;
-        let hard_cap_ms = (max_drift_ms * 2).max(30_000);
-        if delta_ms > hard_cap_ms {
-            return None;
-        }
-        duration_delta_ms = Some((rec_ms - i64::from(query.duration_ms)) as i32);
-        if delta_ms <= 2_000 {
-            score += 80;
-        } else if delta_ms <= max_drift_ms {
-            score += 50 - ((delta_ms / 1000) as i32 * 2);
-        } else {
-            score -= ((delta_ms - max_drift_ms) / 1000) as i32 * 3;
-        }
-    }
+    let (mut score, duration_delta_ms) = score_track_candidate(
+        &record.track_name,
+        &record.artist_name,
+        record.album_name.as_deref(),
+        rec_ms,
+        query,
+        tolerance_secs,
+        &[],
+    )?;
 
     // Prefer authentic word/syllable sync > line sync > instrumental > plain text
     if let Some(synced) = record.synced_lyrics.as_deref()
@@ -668,84 +1461,319 @@ pub fn score_candidate_match(
     Some((score, duration_delta_ms))
 }
 
-/// Validates a custom user-configured LRCLIB-compatible base URL (HTTPS-only; blocks
-/// private/loopback/link-local both syntactically and via DNS resolution unless running
-/// inside `#[cfg(test)]` local mock server).
+/// Validates a custom user-configured LRCLIB-compatible base URL syntactically without
+/// performing any blocking DNS lookup (safe to call from any thread).
+///
+/// Enforces HTTPS on standard port 443, forbids embedded credentials, blocks local/private/
+/// link-local/Spotify hosts and non-public IP literals. Async network execution MUST also
+/// run `validate_custom_lrclib_url_async` to verify resolved IPs without blocking.
 pub fn validate_custom_lrclib_url(raw: &str, allow_local_test: bool) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("Custom LRCLIB URL is empty".into());
     }
-    if allow_local_test && trimmed.starts_with("http://127.0.0.1:") {
-        return Ok(trimmed.to_string());
-    }
-    if !trimmed.starts_with("https://") {
-        return Err("Custom LRCLIB endpoint must use https://".into());
-    }
     let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|e| format!("Invalid custom LRCLIB URL: {e}"))?;
+        .map_err(|_| "Invalid custom LRCLIB URL".to_string())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Custom LRCLIB URL must not embed credentials".into());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Custom LRCLIB URL must not include a query string or fragment".into());
+    }
+    if allow_local_test
+        && parsed.scheme() == "http"
+        && parsed.host_str() == Some("127.0.0.1")
+        && parsed.port().is_some()
+    {
+        return Ok(trimmed.to_string());
+    }
+    validate_external_https_url_syntax(&parsed, "Custom LRCLIB")?;
+    Ok(trimmed.to_string())
+}
+
+/// Asynchronously validates a custom user-configured LRCLIB-compatible base URL, performing
+/// both syntactic checks and non-blocking DNS resolution (`tokio::net::lookup_host`) to
+/// reject hostnames resolving to loopback, private, link-local, or other non-public IPs.
+pub async fn validate_custom_lrclib_url_async(
+    raw: &str,
+    allow_local_test: bool,
+) -> Result<String, String> {
+    let validated = validate_custom_lrclib_url(raw, allow_local_test)?;
+    if allow_local_test && validated.starts_with("http://127.0.0.1:") {
+        return Ok(validated);
+    }
+    let parsed = reqwest::Url::parse(&validated)
+        .map_err(|_| "Invalid custom LRCLIB URL".to_string())?;
+    let (host, port) = validate_external_https_url_syntax(&parsed, "Custom LRCLIB")?;
+    if host.parse::<std::net::IpAddr>().is_err() {
+        verify_host_public_dns_async(&host, port, "Custom lyrics").await?;
+    }
+    Ok(validated)
+}
+
+fn validate_external_https_url_syntax(
+    parsed: &reqwest::Url,
+    label: &str,
+) -> Result<(String, u16), String> {
+    if parsed.scheme() != "https" {
+        return Err(format!("{label} endpoint must use https://"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{label} URL must not embed credentials"));
+    }
     let port = parsed.port_or_known_default().unwrap_or(443);
     if port != 443 {
-        return Err(format!("Custom LRCLIB endpoint must use standard HTTPS port 443 (got {port})"));
+        return Err(format!(
+            "{label} endpoint must use standard HTTPS port 443 (got {port})"
+        ));
     }
-    let host = parsed
+    let raw_host = parsed
         .host_str()
         .unwrap_or("")
         .trim_matches(|c| c == '[' || c == ']')
         .to_ascii_lowercase();
+    let host = raw_host.trim_end_matches('.');
     if host.is_empty()
         || host == "localhost"
+        || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
-        || host.contains("spotify.com")
+        || host == "spotify.com"
+        || host.ends_with(".spotify.com")
     {
-        return Err(format!("Blocked custom lyrics host: {host}"));
+        return Err(format!("Blocked {label} host: {host}"));
     }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if !is_public_ip_addr(ip) {
-            return Err(format!("Custom lyrics host resolves to non-public IP: {ip}"));
-        }
-    } else if !allow_local_test
-        && let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && !is_public_ip_addr(ip)
     {
-        for addr in addrs {
-            if !is_public_ip_addr(addr.ip()) {
-                return Err(format!(
-                    "Custom lyrics host '{host}' resolved to non-public IP: {}",
-                    addr.ip()
-                ));
+        return Err(format!("{label} host resolves to non-public IP: {ip}"));
+    }
+    Ok((host.to_string(), port))
+}
+
+async fn verify_host_public_dns_async(
+    host: &str,
+    port: u16,
+    label: &str,
+) -> Result<(), String> {
+    verify_host_public_dns_with(host, port, label, |h, p| async move {
+        tokio::net::lookup_host((h.as_str(), p))
+            .await
+            .map(|iter| iter.collect::<Vec<_>>())
+    })
+    .await
+}
+
+async fn verify_host_public_dns_with<F, Fut>(
+    host: &str,
+    port: u16,
+    label: &str,
+    resolver: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    match tokio::time::timeout(DNS_CHECK_TIMEOUT, resolver(host.to_string(), port)).await {
+        Ok(Ok(addrs)) => {
+            for addr in addrs {
+                if !is_public_ip_addr(addr.ip()) {
+                    return Err(format!(
+                        "{label} host '{host}' resolved to non-public IP: {}",
+                        addr.ip()
+                    ));
+                }
             }
+            Ok(())
         }
+        Ok(Err(_)) => {
+            // Local DNS may be unavailable behind a remote-DNS proxy (e.g. SOCKS5);
+            // syntactic checks already rejected local/private literals and reserved suffixes,
+            // and direct connections fail safely if the host cannot be resolved.
+            Ok(())
+        }
+        Err(_) => Err(format!("{label} host '{host}' DNS validation timed out")),
     }
-    Ok(trimmed.to_string())
+}
+
+async fn validate_redirect_target_url_async(url: &reqwest::Url) -> Result<(), String> {
+    validate_redirect_target_url_with_resolver(url, |h, p| async move {
+        tokio::net::lookup_host((h.as_str(), p))
+            .await
+            .map(|iter| iter.collect::<Vec<_>>())
+    })
+    .await
+}
+
+async fn validate_redirect_target_url_with_resolver<F, Fut>(
+    url: &reqwest::Url,
+    resolver: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    let (host, port) = validate_external_https_url_syntax(url, "Redirect target")?;
+    if host.parse::<std::net::IpAddr>().is_err() {
+        verify_host_public_dns_with(&host, port, "Redirect target", resolver).await?;
+    }
+    Ok(())
 }
 
 fn is_public_ip_addr(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
-            !(v4.is_private()
+            let [a, b, c, _] = v4.octets();
+            !(a == 0
+                || v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
                 || v4.is_broadcast()
                 || v4.is_unspecified()
                 || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64))
+                || (a == 100 && (b & 0b1100_0000) == 64)
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 0 && c == 2)
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+                || a >= 240)
         }
         std::net::IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public_ip_addr(std::net::IpAddr::V4(v4));
             }
             let segs = v6.segments();
+            // RFC 6052 well-known NAT64 prefix 64:ff9b::/96 embeds IPv4 in low 32 bits.
+            if segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0
+            {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                return is_public_ip_addr(std::net::IpAddr::V4(v4));
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (segs[0] & 0xfe00) == 0xfc00
-                || (segs[0] & 0xffc0) == 0xfe80)
+                || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] & 0xffc0) == 0xfec0
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8))
         }
     }
+}
+
+/// Sends a GET request with bounded, SSRF-safe redirect following (HTTPS-only, public host/IP,
+/// non-blocking async DNS validation on every redirect hop). Never echoes URLs or query strings
+/// in error messages so secrets in custom endpoints cannot leak.
+async fn send_safe_lyrics_get(
+    http: &reqwest::Client,
+    url: &str,
+    params: &[(&str, &str)],
+    timeout: Option<Duration>,
+    netease_referer: bool,
+    provider_name: &str,
+) -> Result<reqwest::Response, String> {
+    let mut current_url = reqwest::Url::parse_with_params(url, params)
+        .map_err(|_| format!("{provider_name} request URL invalid"))?;
+
+    for hop in 0..=MAX_PROVIDER_REDIRECTS {
+        let mut req = http
+            .get(current_url.clone())
+            .header(reqwest::header::USER_AGENT, LYRICS_USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        if netease_referer {
+            let send_referer = current_url.host_str().is_some_and(|h| {
+                let h = h.trim_end_matches('.').to_ascii_lowercase();
+                h == "music.163.com"
+                    || h.ends_with(".music.163.com")
+                    || (hop == 0 && (h == "127.0.0.1" || h == "localhost"))
+            });
+            if send_referer {
+                req = req.header(reqwest::header::REFERER, "https://music.163.com/");
+            }
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("{provider_name} HTTP error: {}", e.without_url()))?;
+
+        if !is_http_redirect(resp.status()) {
+            return Ok(resp);
+        }
+        if hop >= MAX_PROVIDER_REDIRECTS {
+            return Err(format!(
+                "{provider_name} exceeded maximum redirects ({MAX_PROVIDER_REDIRECTS})"
+            ));
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{provider_name} redirect missing valid Location header"))?;
+        let next_url = current_url
+            .join(location)
+            .map_err(|_| format!("{provider_name} redirect returned invalid Location URL"))?;
+        validate_redirect_target_url_async(&next_url)
+            .await
+            .map_err(|reason| format!("{provider_name} blocked unsafe redirect: {reason}"))?;
+        current_url = next_url;
+    }
+
+    Err(format!(
+        "{provider_name} exceeded maximum redirects ({MAX_PROVIDER_REDIRECTS})"
+    ))
+}
+
+/// Streams a response body incrementally up to `max_bytes`, enforcing the safety cap even
+/// for `Transfer-Encoding: chunked` or compressed responses with no `Content-Length` header.
+async fn read_response_body_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    provider_name: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(format!(
+            "{provider_name} response exceeded {} KiB safety cap",
+            max_bytes / 1024
+        ));
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut body = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("{provider_name} read error: {}", e.without_url()))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "{provider_name} response body exceeded {} KiB safety cap",
+                max_bytes / 1024
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Searches an optional local lyrics folder for `Artist - Title.{ttml,elrc,lrc,txt}` or
@@ -802,8 +1830,13 @@ fn sanitize_filename_part(s: &str) -> String {
         .to_string()
 }
 
-/// Fetches lyrics from an LRCLIB-compatible API endpoint with exact lookup + duration-scored
-/// search fallback and polite `Retry-After` handling.
+/// Fetches lyrics from an LRCLIB-compatible API endpoint using:
+/// 1. Exact `/get` with `album_name` (when present)
+/// 2. Exact `/get` WITHOUT `album_name` using the primary artist
+/// 3. Strictly-validated `/search` fallback (plus base-title search if punctuation differs)
+///
+/// Every candidate from `/get` and `/search` is strictly verified for base title, artist,
+/// version/remix identity, and `<= 5s` duration tolerance before being accepted.
 pub async fn fetch_lrclib_rich(
     http: &reqwest::Client,
     api_base: &str,
@@ -817,75 +1850,160 @@ pub async fn fetch_lrclib_rich(
         return Ok(None);
     }
 
+    let primary = primary_artist(artist);
+    let primary_str = if primary.is_empty() { artist } else { primary.as_str() };
+    let album = query.album.trim();
     let base = api_base.trim_end_matches('/');
-    let duration_secs = (query.duration_ms / 1000).to_string();
-    let mut exact_params = vec![("artist_name", artist), ("track_name", title)];
-    if !query.album.trim().is_empty() {
-        exact_params.push(("album_name", query.album.trim()));
+    if lrclib_cooldown_active(base) {
+        return Err("LRCLIB rate-limited; honoring Retry-After cooldown".into());
     }
-    if query.duration_ms > 0 {
-        exact_params.push(("duration", duration_secs.as_str()));
+    let duration_secs = ((f64::from(query.duration_ms)) / 1000.0).round() as u32;
+    let duration_str = duration_secs.to_string();
+    let exact_url = format!("{base}/get");
+
+    let mut exact_err: Option<String> = None;
+    let mut best_plain: Option<(SyncedLyrics, i32, Option<i32>)> = None;
+
+    // 1. Exact `/get` WITH `album_name` (when album metadata is available)
+    if !album.is_empty() {
+        let mut params = vec![
+            ("artist_name", artist),
+            ("track_name", title),
+            ("album_name", album),
+        ];
+        if query.duration_ms > 0 {
+            params.push(("duration", duration_str.as_str()));
+        }
+        match lrclib_get_json::<LrclibRecord>(http, base, &exact_url, &params).await {
+            Ok(Some(rec)) => {
+                if let Some((score, delta)) = score_candidate_match(&rec, query, tolerance_secs)
+                    && let Some(lyrics) = rec.to_synced_lyrics(source)
+                {
+                    if lyrics.precision >= TimingPrecision::Line || lyrics.instrumental {
+                        return Ok(Some((lyrics, score + 40, delta)));
+                    }
+                    best_plain = Some((lyrics, score, delta));
+                }
+            }
+            Ok(None) => {}
+            Err(LrclibHttpError::RateLimited(msg)) => {
+                // Honor Retry-After strictly across the whole lookup: do NOT fall through
+                // to step-2 `/get` or `/search` while rate-limited.
+                return Err(msg);
+            }
+            Err(LrclibHttpError::Other(msg)) => {
+                exact_err = Some(msg);
+            }
+        }
     }
 
-    // 1. Exact `/get` lookup
-    let exact_url = format!("{base}/get");
-    let mut exact_err: Option<String> = None;
-    match lrclib_get_json::<LrclibRecord>(http, &exact_url, &exact_params).await {
-        Ok(Some(rec)) => {
-            if let Some(lyrics) = rec.to_synced_lyrics(source) {
-                let delta = rec.duration.map(|d| (d * 1000.0).round() as i32 - query.duration_ms as i32);
-                // If exact lookup gave authentic word/syllable sync or instrumental, return immediately.
-                if lyrics.precision >= TimingPrecision::Word || lyrics.instrumental {
-                    return Ok(Some((lyrics, 300, delta)));
-                }
-                // Otherwise keep exact match as strong baseline, still allowing search only if plain
-                if lyrics.precision == TimingPrecision::Line {
-                    return Ok(Some((lyrics, 260, delta)));
-                }
-                // Plain exact match: check search for a synced candidate before settling
-                if let Ok(Some(candidates)) = lrclib_get_json::<Vec<LrclibRecord>>(
-                    http,
-                    &format!("{base}/search"),
-                    &[("artist_name", artist), ("track_name", title)],
-                )
-                .await
+    // 2. Exact `/get` WITHOUT `album_name`, using primary artist
+    {
+        let mut params = vec![("artist_name", primary_str), ("track_name", title)];
+        if query.duration_ms > 0 {
+            params.push(("duration", duration_str.as_str()));
+        }
+        match lrclib_get_json::<LrclibRecord>(http, base, &exact_url, &params).await {
+            Ok(Some(rec)) => {
+                if let Some((score, delta)) = score_candidate_match(&rec, query, tolerance_secs)
+                    && let Some(lyrics) = rec.to_synced_lyrics(source)
                 {
-                    if let Some((best, sc, d)) =
-                        pick_best_lrclib_candidate(candidates, query, tolerance_secs, source)
-                        && best.precision > lyrics.precision
-                    {
-                        return Ok(Some((best, sc, d)));
+                    if lyrics.precision >= TimingPrecision::Line || lyrics.instrumental {
+                        return Ok(Some((lyrics, score + 30, delta)));
+                    }
+                    if best_plain.as_ref().is_none_or(|(_, s, _)| score > *s) {
+                        best_plain = Some((lyrics, score, delta));
                     }
                 }
-                return Ok(Some((lyrics, 200, delta)));
+            }
+            Ok(None) => {}
+            Err(LrclibHttpError::RateLimited(msg)) => {
+                // Honor Retry-After strictly: do NOT fall through to `/search`.
+                if let Some(plain) = best_plain {
+                    return Ok(Some(plain));
+                }
+                return Err(msg);
+            }
+            Err(LrclibHttpError::Other(msg)) => {
+                if exact_err.is_none() {
+                    exact_err = Some(msg);
+                }
+            }
+        }
+    }
+
+    // 3. Strictly-validated `/search` fallback
+    let search_url = format!("{base}/search");
+    let first_search = lrclib_get_json::<Vec<LrclibRecord>>(
+        http,
+        base,
+        &search_url,
+        &[("artist_name", primary_str), ("track_name", title)],
+    )
+    .await;
+
+    let mut search_best: Option<(SyncedLyrics, i32, Option<i32>)> = None;
+    let mut search_err: Option<String> = None;
+    match first_search {
+        Ok(Some(candidates)) => {
+            search_best = pick_best_lrclib_candidate(candidates, query, tolerance_secs, source);
+            // If exact title punctuation (e.g. `—` vs `(...)` in remix titles) yielded no
+            // validated match, issue one bounded fallback search with the base title so
+            // all versions are returned and filtered strictly by version/remix + ±5s duration.
+            if search_best.is_none() {
+                let base_title = extract_version_profile(title).base_title;
+                if !base_title.is_empty() && !base_title.eq_ignore_ascii_case(title) {
+                    match lrclib_get_json::<Vec<LrclibRecord>>(
+                        http,
+                        base,
+                        &search_url,
+                        &[
+                            ("artist_name", primary_str),
+                            ("track_name", base_title.as_str()),
+                        ],
+                    )
+                    .await
+                    {
+                        Ok(Some(more)) => {
+                            search_best =
+                                pick_best_lrclib_candidate(more, query, tolerance_secs, source);
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            search_err = Some(err.into_message());
+                        }
+                    }
+                }
             }
         }
         Ok(None) => {}
-        Err(e) => {
-            exact_err = Some(e);
+        Err(err) => {
+            if let Some(plain) = best_plain {
+                return Ok(Some(plain));
+            }
+            return Err(err.into_message());
         }
     }
 
-    // 2. Duration-scored `/search` fallback
-    let search_url = format!("{base}/search");
-    match lrclib_get_json::<Vec<LrclibRecord>>(
-        http,
-        &search_url,
-        &[("artist_name", artist), ("track_name", title)],
-    )
-    .await
-    {
-        Ok(Some(candidates)) => {
-            Ok(pick_best_lrclib_candidate(candidates, query, tolerance_secs, source))
+    match (search_best, best_plain) {
+        (Some(found), Some(plain)) => {
+            if found.0.precision > plain.0.precision
+                || (found.0.precision == plain.0.precision && found.1 >= plain.1)
+            {
+                Ok(Some(found))
+            } else {
+                Ok(Some(plain))
+            }
         }
-        Ok(None) => {
-            if let Some(err) = exact_err {
+        (Some(found), None) => Ok(Some(found)),
+        (None, Some(plain)) => Ok(Some(plain)),
+        (None, None) => {
+            if let Some(err) = search_err.or(exact_err) {
                 Err(err)
             } else {
                 Ok(None)
             }
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -917,61 +2035,606 @@ fn pick_best_lrclib_candidate(
     best
 }
 
-async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
+// ---------------------------------------------------------------------------
+// NetEase Cloud Music Token-Free Public Lyrics Provider (YRC + LRC)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseSearchResponse {
+    #[serde(default)]
+    code: i32,
+    #[serde(default)]
+    result: Option<NeteaseSearchResult>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseSearchResult {
+    #[serde(default)]
+    songs: Vec<NeteaseSong>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseSong {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default, alias = "ar")]
+    artists: Vec<NeteaseArtist>,
+    #[serde(default, alias = "al")]
+    album: Option<NeteaseAlbum>,
+    #[serde(default, alias = "dt")]
+    duration: u64,
+    #[serde(default, alias = "alia")]
+    alias: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseArtist {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseAlbum {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseLyricResponse {
+    #[serde(default)]
+    code: i32,
+    #[serde(default, rename = "pureMusic")]
+    pure_music: bool,
+    #[serde(default)]
+    nolyric: bool,
+    #[serde(default)]
+    yrc: Option<NeteaseLyricField>,
+    #[serde(default)]
+    lrc: Option<NeteaseLyricField>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NeteaseLyricField {
+    #[serde(default)]
+    lyric: String,
+}
+
+fn netease_rate_gate() -> &'static tokio::sync::Mutex<Option<Instant>> {
+    static GATE: OnceLock<tokio::sync::Mutex<Option<Instant>>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+async fn netease_polite_wait(api_base: &str) {
+    // Skip pacing against local loopback mock servers in automated tests.
+    if api_base.starts_with("http://127.0.0.1:") || api_base.starts_with("http://localhost:") {
+        return;
+    }
+    let mut guard = netease_rate_gate().lock().await;
+    if let Some(last) = *guard {
+        let elapsed = last.elapsed();
+        if elapsed < NETEASE_MIN_INTERVAL {
+            tokio::time::sleep(NETEASE_MIN_INTERVAL - elapsed).await;
+        }
+    }
+    *guard = Some(Instant::now());
+}
+
+async fn netease_get_json<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
+    api_base: &str,
     url: &str,
     params: &[(&str, &str)],
 ) -> Result<Option<T>, String> {
+    netease_polite_wait(api_base).await;
+    let resp = send_safe_lyrics_get(
+        http,
+        url,
+        params,
+        Some(NETEASE_HTTP_TIMEOUT),
+        true,
+        "NetEase",
+    )
+    .await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(format!("NetEase rate-limited or blocked ({status})"));
+    }
+    if !status.is_success() {
+        return Err(format!("NetEase HTTP {status}"));
+    }
+    let bytes = read_response_body_capped(resp, MAX_PROVIDER_BODY_BYTES, "NetEase").await?;
+    let parsed = serde_json::from_slice::<T>(&bytes)
+        .map_err(|e| format!("NetEase JSON decode error: {e}"))?;
+    Ok(Some(parsed))
+}
+
+/// Fetches synchronized lyrics from NetEase Cloud Music's token-free public API:
+/// - Searches with bounded request budget (`<= 2` search calls)
+/// - Strictly validates every candidate on base title, artists, version/remix, and `<= 5s` duration
+/// - Fetches lyrics for at most top `2` validated candidates
+/// - Prefers authentic word/syllable-synced YRC (`yrc.lyric`) over line-synced LRC (`lrc.lyric`)
+/// - Filters JSON and technical metadata credit lines
+/// - Uses the caller's token-free non-Spotify proxy-aware `reqwest::Client`
+pub async fn fetch_netease_rich(
+    http: &reqwest::Client,
+    api_base: &str,
+    query: &crate::lyrics::Query,
+    tolerance_secs: u32,
+) -> Result<Option<(SyncedLyrics, i32, Option<i32>)>, String> {
+    let title = query.title.trim();
+    let artist = query.artist.trim();
+    if title.is_empty() || artist.is_empty() {
+        return Ok(None);
+    }
+
+    let base = api_base.trim_end_matches('/');
+    let search_url = format!("{base}/api/search/get/web");
+    let lyric_url = format!("{base}/api/song/lyric");
+    let primary = primary_artist(artist);
+    let primary_str = if primary.is_empty() { artist } else { primary.as_str() };
+
+    let mut search_queries = vec![format!("{primary_str} {title}")];
+    let base_title = extract_version_profile(title).base_title;
+    if !base_title.is_empty() && !base_title.eq_ignore_ascii_case(title) {
+        let alt = format!("{primary_str} {base_title}");
+        if !search_queries.contains(&alt) {
+            search_queries.push(alt);
+        }
+    }
+
+    let mut scored_songs: Vec<(u64, i32, Option<i32>)> = Vec::new();
+    let mut seen_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut last_err: Option<String> = None;
+
+    for search_q in search_queries.into_iter().take(MAX_NETEASE_SEARCH_REQUESTS) {
+        let resp = match netease_get_json::<NeteaseSearchResponse>(
+            http,
+            base,
+            &search_url,
+            &[
+                ("s", search_q.as_str()),
+                ("type", "1"),
+                ("limit", "8"),
+                ("offset", "0"),
+            ],
+        )
+        .await
+        {
+            Ok(Some(r)) => r,
+            Ok(None) => continue,
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        };
+        if resp.code != 200 {
+            last_err = Some(format!("NetEase search code {}", resp.code));
+            break;
+        }
+        let songs = resp.result.map(|r| r.songs).unwrap_or_default();
+        for song in songs {
+            if song.id == 0 || !seen_ids.insert(song.id) {
+                continue;
+            }
+            let joined_artists = song
+                .artists
+                .iter()
+                .map(|a| a.name.trim())
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let cand_dur = (song.duration > 0).then_some(song.duration as i64);
+            let cand_album = song.album.as_ref().map(|a| a.name.as_str());
+            if let Some((score, delta)) = score_track_candidate(
+                &song.name,
+                &joined_artists,
+                cand_album,
+                cand_dur,
+                query,
+                tolerance_secs,
+                &song.alias,
+            ) {
+                scored_songs.push((song.id, score, delta));
+            }
+        }
+        if !scored_songs.is_empty() {
+            break;
+        }
+    }
+
+    if scored_songs.is_empty() {
+        return match last_err {
+            Some(err) => Err(err),
+            None => Ok(None),
+        };
+    }
+
+    scored_songs.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut best: Option<(SyncedLyrics, i32, Option<i32>)> = None;
+    for (song_id, score, delta) in scored_songs.into_iter().take(MAX_NETEASE_LYRIC_FETCHES) {
+        let id_str = song_id.to_string();
+        let resp = match netease_get_json::<NeteaseLyricResponse>(
+            http,
+            base,
+            &lyric_url,
+            &[
+                ("id", id_str.as_str()),
+                ("lv", "1"),
+                ("yv", "1"),
+                ("tv", "1"),
+                ("rv", "1"),
+            ],
+        )
+        .await
+        {
+            Ok(Some(r)) => r,
+            Ok(None) => continue,
+            Err(e) => {
+                if best.is_none() {
+                    last_err = Some(e);
+                }
+                break;
+            }
+        };
+        if resp.code != 200 {
+            if best.is_none() {
+                last_err = Some(format!("NetEase lyric code {}", resp.code));
+            }
+            continue;
+        }
+
+        let candidate_lyrics = parse_netease_lyric_response(&resp, query);
+        let Some(mut lyrics) = candidate_lyrics else {
+            continue;
+        };
+        lyrics.annotate_language();
+
+        let precision_bonus = match lyrics.precision {
+            TimingPrecision::Syllable | TimingPrecision::Word => 60,
+            TimingPrecision::Line => 35,
+            TimingPrecision::Plain => 10,
+        };
+        let total_score = score + precision_bonus;
+
+        let is_better = match &best {
+            None => true,
+            Some((prev, prev_score, _)) => {
+                lyrics.precision > prev.precision
+                    || (lyrics.precision == prev.precision && total_score > *prev_score)
+            }
+        };
+        if is_better {
+            best = Some((lyrics, total_score, delta));
+        }
+        // Stop immediately once we obtain authentic word/syllable timing or confirmed instrumental.
+        if best
+            .as_ref()
+            .is_some_and(|(l, _, _)| l.precision >= TimingPrecision::Word || l.instrumental)
+        {
+            break;
+        }
+    }
+
+    match best {
+        Some(found) => Ok(Some(found)),
+        None => match last_err {
+            Some(err) => Err(err),
+            None => Ok(None),
+        },
+    }
+}
+
+fn parse_netease_lyric_response(
+    resp: &NeteaseLyricResponse,
+    query: &crate::lyrics::Query,
+) -> Option<SyncedLyrics> {
+    if resp.pure_music || resp.nolyric {
+        return Some(SyncedLyrics {
+            lines: Vec::new(),
+            interludes: Vec::new(),
+            precision: TimingPrecision::Line,
+            instrumental: true,
+            source: LyricsSource::Netease,
+            offset_ms: 0,
+            language: None,
+        });
+    }
+    // Priority 1: Authentic YRC word/syllable-synced karaoke
+    if let Some(yrc) = resp.yrc.as_ref().map(|f| f.lyric.as_str())
+        && !yrc.trim().is_empty()
+        && let Some(parsed) = parse_yrc(yrc, LyricsSource::Netease)
+    {
+        if parsed.precision >= TimingPrecision::Word || parsed.instrumental {
+            return Some(parsed);
+        }
+        // If YRC had line-only content, keep unless LRC offers something better
+        return Some(parsed);
+    }
+    // Priority 2: Standard LRC fallback (filtered of technical lines)
+    if let Some(lrc) = resp.lrc.as_ref().map(|f| f.lyric.as_str())
+        && !lrc.trim().is_empty()
+        && let Some(parsed) = parse_netease_lrc(lrc, &query.title, &query.artist)
+    {
+        return Some(parsed);
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetryAfterPolicy {
+    Absent,
+    Wait(Duration),
+    TooLong(Duration),
+}
+
+enum LrclibHttpError {
+    RateLimited(String),
+    Other(String),
+}
+
+impl LrclibHttpError {
+    fn into_message(self) -> String {
+        match self {
+            Self::RateLimited(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> RetryAfterPolicy {
+    let Some(val) = headers.get(reqwest::header::RETRY_AFTER) else {
+        return RetryAfterPolicy::Absent;
+    };
+    let parsed_secs = val
+        .to_str()
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    match parsed_secs {
+        Some(secs) => {
+            let dur = Duration::from_secs(secs);
+            if dur <= MAX_POLITE_RETRY_WAIT {
+                RetryAfterPolicy::Wait(dur)
+            } else {
+                RetryAfterPolicy::TooLong(Duration::from_secs(secs.min(MAX_RECORDED_COOLDOWN_SECS)))
+            }
+        }
+        None => {
+            // Never shorten an HTTP-date or unparsed Retry-After value.
+            RetryAfterPolicy::TooLong(DEFAULT_HTTP_DATE_COOLDOWN)
+        }
+    }
+}
+
+fn lrclib_cooldown_store() -> &'static Mutex<HashMap<[u8; 32], Instant>> {
+    static STORE: OnceLock<Mutex<HashMap<[u8; 32], Instant>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lrclib_endpoint_hash(api_base: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(api_base.trim().trim_end_matches('/').as_bytes());
+    hasher.finalize().into()
+}
+
+fn lrclib_cooldown_active(api_base: &str) -> bool {
+    let key = lrclib_endpoint_hash(api_base);
+    let now = Instant::now();
+    let mut guard = lrclib_cooldown_store()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, until| *until > now);
+    guard.get(&key).is_some_and(|until| *until > now)
+}
+
+fn record_lrclib_cooldown(api_base: &str, duration: Duration) {
+    if duration.is_zero() {
+        return;
+    }
+    let key = lrclib_endpoint_hash(api_base);
+    let now = Instant::now();
+    let until = now + duration;
+    let mut guard = lrclib_cooldown_store()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.retain(|_, existing| *existing > now);
+    if guard.len() >= MAX_COOLDOWN_ENTRIES && !guard.contains_key(&key) {
+        if let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, exp)| *exp)
+            .map(|(k, _)| *k)
+        {
+            guard.remove(&oldest_key);
+        }
+    }
+    guard
+        .entry(key)
+        .and_modify(|existing| {
+            if until > *existing {
+                *existing = until;
+            }
+        })
+        .or_insert(until);
+}
+
+async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    api_base: &str,
+    url: &str,
+    params: &[(&str, &str)],
+) -> Result<Option<T>, LrclibHttpError> {
+    if lrclib_cooldown_active(api_base) {
+        return Err(LrclibHttpError::RateLimited(
+            "LRCLIB rate-limited; honoring Retry-After cooldown".into(),
+        ));
+    }
     for attempt in 0..2 {
-        let resp = http
-            .get(url)
-            .query(params)
-            .header(reqwest::header::USER_AGENT, LYRICS_USER_AGENT)
-            .send()
+        let resp = send_safe_lyrics_get(http, url, params, None, false, "LRCLIB")
             .await
-            .map_err(|e| format!("HTTP error: {e}"))?;
+            .map_err(LrclibHttpError::Other)?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
-            && attempt == 0
-        {
-            // Respect server Retry-After strictly; never shorten a requested wait.
-            // If Retry-After is absent, use a polite 800 ms backoff; if it exceeds our
-            // interactive budget (or is an unparsed HTTP-date), stop without retrying early.
-            let wait = match resp.headers().get(reqwest::header::RETRY_AFTER) {
-                None => Some(Duration::from_millis(800)),
-                Some(val) => val
-                    .to_str()
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .map(Duration::from_secs)
-                    .filter(|&d| d <= MAX_POLITE_RETRY_WAIT),
-            };
-            if let Some(d) = wait {
-                tokio::time::sleep(d).await;
-                continue;
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            let policy = parse_retry_after(resp.headers());
+            if attempt == 0 {
+                match policy {
+                    RetryAfterPolicy::Absent => {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        continue;
+                    }
+                    RetryAfterPolicy::Wait(d) => {
+                        tokio::time::sleep(d).await;
+                        continue;
+                    }
+                    RetryAfterPolicy::TooLong(cooldown) => {
+                        record_lrclib_cooldown(api_base, cooldown);
+                        return Err(LrclibHttpError::RateLimited(format!(
+                            "LRCLIB rate-limited ({status}); honoring Retry-After without early retry"
+                        )));
+                    }
+                }
+            } else {
+                match policy {
+                    RetryAfterPolicy::TooLong(cooldown) => {
+                        record_lrclib_cooldown(api_base, cooldown);
+                        return Err(LrclibHttpError::RateLimited(format!(
+                            "LRCLIB rate-limited ({status}); honoring Retry-After after retry"
+                        )));
+                    }
+                    RetryAfterPolicy::Wait(d) if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                        record_lrclib_cooldown(api_base, d.max(Duration::from_secs(1)));
+                        return Err(LrclibHttpError::RateLimited(format!(
+                            "LRCLIB rate-limited ({status}) after retry"
+                        )));
+                    }
+                    RetryAfterPolicy::Absent if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                        record_lrclib_cooldown(api_base, Duration::from_secs(5));
+                        return Err(LrclibHttpError::RateLimited(format!(
+                            "LRCLIB rate-limited ({status}) after retry"
+                        )));
+                    }
+                    _ => {
+                        return Err(LrclibHttpError::Other(format!("LRCLIB HTTP {status}")));
+                    }
+                }
             }
-            return Err(format!("LRCLIB rate-limited ({status}); honoring Retry-After without early retry"));
         }
         if !status.is_success() {
-            return Err(format!("LRCLIB HTTP {status}"));
+            return Err(LrclibHttpError::Other(format!("LRCLIB HTTP {status}")));
         }
-        if let Some(len) = resp.content_length()
-            && len as usize > MAX_PROVIDER_BODY_BYTES
-        {
-            return Err("LRCLIB response exceeded 512 KiB safety cap".into());
-        }
-        let bytes = resp.bytes().await.map_err(|e| format!("read error: {e}"))?;
-        if bytes.len() > MAX_PROVIDER_BODY_BYTES {
-            return Err("LRCLIB response body exceeded 512 KiB safety cap".into());
-        }
-        let parsed =
-            serde_json::from_slice::<T>(&bytes).map_err(|e| format!("JSON decode error: {e}"))?;
+        let bytes = read_response_body_capped(resp, MAX_PROVIDER_BODY_BYTES, "LRCLIB")
+            .await
+            .map_err(LrclibHttpError::Other)?;
+        let parsed = serde_json::from_slice::<T>(&bytes)
+            .map_err(|e| LrclibHttpError::Other(format!("JSON decode error: {e}")))?;
         return Ok(Some(parsed));
     }
-    Err("LRCLIB rate-limited after retry".into())
+    Err(LrclibHttpError::RateLimited(
+        "LRCLIB rate-limited after retry".into(),
+    ))
+}
+
+/// Computes a deterministic automatic-lyrics cache key reflecting track metadata and every
+/// lookup-affecting provider setting:
+/// - Enabled provider priority order (`provider_order` filtered by `enabled_providers`)
+/// - `prefer_authentic_word_sync`
+/// - Clamped `duration_tolerance_secs`
+/// - `custom_lrclib_url` (when `CustomLrclib` is enabled)
+/// - `local_lyrics_dir` / `local_file` (when `LocalFiles` is enabled)
+///
+/// All settings (including `custom_lrclib_url` and local paths) are hashed with SHA-256 so
+/// URL credentials, path tokens, query secrets, and filesystem paths never appear in the
+/// cache key, cache filenames, or diagnostics.
+pub fn lyrics_cache_key(
+    uri: &str,
+    query: &crate::lyrics::Query,
+    local_file: Option<&Path>,
+    cfg: &LyricsProviderConfig,
+) -> String {
+    let fp = settings_cache_fingerprint(cfg, local_file);
+    let duration_secs = ((f64::from(query.duration_ms)) / 1000.0).round() as u32;
+    format!(
+        "v{CACHE_SCHEMA_VERSION}|{}|{}|{}|{}|{}|cfg:{fp}",
+        uri,
+        normalize_alnum(&query.artist),
+        normalize_alnum(&query.title),
+        normalize_alnum(&query.album),
+        duration_secs,
+    )
+}
+
+fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Path>) -> String {
+    let mut sanitized = cfg.clone();
+    sanitized.sanitize();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"spotifast-lyrics-cfg-v1\0");
+
+    // Ordered enabled non-UserEdits providers (exact priority order matters!).
+    hasher.update(b"order:");
+    for provider in &sanitized.provider_order {
+        if *provider == LyricsProviderKind::UserEdits || !sanitized.is_enabled(*provider) {
+            continue;
+        }
+        let tag: &[u8] = match provider {
+            LyricsProviderKind::UserEdits => continue,
+            LyricsProviderKind::LocalFiles => b"f",
+            LyricsProviderKind::SpotifySession => b"s",
+            LyricsProviderKind::Lrclib => b"l",
+            LyricsProviderKind::Netease => b"n",
+            LyricsProviderKind::CustomLrclib => b"c",
+        };
+        hasher.update(tag);
+        hasher.update(b",");
+    }
+    hasher.update(b"\0");
+
+    hasher.update(if sanitized.prefer_authentic_word_sync {
+        b"word_sync:1\0"
+    } else {
+        b"word_sync:0\0"
+    });
+    hasher.update(format!("tol:{}\0", sanitized.duration_tolerance_secs).as_bytes());
+
+    if sanitized.is_enabled(LyricsProviderKind::CustomLrclib) {
+        hasher.update(b"custom_url:");
+        if let Some(url) = sanitized.custom_lrclib_url.as_deref() {
+            hasher.update(url.trim().trim_end_matches('/').as_bytes());
+        } else {
+            hasher.update(b"<none>");
+        }
+        hasher.update(b"\0");
+    } else {
+        hasher.update(b"custom_url:<disabled>\0");
+    }
+
+    if sanitized.is_enabled(LyricsProviderKind::LocalFiles) {
+        hasher.update(b"local_dir:");
+        if let Some(dir) = sanitized.local_lyrics_dir.as_deref() {
+            hasher.update(dir.to_string_lossy().as_bytes());
+        } else {
+            hasher.update(b"<none>");
+        }
+        hasher.update(b"\0local_file:");
+        if let Some(file) = local_file {
+            hasher.update(file.to_string_lossy().as_bytes());
+        } else {
+            hasher.update(b"<none>");
+        }
+        hasher.update(b"\0");
+    } else {
+        hasher.update(b"local_dir:<disabled>\0");
+    }
+
+    let digest = hasher.finalize();
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Unified multi-provider orchestrator executing priority order, precision upgrade,
@@ -982,6 +2645,42 @@ pub async fn resolve_lyrics_unified<F, Fut>(
     overrides_dir: PathBuf,
     rich_cache_dir: PathBuf,
     lrclib_base_override: Option<String>,
+    allow_local_test_custom_url: bool,
+    spotify_fetcher: F,
+) -> LyricsLookupOutcome
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+{
+    let netease_endpoint = if lrclib_base_override.is_some() {
+        // Offline test harness using only a local LRCLIB mock: do not reach live NetEase.
+        Some(String::new())
+    } else {
+        None
+    };
+    resolve_lyrics_unified_with_endpoints(
+        input,
+        http,
+        overrides_dir,
+        rich_cache_dir,
+        lrclib_base_override,
+        netease_endpoint,
+        allow_local_test_custom_url,
+        spotify_fetcher,
+    )
+    .await
+}
+
+/// Full multi-provider orchestrator accepting optional endpoint overrides for both LRCLIB
+/// and NetEase Cloud Music (used in deterministic local mock tests).
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_lyrics_unified_with_endpoints<F, Fut>(
+    input: LyricsLookupInput,
+    http: Option<&reqwest::Client>,
+    overrides_dir: PathBuf,
+    rich_cache_dir: PathBuf,
+    lrclib_base_override: Option<String>,
+    netease_base_override: Option<String>,
     allow_local_test_custom_url: bool,
     spotify_fetcher: F,
 ) -> LyricsLookupOutcome
@@ -1008,15 +2707,8 @@ where
     let offset_ms = user_override.as_ref().map_or(0, |ov| ov.offset_ms);
     let user_imported = user_override.and_then(|ov| ov.imported);
 
-    // Check bounded positive/negative cache for provider baseline (even if user edits exist,
-    // we can still return cached provider original for revert!).
-    let cache_key = format!(
-        "{}|{}|{}|{}",
-        input.uri,
-        normalize_artist(&input.query.artist),
-        normalize_title(&input.query.title),
-        input.query.duration_ms / 1000
-    );
+    // Check bounded positive/negative cache (v4 schema) for provider baseline.
+    let cache_key = lyrics_cache_key(&input.uri, &input.query, input.local_file.as_deref(), &cfg);
     let cached_lookup = if input.bypass_cache {
         CacheLookup::Miss
     } else {
@@ -1027,9 +2719,14 @@ where
             .unwrap_or(CacheLookup::Miss)
     };
 
-    // Fast path: if UserEdits is enabled & highest priority (or present) and we have a user edit
-    if cfg.is_enabled(LyricsProviderKind::UserEdits)
-        && cfg.provider_order.first() == Some(&LyricsProviderKind::UserEdits)
+    let first_enabled_provider = cfg
+        .provider_order
+        .iter()
+        .copied()
+        .find(|&p| cfg.is_enabled(p));
+
+    // Fast path: if UserEdits is the highest-priority enabled provider and we have a user edit
+    if first_enabled_provider == Some(LyricsProviderKind::UserEdits)
         && let Some(mut edited) = user_imported.clone()
     {
         edited.annotate_language();
@@ -1063,53 +2760,76 @@ where
         };
     }
 
-    // Fast path: cache hit (positive or negative) when no higher-priority UserEdits returned
-    match cached_lookup {
-        CacheLookup::Hit(mut cached_lyrics) => {
-            cached_lyrics.annotate_language();
-            let prov = source_to_provider(cached_lyrics.source);
-            report.selected_provider = Some(prov);
-            report.selected_precision = Some(cached_lyrics.precision);
-            report.attribution = Some(prov.attribution().into());
-            report.instrumental = cached_lyrics.instrumental;
-            report.from_cache = true;
-            report.attempts.push(ProviderAttempt {
-                provider: prov,
-                status: if cached_lyrics.instrumental {
-                    AttemptStatus::Instrumental
-                } else {
-                    AttemptStatus::Hit(cached_lyrics.precision)
-                },
-                latency_ms: 0,
-                match_score: None,
-                duration_delta_ms: None,
-                note: Some("Served from bounded LRU cache".into()),
-            });
-            return LyricsLookupOutcome {
-                provider_original: Some(cached_lyrics.clone()),
-                lyrics: Some(cached_lyrics),
-                offset_ms,
-                report,
-                fatal_error: None,
-            };
+    // Fast path: cache hit (positive or negative) when UserEdits cannot outrank or upgrade it
+    let user_edit_active = cfg.is_enabled(LyricsProviderKind::UserEdits) && user_imported.is_some();
+    let user_edit_pos = cfg
+        .provider_order
+        .iter()
+        .position(|&p| p == LyricsProviderKind::UserEdits);
+    let cache_can_short_circuit = match (&cached_lookup, user_edit_active, &user_imported) {
+        (_, false, _) => true,
+        (CacheLookup::Hit(cached_lyrics), true, Some(edited)) => {
+            let cached_prov = source_to_provider(cached_lyrics.source);
+            let cached_pos = cfg.provider_order.iter().position(|&p| p == cached_prov);
+            let cached_outranks_user = matches!((cached_pos, user_edit_pos), (Some(cp), Some(up)) if cp < up);
+            cached_outranks_user
+                && (!cfg.prefer_authentic_word_sync
+                    || cached_lyrics.instrumental
+                    || cached_lyrics.precision >= TimingPrecision::Word
+                    || cached_lyrics.precision >= edited.precision)
         }
-        CacheLookup::NegativeHit => {
-            report.from_cache = true;
-            report.negative_cache_hit = true;
-            return LyricsLookupOutcome {
-                lyrics: None,
-                provider_original: None,
-                offset_ms,
-                report,
-                fatal_error: None,
-            };
+        _ => false,
+    };
+
+    if cache_can_short_circuit {
+        match cached_lookup {
+            CacheLookup::Hit(mut cached_lyrics) => {
+                cached_lyrics.annotate_language();
+                let prov = source_to_provider(cached_lyrics.source);
+                report.selected_provider = Some(prov);
+                report.selected_precision = Some(cached_lyrics.precision);
+                report.attribution = Some(prov.attribution().into());
+                report.instrumental = cached_lyrics.instrumental;
+                report.from_cache = true;
+                report.attempts.push(ProviderAttempt {
+                    provider: prov,
+                    status: if cached_lyrics.instrumental {
+                        AttemptStatus::Instrumental
+                    } else {
+                        AttemptStatus::Hit(cached_lyrics.precision)
+                    },
+                    latency_ms: 0,
+                    match_score: None,
+                    duration_delta_ms: None,
+                    note: Some("Served from bounded LRU cache".into()),
+                });
+                return LyricsLookupOutcome {
+                    provider_original: Some(cached_lyrics.clone()),
+                    lyrics: Some(cached_lyrics),
+                    offset_ms,
+                    report,
+                    fatal_error: None,
+                };
+            }
+            CacheLookup::NegativeHit => {
+                report.from_cache = true;
+                report.negative_cache_hit = true;
+                return LyricsLookupOutcome {
+                    lyrics: None,
+                    provider_original: None,
+                    offset_ms,
+                    report,
+                    fatal_error: None,
+                };
+            }
+            CacheLookup::Miss => {}
         }
-        CacheLookup::Miss => {}
     }
 
     // Execute enabled providers in configured priority order.
     let mut best: Option<(LyricsProviderKind, SyncedLyrics)> = None;
     let mut had_transient_error = false;
+    let mut had_unavailable_remote = false;
     let mut last_error: Option<String> = None;
     let mut spotify_fetcher = Some(spotify_fetcher);
 
@@ -1298,6 +3018,7 @@ where
             }
             LyricsProviderKind::Lrclib => {
                 let Some(client) = http else {
+                    had_unavailable_remote = true;
                     report.attempts.push(ProviderAttempt {
                         provider,
                         status: AttemptStatus::Skipped("HTTP client unavailable".into()),
@@ -1361,6 +3082,82 @@ where
                     }
                 }
             }
+            LyricsProviderKind::Netease => {
+                let Some(client) = http else {
+                    had_unavailable_remote = true;
+                    report.attempts.push(ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Skipped("HTTP client unavailable".into()),
+                        latency_ms: 0,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    });
+                    continue;
+                };
+                if matches!(netease_base_override.as_deref(), Some("")) {
+                    report.attempts.push(ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Skipped("mock endpoint disabled".into()),
+                        latency_ms: 0,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    });
+                    continue;
+                }
+                let api = netease_base_override
+                    .as_deref()
+                    .unwrap_or(DEFAULT_NETEASE_API);
+                match fetch_netease_rich(
+                    client,
+                    api,
+                    &input.query,
+                    cfg.duration_tolerance_secs,
+                )
+                .await
+                {
+                    Ok(Some((lyrics, score, delta))) => {
+                        report.attempts.push(ProviderAttempt {
+                            provider,
+                            status: if lyrics.instrumental {
+                                AttemptStatus::Instrumental
+                            } else {
+                                AttemptStatus::Hit(lyrics.precision)
+                            },
+                            latency_ms: t0.elapsed().as_millis() as u32,
+                            match_score: Some(score),
+                            duration_delta_ms: delta,
+                            note: Some(format!("NetEase match score {score}")),
+                        });
+                        if should_replace_best(&best, &lyrics) {
+                            best = Some((provider, lyrics));
+                        }
+                    }
+                    Ok(None) => {
+                        report.attempts.push(ProviderAttempt {
+                            provider,
+                            status: AttemptStatus::Miss,
+                            latency_ms: t0.elapsed().as_millis() as u32,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                    }
+                    Err(err) => {
+                        had_transient_error = true;
+                        last_error = Some(err.clone());
+                        report.attempts.push(ProviderAttempt {
+                            provider,
+                            status: AttemptStatus::Error(err),
+                            latency_ms: t0.elapsed().as_millis() as u32,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                    }
+                }
+            }
             LyricsProviderKind::CustomLrclib => {
                 let Some(raw_url) = cfg.custom_lrclib_url.as_deref() else {
                     report.attempts.push(ProviderAttempt {
@@ -1373,21 +3170,29 @@ where
                     });
                     continue;
                 };
-                let validated = match validate_custom_lrclib_url(raw_url, allow_local_test_custom_url) {
-                    Ok(u) => u,
-                    Err(e) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Error(e),
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                        continue;
-                    }
-                };
+                let validated =
+                    match validate_custom_lrclib_url_async(raw_url, allow_local_test_custom_url)
+                        .await
+                    {
+                        Ok(u) => u,
+                        Err(e) => {
+                            if e.contains("timed out") {
+                                had_transient_error = true;
+                                last_error = Some(e.clone());
+                            }
+                            report.attempts.push(ProviderAttempt {
+                                provider,
+                                status: AttemptStatus::Error(e),
+                                latency_ms: t0.elapsed().as_millis() as u32,
+                                match_score: None,
+                                duration_delta_ms: None,
+                                note: None,
+                            });
+                            continue;
+                        }
+                    };
                 let Some(client) = http else {
+                    had_unavailable_remote = true;
                     report.attempts.push(ProviderAttempt {
                         provider,
                         status: AttemptStatus::Skipped("HTTP client unavailable".into()),
@@ -1482,8 +3287,9 @@ where
             fatal_error: None,
         }
     } else {
-        // Cache negative result ONLY when there were zero transient network/service errors!
-        if !had_transient_error {
+        // Cache negative result ONLY when there were zero transient network/service errors
+        // and no enabled remote provider was skipped due to a temporarily unavailable HTTP client.
+        if !had_transient_error && !had_unavailable_remote {
             let tried: Vec<String> = report
                 .attempts
                 .iter()
@@ -1523,6 +3329,17 @@ fn should_replace_best(
     candidate.precision > existing.precision
 }
 
+fn is_http_redirect(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    )
+}
+
 fn source_to_provider(source: LyricsSource) -> LyricsProviderKind {
     match source {
         LyricsSource::UserImport => LyricsProviderKind::UserEdits,
@@ -1531,7 +3348,180 @@ fn source_to_provider(source: LyricsSource) -> LyricsProviderKind {
         }
         LyricsSource::SpotifySession => LyricsProviderKind::SpotifySession,
         LyricsSource::Lrclib => LyricsProviderKind::Lrclib,
+        LyricsSource::Netease => LyricsProviderKind::Netease,
         LyricsSource::CustomLrclib => LyricsProviderKind::CustomLrclib,
         LyricsSource::Unknown | LyricsSource::SyntheticDemo => LyricsProviderKind::LocalFiles,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    #[test]
+    fn public_ip_classifier_rejects_local_private_cgnat_nat64_and_accepts_public() {
+        for blocked in [
+            IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
+            IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3)),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(127, 42, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(240, 0, 0, 1)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6("fc00::1".parse().unwrap()),
+            IpAddr::V6("fd12:3456::1".parse().unwrap()),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+            IpAddr::V6("::ffff:127.0.0.1".parse().unwrap()),
+            IpAddr::V6("::ffff:10.0.0.1".parse().unwrap()),
+            IpAddr::V6("64:ff9b::127.0.0.1".parse().unwrap()),
+            IpAddr::V6("64:ff9b::192.168.1.1".parse().unwrap()),
+        ] {
+            assert!(!is_public_ip_addr(blocked), "expected {blocked} to be blocked");
+        }
+
+        for allowed in [
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            IpAddr::V6("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()),
+            IpAddr::V6("64:ff9b::1.1.1.1".parse().unwrap()),
+        ] {
+            assert!(is_public_ip_addr(allowed), "expected {allowed} to be public");
+        }
+    }
+
+    #[test]
+    fn retry_after_parser_never_shortens_long_or_http_date_headers() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after(&headers), RetryAfterPolicy::Absent);
+
+        headers.insert(reqwest::header::RETRY_AFTER, "0".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&headers),
+            RetryAfterPolicy::Wait(Duration::from_secs(0))
+        );
+
+        headers.insert(reqwest::header::RETRY_AFTER, " 3 ".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&headers),
+            RetryAfterPolicy::Wait(Duration::from_secs(3))
+        );
+
+        headers.insert(reqwest::header::RETRY_AFTER, "60".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&headers),
+            RetryAfterPolicy::TooLong(Duration::from_secs(60))
+        );
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(
+            parse_retry_after(&headers),
+            RetryAfterPolicy::TooLong(DEFAULT_HTTP_DATE_COOLDOWN)
+        );
+    }
+
+    #[tokio::test]
+    async fn async_dns_validator_rejects_private_resolution_and_does_not_block_runtime() {
+        let url = reqwest::Url::parse("https://rebind.example/api/get").unwrap();
+
+        // Rejects hostname that resolves to loopback
+        let err = validate_redirect_target_url_with_resolver(&url, |_h, p| async move {
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                p,
+            )])
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("non-public IP"), "got {err}");
+
+        // Rejects mixed public + private DNS answer
+        let err_mixed = validate_redirect_target_url_with_resolver(&url, |_h, p| async move {
+            Ok(vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), p),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 10)), p),
+            ])
+        })
+        .await
+        .unwrap_err();
+        assert!(err_mixed.contains("non-public IP"), "got {err_mixed}");
+
+        // Accepts hostname that resolves solely to public IPs
+        assert!(
+            validate_redirect_target_url_with_resolver(&url, |_h, p| async move {
+                Ok(vec![SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                    p,
+                )])
+            })
+            .await
+            .is_ok()
+        );
+
+        // Concurrent tasks continue progressing while async DNS awaits (non-blocking)
+        let progressed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p2 = progressed.clone();
+        let ticker = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            p2.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let res = verify_host_public_dns_with("slow.example", 443, "Custom lyrics", |_h, p| async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            Ok(vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                p,
+            )])
+        })
+        .await;
+        ticker.await.unwrap();
+        assert!(res.is_ok());
+        assert!(
+            progressed.load(std::sync::atomic::Ordering::SeqCst),
+            "Tokio runtime must keep executing concurrent tasks during CustomLrclib DNS check"
+        );
+    }
+
+    #[test]
+    fn sync_validate_custom_lrclib_url_never_blocks_on_dns_and_strips_secrets() {
+        let start = Instant::now();
+        // Unresolvable RFC 2606 .invalid domain must return immediately without OS DNS wait
+        let ok = validate_custom_lrclib_url("https://lyrics.example.invalid/api", false);
+        assert!(ok.is_ok(), "unexpected error: {ok:?}");
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "sync validation must never block on DNS (took {:?})",
+            start.elapsed()
+        );
+
+        // Trailing dot and subdomain localhost bypasses blocked
+        assert!(validate_custom_lrclib_url("https://localhost./api", false).is_err());
+        assert!(validate_custom_lrclib_url("https://sub.localhost/api", false).is_err());
+        assert!(validate_custom_lrclib_url("https://printer.local./api", false).is_err());
+        assert!(validate_custom_lrclib_url("https://api.spotify.com./v1", false).is_err());
+
+        // Secret query/credentials never echoed in error message
+        let err_cred = validate_custom_lrclib_url(
+            "https://alice:TOP_SECRET_CRED_99@lyrics.example/api",
+            false,
+        )
+        .unwrap_err();
+        assert!(!err_cred.contains("TOP_SECRET_CRED_99"));
+        assert!(!err_cred.contains("alice"));
+
+        let err_query = validate_custom_lrclib_url(
+            "https://lyrics.example/api?token=TOP_SECRET_QUERY_88",
+            false,
+        )
+        .unwrap_err();
+        assert!(!err_query.contains("TOP_SECRET_QUERY_88"));
     }
 }

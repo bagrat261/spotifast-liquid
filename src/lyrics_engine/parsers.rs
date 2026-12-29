@@ -18,6 +18,7 @@ pub const AUTO_INTERLUDE_GAP_MS: u32 = 8_000;
 pub enum LyricsFormatHint {
     Auto,
     Ttml,
+    Yrc,
     EnhancedLrc,
     Lrc,
     Plain,
@@ -27,6 +28,7 @@ impl LyricsFormatHint {
     pub fn from_extension(ext: &str) -> Self {
         match ext.trim().to_ascii_lowercase().as_str() {
             "ttml" | "xml" => Self::Ttml,
+            "yrc" => Self::Yrc,
             "elrc" => Self::EnhancedLrc,
             "lrc" => Self::Lrc,
             "txt" => Self::Plain,
@@ -46,12 +48,18 @@ pub fn parse_auto(raw: &str, hint: LyricsFormatHint, source: LyricsSource) -> Op
 
     match hint {
         LyricsFormatHint::Ttml => parse_ttml(trimmed, source),
+        LyricsFormatHint::Yrc => parse_yrc(trimmed, source),
         LyricsFormatHint::EnhancedLrc => parse_lrc_or_elrc(trimmed, source),
         LyricsFormatHint::Lrc => parse_lrc_or_elrc(trimmed, source),
         LyricsFormatHint::Plain => Some(parse_plain(trimmed, source)),
         LyricsFormatHint::Auto => {
             if looks_like_ttml(trimmed) {
                 if let Some(parsed) = parse_ttml(trimmed, source) {
+                    return Some(parsed);
+                }
+            }
+            if looks_like_yrc(trimmed) {
+                if let Some(parsed) = parse_yrc(trimmed, source) {
                     return Some(parsed);
                 }
             }
@@ -67,6 +75,13 @@ fn looks_like_ttml(text: &str) -> bool {
     let head: String = text.chars().take(512).collect();
     let lower = head.to_ascii_lowercase();
     lower.contains("<tt") || (lower.starts_with("<?xml") && lower.contains("<body"))
+}
+
+fn looks_like_yrc(text: &str) -> bool {
+    text.lines().take(24).any(|raw_line| {
+        let line = raw_line.trim();
+        parse_yrc_line_header(line).is_some()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1218,4 +1233,480 @@ fn collapse_ws(s: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// NetEase Cloud Music YRC (Word/Syllable-Synced) & Technical Line Filtering
+// ---------------------------------------------------------------------------
+
+/// Returns `true` when `line` is a technical credit, composer/lyricist/producer
+/// attribution, or NetEase JSON metadata line rather than singable lyric content.
+pub fn is_technical_metadata_line(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Embedded NetEase JSON credit object: `{"t":0,"c":[{"tx":"作词: "},{"tx":"..."}]}`
+    if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains("\"c\"") {
+        return true;
+    }
+
+    // Check explicit `<credit_label>[:：]` prefixes (Chinese, Japanese, Korean, English).
+    if let Some((head, _tail)) = split_credit_colon(trimmed) {
+        let label = head
+            .trim()
+            .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '【' | '】' | '（' | '）'))
+            .trim();
+        let compact: String = label.chars().filter(|c| !c.is_whitespace()).collect();
+        let lower = label.to_ascii_lowercase();
+        const CJK_CREDIT_LABELS: &[&str] = &[
+            "作词", "作詞", "作曲", "编曲", "編曲", "词", "詞", "曲", "词曲", "詞曲",
+            "词/曲", "詞/曲", "制作人", "製作人", "制作", "製作", "混音", "母带", "母帶",
+            "母带处理", "母帶處理", "录音", "錄音", "录音室", "錄音室", "混音室", "和声",
+            "和聲", "和声编写", "监制", "監製", "出品", "出品人", "发行", "發行", "统筹",
+            "統籌", "企划", "企劃", "文案", "封面", "吉他", "贝斯", "貝斯", "键盘", "鍵盤",
+            "鼓", "弦乐", "弦樂", "演唱", "原唱", "翻唱", "统筹", "版权", "版權", "策划",
+            "策划人", "后期", "後期", "人声编辑", "音频编辑", "特别鸣谢",
+        ];
+        if CJK_CREDIT_LABELS.contains(&compact.as_str()) {
+            return true;
+        }
+        const EN_CREDIT_LABELS: &[&str] = &[
+            "lyricist",
+            "lyrics",
+            "lyrics by",
+            "words",
+            "words by",
+            "composer",
+            "composed by",
+            "music",
+            "music by",
+            "written by",
+            "songwriter",
+            "arranger",
+            "arranged by",
+            "arrangement",
+            "producer",
+            "produced by",
+            "executive producer",
+            "co-producer",
+            "mixed by",
+            "mixing",
+            "mixing engineer",
+            "mastered by",
+            "mastering",
+            "mastering engineer",
+            "recorded by",
+            "recording",
+            "recording engineer",
+            "engineer",
+            "vocals",
+            "backing vocals",
+            "background vocals",
+            "guitar",
+            "bass",
+            "drums",
+            "keyboards",
+            "piano",
+            "strings",
+            "studio",
+            "label",
+            "publisher",
+            "copyright",
+            "license",
+            "op",
+            "sp",
+            "isrc",
+        ];
+        if EN_CREDIT_LABELS.contains(&lower.as_str()) {
+            return true;
+        }
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("produced by ")
+        || lower.starts_with("written by ")
+        || lower.starts_with("composed by ")
+        || lower.starts_with("arranged by ")
+        || lower.starts_with("mixed by ")
+        || lower.starts_with("mastered by ")
+        || lower.starts_with("lyrics by ")
+    {
+        return true;
+    }
+
+    false
+}
+
+fn split_credit_colon(s: &str) -> Option<(&str, &str)> {
+    let ascii = s.find(':');
+    let fullwidth = s.find('：');
+    let idx = match (ascii, fullwidth) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    let head = &s[..idx];
+    // Avoid mistaking long lyric sentences containing a colon for a credit header.
+    if head.chars().count() > 28 {
+        return None;
+    }
+    let delim_len = if s[idx..].starts_with('：') {
+        '：'.len_utf8()
+    } else {
+        1
+    };
+    Some((head, &s[idx + delim_len..]))
+}
+
+/// Returns `true` for NetEase instrumental notice lines (e.g. `纯音乐，请欣赏`).
+pub fn is_netease_instrumental_notice(raw: &str) -> bool {
+    let t = raw.trim();
+    t.contains("纯音乐，请欣赏")
+        || t.contains("纯音乐, 请欣赏")
+        || t.contains("纯音乐，请您欣赏")
+        || t.contains("没有填词的纯音乐")
+        || t.eq_ignore_ascii_case("instrumental")
+        || t.eq_ignore_ascii_case("[instrumental]")
+}
+
+/// Returns `true` for NetEase placeholder lines indicating no lyrics exist yet.
+pub fn is_netease_no_lyrics_placeholder(raw: &str) -> bool {
+    let t = raw.trim();
+    t == "暂无歌词" || t.contains("暂时没有歌词") || t.contains("暂无歌词，请您欣赏")
+}
+
+/// Parses NetEase Cloud Music YRC word/syllable-timed lyrics:
+/// `[line_start_ms,line_duration_ms](word_start_ms,word_duration_ms,flags)text...`
+///
+/// Filters embedded JSON credit objects and technical attribution lines.
+/// Never fabricates word timestamps when none exist in the input.
+pub fn parse_yrc(raw: &str, source: LyricsSource) -> Option<SyncedLyrics> {
+    let text = raw.trim_start_matches('\u{feff}');
+    let mut lines: Vec<LyricLine> = Vec::new();
+    let mut any_word_timing = false;
+    let mut any_syllable_timing = false;
+    let mut saw_instrumental_notice = false;
+    let mut saw_no_lyrics_placeholder = false;
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Skip JSON metadata lines such as `{"t":0,"c":[{"tx":"作词: "},...]}`
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            continue;
+        }
+        let Some((line_start_ms, line_dur_ms, body)) = parse_yrc_line_header(trimmed) else {
+            continue;
+        };
+        let line_end_ms = line_start_ms.saturating_add(line_dur_ms);
+
+        let (display_text, words, has_syllables) = parse_yrc_word_spans(body);
+        let clean = display_text.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if is_netease_no_lyrics_placeholder(clean) {
+            saw_no_lyrics_placeholder = true;
+            continue;
+        }
+        if is_netease_instrumental_notice(clean) {
+            saw_instrumental_notice = true;
+            continue;
+        }
+        if is_technical_metadata_line(clean) {
+            continue;
+        }
+
+        if !words.is_empty() {
+            any_word_timing = true;
+            if has_syllables {
+                any_syllable_timing = true;
+            }
+        }
+        let end_ms = if line_dur_ms > 0 {
+            Some(line_end_ms)
+        } else {
+            words.last().and_then(|w| w.end_ms)
+        };
+        lines.push(LyricLine {
+            start_ms: Some(line_start_ms),
+            end_ms,
+            is_rtl: crate::bidi::is_rtl(clean),
+            text: clean.to_string(),
+            words,
+            role: VocalRole::Lead,
+            duet: DuetSide::Left,
+            romanized: None,
+            furigana: Vec::new(),
+            translation: None,
+        });
+    }
+
+    if lines.is_empty() {
+        if saw_instrumental_notice && !saw_no_lyrics_placeholder {
+            return Some(SyncedLyrics {
+                lines: Vec::new(),
+                precision: TimingPrecision::Line,
+                instrumental: true,
+                interludes: Vec::new(),
+                source,
+                offset_ms: 0,
+                language: None,
+            });
+        }
+        return None;
+    }
+
+    lines.sort_by_key(|l| (l.start_ms.unwrap_or(u32::MAX), l.role == VocalRole::Background));
+    fill_line_and_word_end_times(&mut lines);
+    let interludes = extract_interludes(&mut lines);
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    let precision = if any_syllable_timing {
+        TimingPrecision::Syllable
+    } else if any_word_timing {
+        TimingPrecision::Word
+    } else {
+        TimingPrecision::Line
+    };
+
+    Some(SyncedLyrics {
+        lines,
+        precision,
+        instrumental: false,
+        interludes,
+        source,
+        offset_ms: 0,
+        language: None,
+    })
+}
+
+/// Parses NetEase standard LRC while stripping JSON credit lines, technical credit
+/// attributions, `暂无歌词` placeholders, and optional `t == 0` `Title - Artist` header lines.
+pub fn parse_netease_lrc(
+    raw: &str,
+    query_title: &str,
+    query_artist: &str,
+) -> Option<SyncedLyrics> {
+    let mut parsed = parse_lrc_or_elrc(raw, LyricsSource::Netease)?;
+    let mut saw_instrumental_notice = parsed.instrumental;
+    let mut saw_no_lyrics_placeholder = false;
+
+    let norm_title = query_title.trim().to_ascii_lowercase();
+    let norm_artist = query_artist.trim().to_ascii_lowercase();
+
+    parsed.lines.retain(|line| {
+        let t = line.text.trim();
+        if t.is_empty() {
+            return false;
+        }
+        if is_netease_no_lyrics_placeholder(t) {
+            saw_no_lyrics_placeholder = true;
+            return false;
+        }
+        if is_netease_instrumental_notice(t) {
+            saw_instrumental_notice = true;
+            return false;
+        }
+        if is_technical_metadata_line(t) {
+            return false;
+        }
+        // Strip leading `00:00.00 Title - Artist` / `Artist - Title` title-card lines.
+        if line.start_ms.unwrap_or(u32::MAX) <= 1_500 && !norm_title.is_empty() {
+            let low = t.to_ascii_lowercase();
+            if let Some((left, right)) = low.split_once(" - ") {
+                let l = left.trim();
+                let r = right.trim();
+                let title_artist_match = (l == norm_title && !norm_artist.is_empty() && norm_artist.contains(r))
+                    || (r == norm_title && !norm_artist.is_empty() && norm_artist.contains(l))
+                    || (l == norm_title && r == norm_artist)
+                    || (r == norm_title && l == norm_artist);
+                if title_artist_match {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+
+    if parsed.lines.is_empty() {
+        if saw_instrumental_notice && !saw_no_lyrics_placeholder {
+            return Some(SyncedLyrics {
+                lines: Vec::new(),
+                precision: TimingPrecision::Line,
+                instrumental: true,
+                interludes: Vec::new(),
+                source: LyricsSource::Netease,
+                offset_ms: parsed.offset_ms,
+                language: None,
+            });
+        }
+        return None;
+    }
+
+    parsed.recompute_interludes();
+    Some(parsed)
+}
+
+/// Parses `[start_ms,duration_ms]rest` at the beginning of a YRC line.
+fn parse_yrc_line_header(line: &str) -> Option<(u32, u32, &str)> {
+    let inner = line.strip_prefix('[')?;
+    let close = inner.find(']')?;
+    let header = inner[..close].trim();
+    let (start_s, dur_s) = header.split_once(',')?;
+    let start_ms: u32 = start_s.trim().parse().ok()?;
+    let dur_ms: u32 = dur_s.trim().parse().ok()?;
+    Some((start_ms, dur_ms, &inner[close + 1..]))
+}
+
+/// Parses `(start_ms,duration_ms[,flags])` at the beginning of `s`.
+fn parse_yrc_word_tag(s: &str) -> Option<(u32, u32, usize)> {
+    let inner = s.strip_prefix('(')?;
+    let close = inner.find(')')?;
+    let tag = inner[..close].trim();
+    let mut parts = tag.split(',');
+    let start_ms: u32 = parts.next()?.trim().parse().ok()?;
+    let dur_ms: u32 = parts.next()?.trim().parse().ok()?;
+    if let Some(flags) = parts.next() {
+        let f = flags.trim();
+        if !f.is_empty() && !f.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((start_ms, dur_ms, 1 + close + 1))
+}
+
+fn find_next_yrc_word_tag(s: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(rel) = s[offset..].find('(') {
+        let idx = offset + rel;
+        if parse_yrc_word_tag(&s[idx..]).is_some() {
+            return Some(idx);
+        }
+        offset = idx + 1;
+    }
+    None
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF // Hiragana / Katakana
+            | 0x3400..=0x4DBF // CJK Ext A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+    )
+}
+
+fn should_merge_yrc_syllable(prev_text: &str, cur_text: &str) -> bool {
+    let Some(prev_last) = prev_text.chars().last() else {
+        return false;
+    };
+    let Some(cur_first) = cur_text.chars().next() else {
+        return false;
+    };
+    if is_cjk_char(prev_last) || is_cjk_char(cur_first) {
+        return false;
+    }
+    (prev_last.is_alphabetic() || matches!(prev_last, '\'' | '’' | '-'))
+        && (cur_first.is_alphabetic() || matches!(cur_first, '\'' | '’' | '-'))
+}
+
+fn parse_yrc_word_spans(body: &str) -> (String, Vec<LyricWord>, bool) {
+    let mut raw_spans: Vec<(u32, u32, &str)> = Vec::new();
+    let mut cursor = body;
+    while let Some(tag_pos) = find_next_yrc_word_tag(cursor) {
+        cursor = &cursor[tag_pos..];
+        let Some((start_ms, dur_ms, consumed)) = parse_yrc_word_tag(cursor) else {
+            break;
+        };
+        cursor = &cursor[consumed..];
+        let next_pos = find_next_yrc_word_tag(cursor).unwrap_or(cursor.len());
+        let piece = &cursor[..next_pos];
+        raw_spans.push((start_ms, dur_ms, piece));
+        cursor = &cursor[next_pos..];
+    }
+
+    if raw_spans.is_empty() {
+        return (body.trim().to_string(), Vec::new(), false);
+    }
+
+    let mut words: Vec<LyricWord> = Vec::new();
+    let mut has_syllables = false;
+
+    for (start_ms, dur_ms, piece) in raw_spans {
+        let end_ms = Some(start_ms.saturating_add(dur_ms.max(1)));
+        let starts_ws = piece.starts_with(char::is_whitespace);
+        let ends_ws = piece.ends_with(char::is_whitespace);
+        let trimmed = piece.trim();
+        if trimmed.is_empty() {
+            if let Some(prev) = words.last_mut() {
+                prev.trailing_space = true;
+            }
+            continue;
+        }
+
+        if starts_ws && let Some(prev) = words.last_mut() {
+            prev.trailing_space = true;
+        }
+
+        let prev_ended_ws = words.last().is_some_and(|w| w.trailing_space);
+        let merge_as_syllable = !starts_ws
+            && !prev_ended_ws
+            && words
+                .last()
+                .is_some_and(|w| should_merge_yrc_syllable(&w.text, trimmed));
+
+        if merge_as_syllable {
+            has_syllables = true;
+            if let Some(prev) = words.last_mut() {
+                if prev.syllables.is_empty() {
+                    prev.syllables.push(LyricSyllable {
+                        text: prev.text.clone(),
+                        start_ms: prev.start_ms,
+                        end_ms: prev.end_ms.or(Some(start_ms.max(prev.start_ms))),
+                    });
+                }
+                prev.syllables.push(LyricSyllable {
+                    text: trimmed.to_string(),
+                    start_ms,
+                    end_ms,
+                });
+                prev.text.push_str(trimmed);
+                if let Some(e) = end_ms {
+                    prev.end_ms = Some(prev.end_ms.map_or(e, |cur| cur.max(e)));
+                }
+                prev.trailing_space = ends_ws;
+            }
+        } else {
+            words.push(LyricWord {
+                text: trimmed.to_string(),
+                start_ms,
+                end_ms,
+                trailing_space: ends_ws,
+                syllables: Vec::new(),
+            });
+        }
+    }
+
+    let mut full_text = String::new();
+    for (idx, w) in words.iter().enumerate() {
+        full_text.push_str(&w.text);
+        if w.trailing_space && idx + 1 < words.len() {
+            full_text.push(' ');
+        }
+    }
+
+    (full_text.trim().to_string(), words, has_syllables)
 }

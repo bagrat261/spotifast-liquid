@@ -241,14 +241,16 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(window_controls.lyrics_top);
 
         let dark = theme::Palette::dark();
-        // Header row
+        // Row 1: truncated title on the left, close & fullscreen icon buttons on the right.
         ui.horizontal(|ui| {
-            theme::text(ui, gettext(app.locale, "Lyrics"), theme::bold(18.0), Color32::WHITE);
-            ui.add_space(6.0);
-            if small_glass_chip(ui, "Classic", false).clicked() {
-                app.exp_prefs.lyrics.enabled = false;
-                app.save_experimental_prefs();
-            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(gettext(app.locale, "Lyrics"))
+                        .font(theme::bold(18.0))
+                        .color(Color32::WHITE),
+                )
+                .truncate(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
@@ -274,26 +276,40 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
-                let expand_label = if app.exp_prefs.lyrics.sidebar_expanded { "Narrow" } else { "Wide" };
-                if small_glass_chip(ui, expand_label, app.exp_prefs.lyrics.sidebar_expanded).clicked() {
-                    app.exp_prefs.lyrics.sidebar_expanded = !app.exp_prefs.lyrics.sidebar_expanded;
-                    app.save_experimental_prefs();
-                }
-                if small_glass_chip(ui, "Edit", false).clicked() {
-                    app.open_lyrics_editor();
-                    app.actions.push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
-                }
-                if small_glass_chip(ui, "⚙", app.lyrics_spring_sidebar.settings_open).clicked() {
-                    app.lyrics_spring_sidebar.settings_open = !app.lyrics_spring_sidebar.settings_open;
-                }
-                if matches!(&app.lyrics, Loadable::Loaded(Some(_)))
-                    && !app.lyrics_following
-                    && theme::pill_button(ui, &dark, "Follow", false).clicked()
-                {
-                    app.lyrics_following = true;
-                    app.lyrics_line_shown = None;
-                }
             });
+        });
+        ui.add_space(4.0);
+        // Row 2: wrapping compact control chips so narrow widths / locales never collide.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            if small_glass_chip(ui, "Classic", false).clicked() {
+                app.exp_prefs.lyrics.enabled = false;
+                app.save_experimental_prefs();
+            }
+            if small_glass_chip(ui, "Edit", false).clicked() {
+                app.open_lyrics_editor();
+                app.actions
+                    .push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
+            }
+            if small_glass_chip(ui, "⚙", app.lyrics_spring_sidebar.settings_open).clicked() {
+                app.lyrics_spring_sidebar.settings_open = !app.lyrics_spring_sidebar.settings_open;
+            }
+            let expand_label = if app.exp_prefs.lyrics.sidebar_expanded {
+                "Narrow"
+            } else {
+                "Wide"
+            };
+            if small_glass_chip(ui, expand_label, app.exp_prefs.lyrics.sidebar_expanded).clicked() {
+                app.exp_prefs.lyrics.sidebar_expanded = !app.exp_prefs.lyrics.sidebar_expanded;
+                app.save_experimental_prefs();
+            }
+            if matches!(&app.lyrics, Loadable::Loaded(Some(_)))
+                && !app.lyrics_following
+                && theme::pill_button(ui, &dark, "Follow", false).clicked()
+            {
+                app.lyrics_following = true;
+                app.lyrics_line_shown = None;
+            }
         });
 
         if app.lyrics_spring_sidebar.settings_open {
@@ -332,38 +348,22 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             }
             let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
 
-            // Background layer: MilkDrop (when enabled & active) -> GPU Fluid Shader -> Blurred Cover
-            #[allow(unused_mut)]
-            let mut drew_milkdrop = false;
-            #[cfg(feature = "milkdrop")]
-            {
-                drew_milkdrop = super::lyrics::milkdrop_backdrop_for_advanced(app, ui, rect);
-            }
-            if !drew_milkdrop {
-                if prefs.animated_background {
-                    liquid_shader::paint_fluid_backdrop(
-                        &ui.painter().with_clip_rect(rect),
-                        rect,
-                        FluidShaderParams {
-                            colors: app.album_colors.colors(),
-                            time_sec: app.album_colors.phase_sec(),
-                            mode: if prefs.oled_mode { 3.0 } else { 0.0 },
-                            warp: if prefs.low_power { 0.35 } else { 0.85 },
-                            brightness: 0.78,
-                            frost: 0.68,
-                        },
-                    );
-                } else {
-                    super::lyrics::classic_background_for_advanced(app, ui, rect);
-                }
-            }
-
-            #[cfg(feature = "milkdrop")]
-            if ui
-                .interact(rect, ui.scope_id().with("adv-lyrics-backdrop"), Sense::click())
-                .clicked()
-            {
-                app.actions.push(Action::ToggleLyricsMilkdrop);
+            // Background layer: GPU Fluid Shader -> Blurred Cover
+            if prefs.animated_background {
+                liquid_shader::paint_fluid_backdrop(
+                    &ui.painter().with_clip_rect(rect),
+                    rect,
+                    FluidShaderParams {
+                        colors: app.album_colors.colors(),
+                        time_sec: app.album_colors.phase_sec(),
+                        mode: if prefs.oled_mode { 3.0 } else { 0.0 },
+                        warp: if prefs.low_power { 0.35 } else { 0.85 },
+                        brightness: 0.78,
+                        frost: 0.68,
+                    },
+                );
+            } else {
+                super::lyrics::classic_background_for_advanced(app, ui, rect);
             }
 
             let top = theme::titlebar_inset(ui.ctx()) + 20.0;
@@ -438,9 +438,8 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
 
 fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
     let dark = theme::Palette::dark();
-    ui.horizontal(|ui| {
-        theme::text(ui, "Liquid Karaoke", theme::bold(18.0), Color32::WHITE);
-        ui.add_space(8.0);
+    let compact = ui.available_width() < 780.0;
+    let draw_chips = |app: &mut App, ui: &mut egui::Ui| {
         if small_glass_chip(ui, "Classic View", false).clicked() {
             app.exp_prefs.lyrics.enabled = false;
             app.save_experimental_prefs();
@@ -467,7 +466,16 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
         }
         if small_glass_chip(ui, "Edit Sync", false).clicked() {
             app.open_lyrics_editor();
-            app.actions.push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
+            app.actions
+                .push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
+        }
+    };
+
+    ui.horizontal(|ui| {
+        theme::text(ui, "Liquid Karaoke", theme::bold(18.0), Color32::WHITE);
+        if !compact {
+            ui.add_space(8.0);
+            draw_chips(app, ui);
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -491,6 +499,14 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
+
+    if compact {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            draw_chips(app, ui);
+        });
+    }
 }
 
 fn cinema_track_strip(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPlaying) {
@@ -559,20 +575,12 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         cover,
         radius,
     );
-    // Subtle specular glass border + top catchlight around the album cover
+    // Subtle specular glass border around the album cover
     ui.painter().rect_stroke(
         cover,
         CornerRadius::same(radius as u8),
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 58)),
         StrokeKind::Inside,
-    );
-    let catch_inset = (radius * 0.9).min(cover.width() * 0.25);
-    ui.painter().line_segment(
-        [
-            pos2(cover.left() + catch_inset, cover.top() + 1.0),
-            pos2(cover.right() - catch_inset, cover.top() + 1.0),
-        ],
-        Stroke::new(1.25, Color32::from_rgba_unmultiplied(255, 255, 255, 118)),
     );
 
     let text_rect = Rect::from_min_max(pos2(column.left(), cover.bottom() + 20.0), column.max);
@@ -620,6 +628,7 @@ fn lyrics_attribution_badge(app: &App) -> Option<String> {
         let src = match rich.source {
             LyricsSource::SpotifySession => "Spotify",
             LyricsSource::Lrclib => "LRCLIB",
+            LyricsSource::Netease => "NetEase",
             LyricsSource::CustomLrclib => "Custom LRCLIB",
             LyricsSource::UserImport => "User Import",
             LyricsSource::LocalSidecarFile => "Local File",
@@ -635,9 +644,38 @@ fn lyrics_attribution_badge(app: &App) -> Option<String> {
     };
     let total_off = app.total_lyrics_offset_ms();
     if total_off != 0 {
-        Some(format!("{badge} · {total_off:+}ms"))
+        Some(format!("{badge} · {}", format_lyrics_offset_secs(total_off)))
     } else {
         Some(badge)
+    }
+}
+
+/// Formats a lyrics synchronization offset in seconds (e.g. `0.0s`, `-0.5s`, `+0.5s`).
+pub fn format_lyrics_offset_secs(offset_ms: i32) -> String {
+    if offset_ms == 0 {
+        return "0.0s".into();
+    }
+    if offset_ms % 100 == 0 {
+        format!("{:+.1}s", offset_ms as f32 / 1000.0)
+    } else {
+        format!("{:+.2}s", offset_ms as f32 / 1000.0)
+    }
+}
+
+/// Accurate tooltip for a lyrics sync offset adjustment chip/button.
+///
+/// Matches [`SyncedLyrics::effective_position_ms`]: a positive offset advances
+/// the effective lyric clock (`raw + offset`), so lyrics appear **earlier**;
+/// a negative offset delays it, so lyrics appear **later**.
+pub(crate) fn lyrics_offset_tooltip(delta_ms: i32) -> &'static str {
+    match delta_ms {
+        -500 => "Shift this track's lyrics later by 0.5s",
+        -100 => "Shift this track's lyrics later by 0.1s",
+        0 => "Reset this track's sync offset to 0.0s",
+        100 => "Shift this track's lyrics earlier by 0.1s",
+        500 => "Shift this track's lyrics earlier by 0.5s",
+        d if d < 0 => "Shift this track's lyrics later",
+        _ => "Shift this track's lyrics earlier",
     }
 }
 
@@ -725,8 +763,17 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             .color(Color32::from_gray(210)),
     );
 
-    // Interactive seek scrub capsule
-    let remaining_w = (bar.available_width() - 48.0).max(60.0);
+    // Interactive seek scrub capsule (reserve exact room for the duration label)
+    let dur_text = format_mmss(now.duration_ms);
+    let dur_color = Color32::from_gray(180);
+    let dur_w = bar
+        .painter()
+        .layout_no_wrap(dur_text.clone(), theme::regular(12.0), dur_color)
+        .size()
+        .x
+        + bar.spacing().item_spacing.x
+        + 4.0;
+    let remaining_w = (bar.available_width() - dur_w).max(40.0);
     let (track_rect, track_resp) =
         bar.allocate_exact_size(vec2(remaining_w, 16.0), Sense::click_and_drag());
     let cy = track_rect.center().y;
@@ -752,9 +799,9 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     }
 
     bar.label(
-        egui::RichText::new(format_mmss(now.duration_ms))
+        egui::RichText::new(dur_text)
             .font(theme::regular(12.0))
-            .color(Color32::from_gray(180)),
+            .color(dur_color),
     );
 }
 
@@ -817,18 +864,42 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new(format!("Offset: {:+}ms", app.lyrics_user_offset_ms))
-                    .size(12.0)
-                    .color(Color32::from_gray(210)),
+                egui::RichText::new(format!(
+                    "Track sync: {}",
+                    format_lyrics_offset_secs(app.lyrics_user_offset_ms)
+                ))
+                .size(12.0)
+                .color(Color32::from_gray(210)),
             );
-            for delta in [-500, -100, 100, 500] {
-                let lbl = format!("{delta:+}ms");
-                if small_glass_chip(ui, &lbl, false).clicked() {
-                    app.adjust_lyrics_offset(delta);
-                }
+            if small_glass_chip(ui, "-0.5s", false)
+                .on_hover_text(lyrics_offset_tooltip(-500))
+                .clicked()
+            {
+                app.adjust_lyrics_offset(-500);
             }
-            if app.lyrics_user_offset_ms != 0 && small_glass_chip(ui, "Reset", false).clicked() {
+            if small_glass_chip(ui, "-0.1s", false)
+                .on_hover_text(lyrics_offset_tooltip(-100))
+                .clicked()
+            {
+                app.adjust_lyrics_offset(-100);
+            }
+            if small_glass_chip(ui, "Reset", app.lyrics_user_offset_ms != 0)
+                .on_hover_text(lyrics_offset_tooltip(0))
+                .clicked()
+            {
                 app.set_lyrics_offset(0);
+            }
+            if small_glass_chip(ui, "+0.1s", false)
+                .on_hover_text(lyrics_offset_tooltip(100))
+                .clicked()
+            {
+                app.adjust_lyrics_offset(100);
+            }
+            if small_glass_chip(ui, "+0.5s", false)
+                .on_hover_text(lyrics_offset_tooltip(500))
+                .clicked()
+            {
+                app.adjust_lyrics_offset(500);
             }
             if small_glass_chip(ui, "Import .ttml/.lrc…", false).clicked() {
                 app.pick_and_import_lyrics_file(ui.ctx());
@@ -998,7 +1069,7 @@ fn render_karaoke_list(
                 && resp.clicked()
                 && let Some(start) = line.start_ms
             {
-                clicked_seek = Some(start);
+                clicked_seek = Some(lyrics.raw_seek_position_ms(start, offset_ms));
             }
 
             // Show mid-song instrumental interlude pulsing dots right below the finished line.
@@ -1584,5 +1655,32 @@ mod tests {
         let (y, moving) = s.step(600.0, 0.016, true);
         assert_eq!(y, 600.0);
         assert!(!moving);
+    }
+
+    #[test]
+    fn offset_tooltips_match_effective_position_direction() {
+        let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
+        // Line 0 starts at 8_000 ms.
+        // With -500 ms offset, at raw 8_000 ms effective pos is 7_500 -> line 0 has NOT started yet (lyrics appear LATER).
+        assert_eq!(rich.effective_position_ms(8_000, -500), 7_500);
+        assert_eq!(rich.active_line_at(8_000, -500), None);
+        assert!(lyrics_offset_tooltip(-500).contains("later"));
+        assert!(lyrics_offset_tooltip(-100).contains("later"));
+
+        // With +500 ms offset, at raw 7_500 ms effective pos is 8_000 -> line 0 IS active (lyrics appear EARLIER).
+        assert_eq!(rich.effective_position_ms(7_500, 500), 8_000);
+        assert_eq!(rich.active_line_at(7_500, 500), Some(0));
+        assert!(lyrics_offset_tooltip(500).contains("earlier"));
+        assert!(lyrics_offset_tooltip(100).contains("earlier"));
+
+        assert!(lyrics_offset_tooltip(0).contains("Reset"));
+    }
+
+    #[test]
+    fn format_lyrics_offset_secs_formats_signed_seconds() {
+        assert_eq!(format_lyrics_offset_secs(0), "0.0s");
+        assert_eq!(format_lyrics_offset_secs(-500), "-0.5s");
+        assert_eq!(format_lyrics_offset_secs(500), "+0.5s");
+        assert_eq!(format_lyrics_offset_secs(-150), "-0.15s");
     }
 }

@@ -14,11 +14,10 @@ pub mod credentials;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod device_history;
+pub mod discord_rpc;
 pub mod emoji;
 pub mod eq;
 pub mod experimental_prefs;
-#[cfg(feature = "extensions")]
-pub mod extensions;
 pub mod gpu_telemetry;
 pub mod history;
 pub mod http;
@@ -65,6 +64,7 @@ pub mod soloist;
 pub mod sonos;
 mod storage;
 pub mod system_fonts;
+pub mod telemetry;
 pub mod terminate;
 pub mod theme;
 pub mod theme_import;

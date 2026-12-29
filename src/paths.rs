@@ -183,6 +183,11 @@ impl AppDirs {
         self.state.join("panic.log")
     }
 
+    /// Scrubbed crash report saved by the panic hook for optional anonymous upload on next start.
+    pub fn pending_crash_file(&self) -> PathBuf {
+        self.state.join("pending_crash.json")
+    }
+
     pub fn credentials_dir(&self) -> PathBuf {
         self.state.join("credentials")
     }

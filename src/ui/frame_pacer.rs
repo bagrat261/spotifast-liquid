@@ -17,7 +17,7 @@ mod win_timer {
     use std::ffi::{CString, c_void};
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
     type TimePeriodFn = unsafe extern "system" fn(u32) -> u32;
 
@@ -35,8 +35,12 @@ mod win_timer {
     fn load_winmm() -> Option<&'static WinmmFns> {
         WINMM
             .get_or_init(|| unsafe {
-                let lib_name = CString::new("winmm.dll").ok()?;
-                let module = LoadLibraryA(lib_name.as_ptr().cast::<u8>());
+                let lib_name: Vec<u16> = "winmm.dll\0".encode_utf16().collect();
+                let module = LoadLibraryExW(
+                    lib_name.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
                 if module.is_null() {
                     return None;
                 }

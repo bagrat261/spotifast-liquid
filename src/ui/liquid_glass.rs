@@ -197,7 +197,7 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
     );
 }
 
-/// Menu item placed in the Profile Menu right beside Extensions.
+/// Menu item placed in the Profile Menu.
 pub fn profile_menu_item(ui: &mut fastframe_ui::MenuUi<'_>, app: &mut App) {
     if super::widgets::menu_item(
         ui,
@@ -474,11 +474,48 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                             egui::DragValue::new(
                                 &mut app.exp_prefs.lyrics.providers.duration_tolerance_secs,
                             )
-                            .range(2..=60)
+                            .range(1..=crate::lyrics_engine::STRICT_MAX_DURATION_TOLERANCE_SECS)
                             .suffix(" s"),
                         )
                         .changed();
                 });
+                if app.now_playing().is_some() {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        theme::text(
+                            ui,
+                            format!(
+                                "Track Sync ({}):",
+                                crate::ui::advanced_lyrics::format_lyrics_offset_secs(
+                                    app.lyrics_user_offset_ms
+                                )
+                            ),
+                            theme::regular(12.5),
+                            palette.secondary,
+                        );
+                        if ui
+                            .small_button("-0.5s")
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(-500))
+                            .clicked()
+                        {
+                            app.adjust_lyrics_offset(-500);
+                        }
+                        if ui
+                            .small_button("Reset")
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(0))
+                            .clicked()
+                        {
+                            app.set_lyrics_offset(0);
+                        }
+                        if ui
+                            .small_button("+0.5s")
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(500))
+                            .clicked()
+                        {
+                            app.adjust_lyrics_offset(500);
+                        }
+                    });
+                }
                 ui.add_space(4.0);
                 let order_snapshot = app.exp_prefs.lyrics.providers.provider_order.clone();
                 let len = order_snapshot.len();

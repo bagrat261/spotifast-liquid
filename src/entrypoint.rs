@@ -31,76 +31,6 @@ struct Cli {
     #[arg(long)]
     start_hidden: bool,
 
-    /// Directory containing Spicetify-compatible `.js` extensions.
-    #[cfg(feature = "extensions")]
-    #[arg(long, value_name = "DIR")]
-    extensions_dir: Option<std::path::PathBuf>,
-
-    /// Disable the Spicetify JavaScript extension host for this session.
-    #[cfg(feature = "extensions")]
-    #[arg(long)]
-    disable_extensions: bool,
-
-    /// Start the extension host in Safe Mode (discover extensions without executing JS).
-    #[cfg(feature = "extensions")]
-    #[arg(long)]
-    extensions_safe_mode: bool,
-
-    /// Enable the experimental native Apple Music-inspired Advanced Lyrics mode.
-    #[arg(long)]
-    advanced_lyrics: bool,
-
-    /// Start Advanced Lyrics directly in Cinema mode.
-    #[arg(long)]
-    lyrics_cinema: bool,
-
-    /// Cap Advanced Lyrics animation refresh rate (`30`, `60`, `120`, `144`, or `240`).
-    #[arg(long, value_name = "FPS")]
-    lyrics_fps: Option<u32>,
-
-    /// Enable Low-Power mode (30 FPS motion cap and simplified background shaders).
-    #[arg(long)]
-    low_power: bool,
-
-    /// Enable the experimental native Liquid Glass theme (dark variant unless --liquid-glass-light).
-    #[arg(long)]
-    liquid_glass: bool,
-
-    /// Enable the experimental native Liquid Glass theme in its light variant.
-    #[arg(long)]
-    liquid_glass_light: bool,
-
-    /// Record real UI frame intervals to a JSON file for performance benchmarking.
-    #[arg(long, value_name = "FILE")]
-    bench_frame_times: Option<std::path::PathBuf>,
-
-    /// Experimental opt-in SNI mode (without WARP): candidate IP(s) or exact
-    /// Spotify `host=IP` mappings (repeatable or comma-separated). Temporarily
-    /// overrides any saved proxy for this session only without modifying settings
-    /// or OS DNS/hosts.
-    #[arg(long = "sni-ip", value_name = "IP_OR_HOST=IP")]
-    sni_ip: Vec<String>,
-
-    /// Path to a plain-text file with SNI candidate IPs or `host=IP` mappings
-    /// (one per line, `#` comments ignored).
-    #[arg(long = "sni-list", value_name = "FILE")]
-    sni_list: Option<std::path::PathBuf>,
-
-    /// Restrict experimental SNI mode to specific exact allowed Spotify hostnames
-    /// (repeatable; defaults to api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com).
-    #[arg(long = "sni-host", value_name = "HOST")]
-    sni_host: Vec<String>,
-
-    /// Run the token-free SNI TLS probe from the command line, print the selected
-    /// route or refusal diagnostics, and exit without starting the GUI.
-    #[arg(long = "sni-check")]
-    sni_check: bool,
-
-    /// Force-disable the built-in librespot playback engine for this session
-    /// (official Web API and Soloist only).
-    #[arg(long = "no-librespot")]
-    no_librespot: bool,
-
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -157,6 +87,61 @@ struct Cli {
     #[cfg(feature = "demo")]
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_demo_size)]
     demo_size: Option<[f32; 2]>,
+
+    /// Experimental opt-in SNI mode (without WARP): candidate IP(s) or exact
+    /// Spotify `host=IP` mappings (repeatable or comma-separated). Temporarily
+    /// overrides any saved proxy for this session only without modifying settings
+    /// or OS DNS/hosts.
+    #[arg(long = "sni-ip", value_name = "IP_OR_HOST=IP")]
+    sni_ip: Vec<String>,
+
+    /// Path to a plain-text file with SNI candidate IPs or `host=IP` mappings
+    /// (one per line, `#` comments ignored).
+    #[arg(long = "sni-list", value_name = "FILE")]
+    sni_list: Option<std::path::PathBuf>,
+
+    /// Restrict experimental SNI mode to specific exact allowed Spotify hostnames
+    /// (repeatable; defaults to api.spotify.com, accounts.spotify.com, spclient.wg.spotify.com).
+    #[arg(long = "sni-host", value_name = "HOST")]
+    sni_host: Vec<String>,
+
+    /// Run the token-free SNI TLS probe from the command line, print the selected
+    /// route or refusal diagnostics, and exit without starting the GUI.
+    #[arg(long = "sni-check")]
+    sni_check: bool,
+
+    /// Force-disable the built-in librespot playback engine for this session
+    /// (official Web API and Soloist only).
+    #[arg(long = "no-librespot")]
+    no_librespot: bool,
+
+    /// Enable the native Liquid Karaoke (Advanced Lyrics) mode.
+    #[arg(long)]
+    advanced_lyrics: bool,
+
+    /// Start Liquid Karaoke directly in Cinema mode.
+    #[arg(long)]
+    lyrics_cinema: bool,
+
+    /// Cap Liquid Karaoke / Liquid Glass animation refresh rate (`30`, `60`, `120`, `144`, or `240`).
+    #[arg(long, value_name = "FPS")]
+    lyrics_fps: Option<u32>,
+
+    /// Enable Low-Power mode (30 FPS motion cap and simplified background shaders).
+    #[arg(long)]
+    low_power: bool,
+
+    /// Enable the native Liquid Glass theme (dark variant unless --liquid-glass-light).
+    #[arg(long)]
+    liquid_glass: bool,
+
+    /// Enable the native Liquid Glass theme in its light variant.
+    #[arg(long)]
+    liquid_glass_light: bool,
+
+    /// Record real UI frame intervals and DXGI VRAM telemetry to a JSON file.
+    #[arg(long, value_name = "FILE")]
+    bench_frame_times: Option<std::path::PathBuf>,
 
     /// Hold a drag for `--demo-shot`: press the primary button at the first
     /// point, move to the second and keep it held, as `X,Y:X,Y` in points.
@@ -603,6 +588,9 @@ pub(crate) fn run() -> eframe::Result<()> {
         eprintln!("not logging: {error}");
     }
     folders.log();
+    if guarded {
+        spotifast::telemetry::install_panic_hook(dirs.state.clone());
+    }
     if let Err(error) = dirs_ready {
         log::warn!("unable to create the application directories: {error}");
     }
@@ -618,13 +606,13 @@ pub(crate) fn run() -> eframe::Result<()> {
     // opens, when it installs on its own. The helper relaunches the new
     // version with this launch's link and options; it shows the window,
     // as every restart after an update does, to confirm it started.
+    let restart = session_arguments(&cli);
     if guarded {
         let newest_run = spotifast::updates::policy::newest_run(
             spotifast::updates::VERSION,
             settings.newest_run.as_deref(),
         );
-        let relaunch =
-            relaunch_arguments(cli.link.as_deref(), cli.device_name.as_deref(), cli.verbose);
+        let relaunch = startup_arguments(&cli);
         if spotifast::updates::install_kept(
             settings.update_automatically,
             Some(&newest_run),
@@ -689,7 +677,9 @@ pub(crate) fn run() -> eframe::Result<()> {
         initial_sni_input,
         cli.no_librespot,
     );
+    app.update_restart_arguments = restart;
     if guarded {
+        spotifast::telemetry::set_crash_capture(app.exp_prefs.telemetry.enabled);
         app.remember_newest_run();
         app.enable_desktop_themes();
     }
@@ -752,24 +742,13 @@ pub(crate) fn run() -> eframe::Result<()> {
     if cli.liquid_glass || cli.liquid_glass_light {
         app.exp_prefs.liquid_glass.enabled = true;
         if cli.liquid_glass_light {
-            app.exp_prefs.liquid_glass.variant = spotifast::experimental_prefs::LiquidGlassVariant::Light;
+            app.exp_prefs.liquid_glass.variant =
+                spotifast::experimental_prefs::LiquidGlassVariant::Light;
         }
     }
     app.exp_prefs.lyrics.sanitize();
     app.exp_prefs.liquid_glass.sanitize();
     app.frame_time_log_path = cli.bench_frame_times.clone();
-
-    #[cfg(feature = "extensions")]
-    if !cli.disable_extensions {
-        let override_dir = cli
-            .extensions_dir
-            .clone()
-            .or_else(|| std::env::var_os("SPOTIFAST_EXTENSIONS_DIR").map(std::path::PathBuf::from));
-        let safe_mode = cli.extensions_safe_mode
-            || std::env::var("SPOTIFAST_EXTENSIONS_SAFE_MODE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        app.start_extensions(&waker, override_dir, safe_mode);
-    }
     #[cfg(feature = "demo")]
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
@@ -949,35 +928,39 @@ struct MiniWindow {
 }
 
 impl MiniWindow {
-    fn wanted(app: &app::App) -> Option<Self> {
-        app.settings.winamp_window.then(|| Self {
-            size: spotifast::ui::winamp::initial_size(&app.settings, &app.winamp.skin),
-            geometry: Geometry {
-                position: app.winamp.geometry.position,
-                ..Geometry::default()
-            },
-            on_top: app.settings.winamp_on_top,
-            taskbar: app.settings.winamp_show_taskbar,
-            storage_path: app.dirs.cache.join("winamp.ron"),
-        })
+    fn wanted(_app: &app::App) -> Option<Self> {
+        None
     }
 }
 
-/// What the new version starts with after an update installed at start:
-/// the link this launch opens and the options that change the session.
-fn relaunch_arguments(link: Option<&str>, device_name: Option<&str>, verbose: bool) -> Vec<String> {
+fn startup_arguments(cli: &Cli) -> Vec<String> {
+    let mut arguments = session_arguments(cli);
+    arguments.extend(cli.link.iter().cloned());
+    arguments
+}
+
+/// Preserve session policy across both update paths. Only startup replays a link.
+fn session_arguments(cli: &Cli) -> Vec<String> {
     let mut arguments = Vec::new();
-    if let Some(name) = device_name {
-        arguments.extend(["--device-name".to_owned(), name.to_owned()]);
+    if let Some(name) = &cli.device_name {
+        arguments.extend(["--device-name".to_owned(), name.clone()]);
     }
-    if verbose {
+    if cli.verbose {
         arguments.push("--verbose".to_owned());
     }
-    // Never after `--`: the helper adds `--update-receipt` after these, and
-    // `fastframe_update::intercept` reads no flag past `--`. A link given
-    // here already parsed as a link, so it can't be taken for a flag.
-    if let Some(link) = link {
-        arguments.push(link.to_owned());
+    if cli.no_librespot {
+        arguments.push("--no-librespot".to_owned());
+    }
+    if let Some(path) = &cli.sni_list {
+        // The update helper may relaunch from a different working directory.
+        let list = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        arguments.extend(["--sni-list".into(), list.to_string_lossy().into_owned()]);
+    }
+    for ip in &cli.sni_ip {
+        arguments.extend(["--sni-ip".into(), ip.clone()]);
+    }
+    for host in &cli.sni_host {
+        arguments.extend(["--sni-host".into(), host.clone()]);
     }
     arguments
 }
@@ -1122,11 +1105,16 @@ fn native_options(
                 // Removing its decorations lets the app surface fill the window.
                 .with_decorations(main_window_decorated(fastframe_titlebar::enabled()))
                 .with_inner_size(size)
-                .with_min_inner_size(inner_size.unwrap_or(spotifast::window::MAIN_MIN_SIZE))
                 .with_fullscreen(fullscreen);
             if inner_size.is_some() {
-                viewport.with_max_inner_size(size)
+                viewport.with_min_inner_size(size).with_max_inner_size(size)
             } else {
+                // On Windows the builder sets a physical minimum before moving
+                // to the saved monitor. A 150% minimum would inflate a 760-wide
+                // window to 1140 on a 100% display. Let keep_room_for_panels
+                // set it on the first frame, once the destination DPI is known.
+                #[cfg(not(windows))]
+                let viewport = viewport.with_min_inner_size(spotifast::window::MAIN_MIN_SIZE);
                 // The size, position and maximized state it was left in,
                 // before the window exists. eframe's own saved window, where
                 // there is one, still wins over this.
@@ -1262,8 +1250,23 @@ mod native_window_tests {
 
         let demo = native_options(false, None, Some([760.0, 520.0]), geometry);
         assert_eq!(demo.viewport.inner_size, Some(egui::vec2(760.0, 520.0)));
+        assert_eq!(demo.viewport.min_inner_size, demo.viewport.inner_size);
+        assert_eq!(demo.viewport.max_inner_size, demo.viewport.inner_size);
         assert_eq!(demo.viewport.position, None);
         assert_eq!(demo.viewport.maximized, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restored_window_waits_for_the_destination_dpi_before_setting_its_minimum() {
+        let geometry = Geometry {
+            size: Some([760.0, 899.0]),
+            position: Some([3840.0, 941.0]),
+            maximized: false,
+        };
+        let viewport = native_options(false, None, None, geometry).viewport;
+        assert_eq!(viewport.inner_size, Some(egui::vec2(760.0, 899.0)));
+        assert_eq!(viewport.min_inner_size, None);
     }
 
     /// The mini player takes only its position from what was remembered: the
@@ -1555,6 +1558,7 @@ impl Shell {
         // unplugged since) comes back onto one.
         if !std::mem::replace(&mut self.recovery_checked, true) {
             fastframe_shell::window::recover_offscreen(ctx, frame);
+            self.app.leave_restored_full_screen(ctx);
         }
         self.read_screen_hz(ctx, frame);
         let app = &mut *self.app;
@@ -1777,12 +1781,29 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::*;
 
+    #[test]
+    fn installer_preserves_existing_sni_list() {
+        let script = include_str!("../packaging/windows/spotifast-liquid.iss");
+        let source = script
+            .lines()
+            .find(|line| line.starts_with(r#"Source: "sni-proxies.txt";"#))
+            .unwrap();
+        assert!(source.split_whitespace().any(|flag| flag == "onlyifdoesntexist"));
+    }
+
     /// An update installed at start relaunches with this launch's link and
     /// options, and no `--` that would hide the receipt flag the helper adds.
     #[test]
     fn an_update_installed_at_start_relaunches_with_the_launchs_link() {
         let link = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
-        let arguments = relaunch_arguments(Some(link), Some("Desk"), true);
+        let original = Cli::try_parse_from([
+            "spotifast", "--device-name", "Desk", "--verbose", "--no-librespot",
+            "--sni-list", "my proxies.txt", "--sni-ip", "192.0.2.1", "--sni-ip",
+            "192.0.2.2", "--sni-host", "api.spotify.com", link,
+        ])
+        .unwrap();
+        assert!(!session_arguments(&original).iter().any(|arg| arg == link));
+        let arguments = startup_arguments(&original);
         // fastframe_update::intercept reads no flag past `--`, and the
         // helper puts its receipt flag after these.
         assert!(!arguments.iter().any(|argument| argument == "--"));
@@ -1792,7 +1813,14 @@ mod tests {
         assert_eq!(cli.link.as_deref(), Some(link));
         assert_eq!(cli.device_name.as_deref(), Some("Desk"));
         assert!(cli.verbose);
-        assert!(relaunch_arguments(None, None, false).is_empty());
+        assert!(cli.no_librespot);
+        assert_eq!(cli.sni_ip, original.sni_ip);
+        assert_eq!(cli.sni_host, original.sni_host);
+        assert_eq!(
+            cli.sni_list,
+            Some(std::path::absolute(original.sni_list.unwrap()).unwrap())
+        );
+        assert!(session_arguments(&Cli::try_parse_from(["spotifast"]).unwrap()).is_empty());
     }
 
     /// The login entry's `--start-hidden` starts in the tray, unless the

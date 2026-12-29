@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::glow::{self, HasContext};
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, epaint};
+use egui::{Color32, CornerRadius, Painter, Rect, Shape, Stroke, StrokeKind, epaint};
 
 /// Uniform parameters uploaded per-frame to the fluid / liquid-glass GPU shader.
 #[derive(Clone, Copy, Debug)]
@@ -612,37 +612,6 @@ pub fn paint_glass_surface_ex(
     }
 
     if refraction_highlights {
-        // 3b. Soft upper curved-glass glossy sheen gradient (top 26% of panel)
-        let sheen_h = (rect.height() * 0.26).clamp(12.0, 88.0);
-        let sheen_rect = Rect::from_min_max(
-            rect.min,
-            Pos2::new(rect.right(), (rect.top() + sheen_h).min(rect.bottom())),
-        );
-        let sheen_top = if oled {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-        } else if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 76)
-        };
-        let mut mesh = epaint::Mesh::default();
-        let uv = Pos2::ZERO;
-        mesh.vertices.push(epaint::Vertex { pos: sheen_rect.left_top(), uv, color: sheen_top });
-        mesh.vertices.push(epaint::Vertex { pos: sheen_rect.right_top(), uv, color: sheen_top });
-        mesh.vertices.push(epaint::Vertex {
-            pos: sheen_rect.right_bottom(),
-            uv,
-            color: Color32::TRANSPARENT,
-        });
-        mesh.vertices.push(epaint::Vertex {
-            pos: sheen_rect.left_bottom(),
-            uv,
-            color: Color32::TRANSPARENT,
-        });
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.with_clip_rect(rect).add(Shape::mesh(mesh));
-
         // 4. Outer crisp glass edge stroke (subtle dark silhouette hairline on Light Glass for crisp separation)
         if !dark {
             painter.rect_stroke(
@@ -660,35 +629,52 @@ pub fn paint_glass_surface_ex(
             Color32::from_rgba_unmultiplied(255, 255, 255, 225)
         };
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+}
 
-        // 5. Inner specular top catchlight simulating curved glass refraction (cleanly inset past corner arc)
-        let inset = rect.shrink(1.0);
-        let corner_pad = (radius * 0.92).min(inset.width() * 0.30);
-        if inset.width() > corner_pad * 2.2 && inset.height() > 6.0 {
-            let y = inset.top() + 0.75;
-            let x0 = inset.left() + corner_pad;
-            let x1 = inset.right() - corner_pad;
-            let spec = if oled {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 76)
-            } else if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 114)
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 245)
-            };
-            painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.25, spec));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_surface_emits_no_mesh_or_line_segment() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::new(40.0, 40.0), egui::vec2(420.0, 56.0));
+        let mut shapes = Vec::new();
+        for (dark, oled, accent) in [
+            (true, false, Some(Color32::from_rgb(200, 80, 90))),
+            (true, true, Some(Color32::from_rgb(80, 140, 220))),
+            (false, false, None),
+        ] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_glass_surface_ex(
+                    ui.painter(),
+                    rect,
+                    24.0,
+                    dark,
+                    oled,
+                    0.68,
+                    true,
+                    accent,
+                );
+            });
+            output.textures_delta.clear();
+            shapes.extend(output.shapes.into_iter().map(|cs| cs.shape));
         }
 
-        // 6. Subtle bottom refractive bounce edge
-        if inset.width() > corner_pad * 2.2 && inset.height() > 8.0 {
-            let y = inset.bottom() - 0.75;
-            let x0 = inset.left() + corner_pad;
-            let x1 = inset.right() - corner_pad;
-            let bounce = if dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 30)
-            } else {
-                Color32::from_rgba_unmultiplied(15, 23, 42, 28)
-            };
-            painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(1.0, bounce));
+        assert!(
+            !shapes.is_empty(),
+            "paint_glass_surface_ex should emit rounded glass shapes"
+        );
+        for shape in &shapes {
+            assert!(
+                !matches!(shape, Shape::Mesh(_)),
+                "paint_glass_surface_ex must not emit unclipped rectangular Shape::Mesh"
+            );
+            assert!(
+                !matches!(shape, Shape::LineSegment { .. }),
+                "paint_glass_surface_ex must not emit straight horizontal Shape::LineSegment"
+            );
         }
     }
 }

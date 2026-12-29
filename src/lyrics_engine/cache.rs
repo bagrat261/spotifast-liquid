@@ -4,12 +4,21 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::SyncedLyrics;
+
+/// Subdirectory under Spotifast's cache directory for automatic provider lyrics cache (v4).
+/// Bumped from `lyrics_v3` so stale pre-v4 automatic matches are cleanly invalidated
+/// while user local edits under `<state_dir>/lyrics_overrides/` remain untouched.
+pub const AUTOMATIC_CACHE_DIR_NAME: &str = "lyrics_v4";
+/// Current disk schema version for automatic provider cache entries.
+/// Any pre-v4 or unversioned automatic cache file is treated as a miss and replaced.
+pub const CACHE_SCHEMA_VERSION: u32 = 4;
 
 /// Maximum number of parsed `SyncedLyrics` held in RAM simultaneously.
 pub const MAX_MEM_ENTRIES: usize = 64;
@@ -37,8 +46,16 @@ pub enum CacheLookup {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DiskCacheRecord {
-    Found { lyrics: SyncedLyrics },
-    NotFound { providers_tried: Vec<String> },
+    Found {
+        #[serde(default)]
+        schema_version: u32,
+        lyrics: SyncedLyrics,
+    },
+    NotFound {
+        #[serde(default)]
+        schema_version: u32,
+        providers_tried: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +144,10 @@ impl BoundedLyricsCache {
         let Ok(meta) = std::fs::metadata(&path) else {
             return CacheLookup::Miss;
         };
+        if meta.len() > self.max_disk_bytes {
+            let _ = std::fs::remove_file(&path);
+            return CacheLookup::Miss;
+        }
         let Ok(modified) = meta.modified() else {
             return CacheLookup::Miss;
         };
@@ -136,16 +157,19 @@ impl BoundedLyricsCache {
         };
         if let Ok(record) = serde_json::from_str::<DiskCacheRecord>(&text) {
             match record {
-                DiskCacheRecord::Found { lyrics } => {
-                    if elapsed >= DISK_TTL {
+                DiskCacheRecord::Found {
+                    schema_version,
+                    lyrics,
+                } => {
+                    if schema_version != CACHE_SCHEMA_VERSION || elapsed >= DISK_TTL {
                         let _ = std::fs::remove_file(&path);
                         return CacheLookup::Miss;
                     }
                     self.put_mem_opt(key.to_string(), Some(lyrics.clone()), modified);
                     return CacheLookup::Hit(lyrics);
                 }
-                DiskCacheRecord::NotFound { .. } => {
-                    if elapsed >= NEGATIVE_DISK_TTL {
+                DiskCacheRecord::NotFound { schema_version, .. } => {
+                    if schema_version != CACHE_SCHEMA_VERSION || elapsed >= NEGATIVE_DISK_TTL {
                         let _ = std::fs::remove_file(&path);
                         return CacheLookup::Miss;
                     }
@@ -154,21 +178,18 @@ impl BoundedLyricsCache {
                 }
             }
         }
-        // Legacy Phase 0.3 raw `SyncedLyrics` JSON cache file compatibility.
-        if elapsed >= DISK_TTL {
-            let _ = std::fs::remove_file(&path);
-            return CacheLookup::Miss;
-        }
-        if let Ok(parsed) = serde_json::from_str::<SyncedLyrics>(&text) {
-            self.put_mem_opt(key.to_string(), Some(parsed.clone()), modified);
-            return CacheLookup::Hit(parsed);
-        }
+        // Pre-v4 / legacy raw `SyncedLyrics` automatic cache files are invalidated on read
+        // so strict version/duration matching re-evaluates them cleanly.
+        let _ = std::fs::remove_file(&path);
         CacheLookup::Miss
     }
 
     pub fn put(&mut self, key: &str, lyrics: SyncedLyrics) {
         self.put_mem_opt(key.to_string(), Some(lyrics.clone()), SystemTime::now());
-        let record = DiskCacheRecord::Found { lyrics };
+        let record = DiskCacheRecord::Found {
+            schema_version: CACHE_SCHEMA_VERSION,
+            lyrics,
+        };
         if let Ok(json) = serde_json::to_string(&record) {
             self.write_disk(key, &json);
         }
@@ -178,7 +199,10 @@ impl BoundedLyricsCache {
     /// responded cleanly with a miss (never called on transient network failures).
     pub fn put_negative(&mut self, key: &str, providers_tried: Vec<String>) {
         self.put_mem_opt(key.to_string(), None, SystemTime::now());
-        let record = DiskCacheRecord::NotFound { providers_tried };
+        let record = DiskCacheRecord::NotFound {
+            schema_version: CACHE_SCHEMA_VERSION,
+            providers_tried,
+        };
         if let Ok(json) = serde_json::to_string(&record) {
             self.write_disk(key, &json);
         }
@@ -187,9 +211,13 @@ impl BoundedLyricsCache {
     fn write_disk(&self, key: &str, json: &str) {
         if self.disk_dir.exists() || std::fs::create_dir_all(&self.disk_dir).is_ok() {
             let path = self.disk_path(key);
-            let tmp = path.with_extension("tmp");
+            let tmp = unique_tmp_path(&path);
             if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
             }
             self.evict_disk_if_needed();
         }
@@ -337,10 +365,16 @@ impl UserLyricsStore {
     pub fn save(&self, track_uri: &str, ov: &TrackLyricsOverride) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let path = self.path_for(track_uri);
-        let tmp = path.with_extension("tmp");
+        let tmp = unique_tmp_path(&path);
         let body = serde_json::to_string_pretty(ov).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::write(&tmp, body) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         Ok(())
     }
 
@@ -388,4 +422,15 @@ impl UserLyricsStore {
         self.save(track_uri, &ov)?;
         Ok(parsed)
     }
+}
+
+fn unique_tmp_path(target: &Path) -> PathBuf {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("lyrics");
+    target.with_file_name(format!("{stem}.{pid}.{seq}.tmp"))
 }

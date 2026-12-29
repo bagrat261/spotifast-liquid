@@ -39,7 +39,7 @@ mod win_dxgi {
     use std::ptr;
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
     use super::ProcessGpuMemory;
 
@@ -146,8 +146,12 @@ mod win_dxgi {
 
     fn load_create_factory() -> Option<CreateDxgiFactory1Fn> {
         *CREATE_DXGI_FACTORY1.get_or_init(|| unsafe {
-            let lib_name = CString::new("dxgi.dll").ok()?;
-            let module = LoadLibraryA(lib_name.as_ptr().cast::<u8>());
+            let lib_name: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
+            let module = LoadLibraryExW(
+                lib_name.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
             if module.is_null() {
                 return None;
             }

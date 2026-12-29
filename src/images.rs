@@ -100,10 +100,12 @@ pub fn forget_decoded(ctx: &egui::Context, url: &str) {
 /// What this loader answers for: artwork fetched over the network, and the
 /// cover embedded in a local file. egui offers it every URI, and any other
 /// belongs to another loader.
+fn is_network_art(uri: &str) -> bool {
+    uri.starts_with("https://") || uri.starts_with("http://")
+}
+
 fn is_art(uri: &str) -> bool {
-    uri.starts_with("https://")
-        || uri.starts_with("http://")
-        || uri.starts_with(crate::local_tags::ART_SCHEME)
+    is_network_art(uri) || uri.starts_with(crate::local_tags::ART_SCHEME)
 }
 
 /// Maximum consecutive failed artwork download attempts before stopping automatic
@@ -217,6 +219,21 @@ impl ArtLoader {
         )
     }
 
+    /// Whether artwork has finished loading or failed to, or is not art
+    /// this loader fetches, so covers further down the list may be asked for.
+    pub fn is_settled(&self, url: &str) -> bool {
+        !is_art(url)
+            || self.is_coverless(url)
+            || matches!(
+                self.inner
+                    .entries
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(url),
+                Some(Entry::Ready { .. } | Entry::Failed { .. })
+            )
+    }
+
     /// Marks artwork as visible so size-based eviction keeps it stable.
     pub fn touch(&self, url: &str) {
         if let Some(Entry::Ready { last_used, .. }) = self
@@ -291,6 +308,22 @@ impl ArtLoader {
             ctx.forget_image(&url);
             self.forget(&url);
         }
+    }
+
+    /// Clears failed network artwork entries and their backoff counts so covers
+    /// that exhausted retries while offline or behind a broken proxy/SNI route
+    /// are retried once with a fresh bounded backoff budget.
+    pub fn reset_failed_network(&self) {
+        let mut entries = self.inner.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|url, entry| {
+            !(is_network_art(url) && matches!(entry, Entry::Failed { .. }))
+        });
+        drop(entries);
+        self.inner
+            .failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|url, _| !is_network_art(url));
     }
 
     /// The disk-cache file holding `url`'s artwork, once it has been fetched.
@@ -1056,6 +1089,21 @@ impl LyricsBackdrop {
     pub fn is_opaque(&self) -> bool {
         self.opaque
     }
+
+    /// Resets exhausted or backed-off network fetch failures so the active
+    /// backdrop can retry once after network/proxy/SNI recovery without
+    /// dropping any already-loaded texture.
+    pub fn reset_failed_network(&mut self) {
+        if self.uri.as_deref().is_some_and(is_network_art)
+            && !self.requested
+            && self.pending.is_none()
+            && (self.exhausted || self.retry_at.is_some() || self.retry_attempts > 0)
+        {
+            self.exhausted = false;
+            self.retry_at = None;
+            self.retry_attempts = 0;
+        }
+    }
 }
 
 /// Softened artwork for covers that are still loading, one entry per URL.
@@ -1076,7 +1124,10 @@ type SoftenedResult = (String, Result<Option<egui::ColorImage>, String>);
 pub struct SoftenedCovers {
     textures: HashMap<String, SoftenedCover>,
     pending: HashSet<String>,
+    /// Permanent decode or unsupported-URI failures.
     failed: HashSet<String>,
+    /// Network fetch failures that exhausted their bounded retry budget.
+    exhausted: HashSet<String>,
     /// Artwork that could not be read, and when to ask for it again.
     retry_at: HashMap<String, Instant>,
     /// Consecutive fetch failure counts per URL for bounded backoff.
@@ -1092,6 +1143,7 @@ impl Default for SoftenedCovers {
             textures: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            exhausted: HashSet::new(),
             retry_at: HashMap::new(),
             retry_attempts: HashMap::new(),
             ready_tx,
@@ -1122,10 +1174,10 @@ impl SoftenedCovers {
                         ctx.request_repaint_after(delay);
                     } else {
                         self.retry_at.remove(&ready_uri);
-                        if self.failed.len() >= MAX_FAILURE_RECORDS {
-                            self.failed.clear();
+                        if self.exhausted.len() >= MAX_FAILURE_RECORDS {
+                            self.exhausted.clear();
                         }
-                        self.failed.insert(ready_uri);
+                        self.exhausted.insert(ready_uri);
                     }
                     continue;
                 }
@@ -1169,6 +1221,7 @@ impl SoftenedCovers {
             return Some(cover.texture.clone());
         }
         if self.failed.contains(uri)
+            || self.exhausted.contains(uri)
             || self.pending.contains(uri)
             || self.pending.len() >= HELD_COVERS
             || self
@@ -1204,6 +1257,15 @@ impl SoftenedCovers {
             ctx.request_repaint();
         });
         None
+    }
+
+    /// Resets exhausted or backed-off network fetch failures so softened covers
+    /// can retry once after network/proxy/SNI recovery, keeping permanent
+    /// decode/unsupported failures and loaded textures intact.
+    pub fn reset_failed_network(&mut self) {
+        self.exhausted.retain(|url| !is_network_art(url));
+        self.retry_at.retain(|url, _| !is_network_art(url));
+        self.retry_attempts.retain(|url, _| !is_network_art(url));
     }
 }
 
@@ -2336,6 +2398,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Covers further down a list wait for those on screen to settle:
+    /// arrived or failed, never still on their way.
+    #[test]
+    fn artwork_is_settled_once_it_arrives_or_fails() {
+        let dir = std::env::temp_dir().join(format!("spotifast-settled-{}", std::process::id()));
+        let runtime = artwork_test_runtime();
+        let loader = artwork_test_loader(&runtime, dir.clone());
+        let ctx = egui::Context::default();
+        let url = "https://i.scdn.co/image/on-screen";
+        assert!(!loader.is_settled(url), "never asked for");
+        assert!(loader.prefetch(&ctx, url));
+        assert!(!loader.is_settled(url), "still on its way");
+        let entry = |state| {
+            loader
+                .inner
+                .entries
+                .lock()
+                .expect("the entries")
+                .insert(url.to_string(), state);
+        };
+        entry(Entry::Failed {
+            error: "gone".into(),
+            retry_at: None,
+        });
+        assert!(loader.is_settled(url), "failed");
+        entry(Entry::Ready {
+            bytes: None,
+            last_used: Instant::now(),
+            retained: 0,
+        });
+        assert!(loader.is_settled(url), "arrived");
+        assert!(
+            loader.is_settled("file:///tmp/cover.jpg"),
+            "not art this loader fetches"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn prefetching_starts_one_download_and_not_another() {
         let dir = std::env::temp_dir().join(format!("spotifast-prefetch-{}", std::process::id()));
@@ -3244,5 +3344,117 @@ mod tests {
         loader.forget_all();
         assert!(loader.inner.entries.lock().expect("lock").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_failed_network_clears_exhausted_art_and_keeps_ready_and_local() {
+        let dir = std::env::temp_dir().join(format!(
+            "spotifast-art-reset-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = artwork_test_runtime();
+        let loader = artwork_test_loader(&runtime, dir.clone());
+
+        let exhausted_net = "https://i.scdn.co/image/exhausted";
+        let ready_net = "https://i.scdn.co/image/ready";
+        let local_fail = format!("{}C:/music/missing.mp3", crate::local_tags::ART_SCHEME);
+
+        {
+            let mut entries = loader.inner.entries.lock().expect("entries");
+            entries.insert(
+                exhausted_net.to_owned(),
+                Entry::Failed {
+                    error: "offline".to_owned(),
+                    retry_at: None,
+                },
+            );
+            entries.insert(
+                ready_net.to_owned(),
+                Entry::Ready {
+                    bytes: Some(Arc::from(&b"ok"[..])),
+                    last_used: Instant::now(),
+                    retained: 2,
+                },
+            );
+            entries.insert(
+                local_fail.clone(),
+                Entry::Failed {
+                    error: "no cover".to_owned(),
+                    retry_at: None,
+                },
+            );
+        }
+        {
+            let mut fails = loader.inner.failures.lock().expect("failures");
+            fails.insert(exhausted_net.to_owned(), MAX_ART_FAILURES);
+            fails.insert(local_fail.clone(), MAX_ART_FAILURES);
+        }
+
+        loader.reset_failed_network();
+
+        let entries = loader.inner.entries.lock().expect("entries");
+        assert!(
+            !entries.contains_key(exhausted_net),
+            "exhausted network artwork should be cleared for retry"
+        );
+        assert!(
+            matches!(entries.get(ready_net), Some(Entry::Ready { .. })),
+            "already-loaded artwork must be preserved"
+        );
+        assert!(
+            matches!(entries.get(&local_fail), Some(Entry::Failed { .. })),
+            "local-file failure must not be cleared by network reset"
+        );
+        drop(entries);
+
+        let fails = loader.inner.failures.lock().expect("failures");
+        assert!(!fails.contains_key(exhausted_net));
+        assert_eq!(fails.get(&local_fail).copied(), Some(MAX_ART_FAILURES));
+        // Bounded backoff still stops retries after MAX_ART_FAILURES.
+        assert_eq!(failed_retry_delay(MAX_ART_FAILURES), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_failed_network_recovers_backdrop_and_softened_without_clearing_permanent() {
+        let mut backdrop = LyricsBackdrop {
+            uri: Some("https://i.scdn.co/image/backdrop".to_owned()),
+            requested: false,
+            retry_at: None,
+            retry_attempts: 4,
+            exhausted: true,
+            pending: None,
+            texture: None,
+            opaque: false,
+        };
+        backdrop.reset_failed_network();
+        assert!(!backdrop.exhausted);
+        assert_eq!(backdrop.retry_attempts, 0);
+        assert!(backdrop.retry_at.is_none());
+        assert_eq!(
+            backdrop.uri.as_deref(),
+            Some("https://i.scdn.co/image/backdrop")
+        );
+
+        let mut softened = SoftenedCovers::default();
+        let net_url = "https://i.scdn.co/image/softened".to_owned();
+        let bad_decode = "https://i.scdn.co/image/corrupt".to_owned();
+        softened.exhausted.insert(net_url.clone());
+        softened.retry_attempts.insert(net_url.clone(), 4);
+        softened
+            .retry_at
+            .insert(net_url.clone(), Instant::now() + Duration::from_secs(300));
+        softened.failed.insert(bad_decode.clone());
+
+        softened.reset_failed_network();
+        assert!(!softened.exhausted.contains(&net_url));
+        assert!(!softened.retry_attempts.contains_key(&net_url));
+        assert!(!softened.retry_at.contains_key(&net_url));
+        assert!(
+            softened.failed.contains(&bad_decode),
+            "permanent decode/unsupported failures must remain blocked"
+        );
     }
 }

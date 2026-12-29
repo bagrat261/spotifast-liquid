@@ -22,16 +22,25 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-pub use cache::{BoundedLyricsCache, CacheLookup, TrackLyricsOverride, UserLyricsStore};
+pub use cache::{
+    AUTOMATIC_CACHE_DIR_NAME, BoundedLyricsCache, CACHE_SCHEMA_VERSION, CacheLookup,
+    TrackLyricsOverride, UserLyricsStore,
+};
 pub use editor::{
     LyricsEditorSession, LyricsExportFormat, export_lyrics, format_lrc_clock, format_ttml_clock,
 };
-pub use parsers::{LyricsFormatHint, parse_auto, parse_clock_timestamp, parse_lrc_or_elrc, parse_plain, parse_ttml};
+pub use parsers::{
+    LyricsFormatHint, is_technical_metadata_line, parse_auto, parse_clock_timestamp,
+    parse_lrc_or_elrc, parse_netease_lrc, parse_plain, parse_ttml, parse_yrc,
+};
 pub use providers::{
-    AttemptStatus, LyricsLookupInput, LyricsLookupOutcome, LyricsLookupReport, LyricsProviderConfig,
-    LyricsProviderKind, ProviderAttempt, build_lyrics_http_client,
-    build_lyrics_http_client_with_proxy, fetch_lrclib_rich, parse_spotify_rich_lyrics,
-    resolve_lyrics_unified, score_candidate_match, validate_custom_lrclib_url,
+    AttemptStatus, DEFAULT_NETEASE_API, LyricsLookupInput, LyricsLookupOutcome,
+    LyricsLookupReport, LyricsProviderConfig, LyricsProviderKind, ProviderAttempt,
+    STRICT_MAX_DURATION_TOLERANCE_SECS, TrackVersionProfile, VersionKind,
+    build_lyrics_http_client, build_lyrics_http_client_with_proxy, extract_version_profile,
+    fetch_lrclib_rich, fetch_netease_rich, lyrics_cache_key, parse_spotify_rich_lyrics,
+    resolve_lyrics_unified, resolve_lyrics_unified_with_endpoints, score_candidate_match,
+    validate_custom_lrclib_url, validate_custom_lrclib_url_async,
 };
 pub use romanize::{FuriganaSpan, ScriptKind, detect_script, furigana_spans, needs_romanization, romanize_line};
 
@@ -68,6 +77,7 @@ pub enum LyricsSource {
     Unknown,
     SpotifySession,
     Lrclib,
+    Netease,
     CustomLrclib,
     LocalAudioTag,
     LocalSidecarFile,
@@ -271,15 +281,51 @@ impl SyncedLyrics {
             }
         }
 
+        let mut has_word_timings = false;
         let mut lines: Vec<LyricLine> = basic
             .lines
             .iter()
-            .map(|l| LyricLine {
-                start_ms: l.at_ms,
-                end_ms: None,
-                is_rtl: crate::bidi::is_rtl(&l.text),
-                text: l.text.clone(),
-                ..Default::default()
+            .map(|l| {
+                let words: Vec<LyricWord> = if !l.words.is_empty() {
+                    let mut out = Vec::with_capacity(l.words.len());
+                    for (idx, w) in l.words.iter().enumerate() {
+                        let end = l.word_end(idx);
+                        if w.start <= end && end <= l.text.len() {
+                            let raw_slice = &l.text[w.start..end];
+                            let trimmed = raw_slice.trim_end();
+                            let trailing_space = trimmed.len() < raw_slice.len();
+                            if !trimmed.is_empty() {
+                                let end_ms = l
+                                    .words
+                                    .get(idx + 1)
+                                    .map(|next| next.at_ms.max(w.at_ms));
+                                out.push(LyricWord {
+                                    text: trimmed.to_string(),
+                                    start_ms: w.at_ms,
+                                    end_ms,
+                                    trailing_space,
+                                    syllables: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    if out.len() > 1 {
+                        has_word_timings = true;
+                        out
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+                LyricLine {
+                    start_ms: l.at_ms,
+                    end_ms: None,
+                    words,
+                    is_rtl: crate::bidi::is_rtl(&l.text),
+                    text: l.text.clone(),
+                    ..Default::default()
+                }
             })
             .collect();
 
@@ -288,11 +334,15 @@ impl SyncedLyrics {
         for i in 0..len {
             let next_start = lines.get(i + 1).and_then(|l| l.start_ms);
             if let Some(start) = lines[i].start_ms {
-                lines[i].end_ms = Some(
-                    next_start
-                        .map(|n| n.max(start + 250))
-                        .unwrap_or(start + 4_000),
-                );
+                let line_end = next_start
+                    .map(|n| n.max(start + 250))
+                    .unwrap_or(start + 4_000);
+                lines[i].end_ms = Some(line_end);
+                if let Some(last_word) = lines[i].words.last_mut()
+                    && last_word.end_ms.is_none()
+                {
+                    last_word.end_ms = Some(line_end.max(last_word.start_ms));
+                }
             }
         }
 
@@ -335,7 +385,11 @@ impl SyncedLyrics {
 
         let mut out = Self {
             lines: kept,
-            precision: TimingPrecision::Line,
+            precision: if has_word_timings {
+                TimingPrecision::Word
+            } else {
+                TimingPrecision::Line
+            },
             instrumental: false,
             interludes,
             source,
@@ -430,6 +484,13 @@ impl SyncedLyrics {
         (i64::from(raw_position_ms) + total_offset).clamp(0, i64::from(u32::MAX)) as u32
     }
 
+    /// Converts a lyric timestamp back into a raw audio seek position so clicking a
+    /// lyric line while a sync offset is active lands accurately without double-shifting.
+    pub fn raw_seek_position_ms(&self, lyric_time_ms: u32, user_offset_ms: i32) -> u32 {
+        let total_offset = i64::from(self.offset_ms) + i64::from(user_offset_ms);
+        (i64::from(lyric_time_ms) - total_offset).clamp(0, i64::from(u32::MAX)) as u32
+    }
+
     /// Returns the primary active lead line index at `position_ms` (or `None` before
     /// the first line or for plain untimed lyrics).
     pub fn active_line_at(&self, raw_position_ms: u32, user_offset_ms: i32) -> Option<usize> {
@@ -509,9 +570,33 @@ impl SyncedLyrics {
             lines: self
                 .lines
                 .iter()
-                .map(|l| crate::lyrics::Line {
-                    at_ms: synced.then_some(l.start_ms).flatten(),
-                    text: l.text.clone(),
+                .map(|l| {
+                    let words = if synced && l.words.len() > 1 {
+                        let mut out = Vec::with_capacity(l.words.len());
+                        let mut search_from = 0usize;
+                        for w in &l.words {
+                            if let Some(rel) = l.text[search_from..].find(&w.text) {
+                                let start = search_from + rel;
+                                out.push(crate::lyrics::Word {
+                                    at_ms: w.start_ms,
+                                    start,
+                                });
+                                search_from = start + w.text.len();
+                            }
+                        }
+                        if out.len() == l.words.len() {
+                            out
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    crate::lyrics::Line {
+                        at_ms: synced.then_some(l.start_ms).flatten(),
+                        text: l.text.clone(),
+                        words,
+                    }
                 })
                 .collect(),
             synced,

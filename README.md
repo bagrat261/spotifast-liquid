@@ -19,12 +19,12 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-1ed760" alt="Built with Rust"></a>
-  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-Pre--release%20Beta-blue" alt="Pre-release Beta"></a>
+  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.1-blue" alt="Pre-release 0.19.0-liquid.1"></a>
   <a href="https://github.com/crmne/spotifast"><img src="https://img.shields.io/badge/Forked_from-crmne%2Fspotifast-24292f" alt="Forked from crmne/spotifast"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
 </p>
 
-> **Статус проекта (Pre-release / Beta):** Spotifast Liquid — независимый открытый форк [crmne/spotifast](https://github.com/crmne/spotifast) (база `v0.18.0` @ `f2c2d40a`, лицензия MIT). Без Electron и встроенного браузера, без обхода DRM или рекламы, без модификации системного DNS, файла `hosts` и установленного официального Spotify. Для воспроизведения музыки требуется **Spotify Premium**.
+> **Статус проекта (Pre-release / Beta):** Spotifast Liquid — чистый независимый открытый форк [crmne/spotifast](https://github.com/crmne/spotifast) (база `v0.19.0` @ `1ae9b885`, лицензия MIT). Без Electron и встроенного браузера, без обхода DRM или рекламы, без модификации системного DNS, файла `hosts` и установленного официального Spotify. Для воспроизведения музыки требуется **Spotify Premium**.
 
 ![Spotifast interface](docs/screenshot.png)
 
@@ -32,27 +32,28 @@
 
 ## Что добавлено в форке
 
-Все базовые возможности оригинального [Spotifast](https://github.com/crmne/spotifast) (нативный интерфейс `egui`, библиотека, поиск, плейлисты, Spotify Connect, очередь, Winamp-миниплеер, горячие клавиши, системный трей) сохранены. Поверх них добавлено:
+Все базовые возможности оригинального [Spotifast](https://github.com/crmne/spotifast) (нативный интерфейс `egui`, библиотека, поиск, плейлисты, Spotify Connect, очередь, горячие клавиши, системный трей) сохранены. В **Spotifast Liquid** намеренно убраны скины Winamp/WMP и MilkDrop-визуализатор, чтобы интерфейс оставался чистым, лёгким и сфокусированным. Поверх базы добавлено:
 
 | Направление | Что умеет Spotifast Liquid |
 |---|---|
 | **SNI-режим без VPN и WARP** | Выборочная маршрутизация в стиле `curl --resolve` строго для 7 точных доменов Spotify на порту `443` со штатной проверкой TLS-сертификатов (`rustls`). Автоматический подбор самого быстрого рабочего IP без токенов с реальной проверкой геоблока (`HEAD accounts.spotify.com/en/login -> 200 OK`, отсеивание `why-not-available`) и строгим `fail-closed` при сбое. |
 | **Строгий режим Soloist-only (`--no-librespot`)** | При включённом официальном плеере **Spotify Soloist** или флаге `--no-librespot` встроенный `librespot` полностью заблокирован ещё до восстановления сессии и не открывает ни одного сетевого соединения к аккаунту Spotify — даже если в системном хранилище остался старый playback-грант. |
 | **App-only SOCKS5 / HTTP прокси** | Встроенный локальный loopback HTTP `CONNECT`-мост (`src/proxy_bridge.rs`) с поддержкой **SOCKS5** (удалённый DNS RFC 1928 + авторизация RFC 1929 — например, Cloudflare WARP в режиме `warp-cli mode proxy` на `127.0.0.1:40000`) и аутентифицированных HTTP-прокси только для этого приложения. |
-| **Встроенный Liquid Karaoke** | Автоматическая подгрузка синхронизированных текстов песен (**User Edits → Local Files → LRCLIB → Custom LRCLIB**), прогрессивная пословная/построчная подсветка, плавная пружинная прокрутка, ромадзи/фуригана/Хангыль/кириллица, встроенный редактор таймингов (**Tap-to-Sync**, Undo/Redo, экспорт TTML/ELRC/LRC) и точный FPS-пейсер (`30 / 60 / 120 / 144 / 240 FPS`). |
-| **Liquid Glass и менеджер тем** | GPU-шейдеры подложки обложки (OpenGL), темы **Original / Dark / OLED (`#000000`) / Light**, настраиваемые RGB-схемы с живым предпросмотром, импорт/экспорт цветовых схем `color.ini` и нулевое потребление CPU в свёрнутом состоянии. |
-| **Опциональные расширения (экспериментально)** | Изолированная песочница QuickJS (`rquickjs`, без WebView/Chromium) с жёсткими лимитами памяти и полным запретом доступа к токенам OAuth и файловой системе. В текущей ветке остаётся опциональной; главный приоритет форка — нативный интерфейс и встроенный Liquid Karaoke. |
+| **Встроенный Liquid Karaoke** | Синхронизированные тексты песен (**User Edits → Local Files → LRCLIB → NetEase Cloud Music YRC/LRC → Custom LRCLIB**) со строгим подбором по длительности (±5 с), артистам и версии/ремиксу, фильтрацией технических строк, прогрессивной пословной/построчной подсветкой, быстрым сдвигом синхронизации **-0.5s / Reset / +0.5s** на трек, редактором таймингов (**Tap-to-Sync**, Undo/Redo, экспорт TTML/ELRC/LRC) и точным FPS-пейсером. |
+| **Liquid Glass и менеджер тем** | GPU-шейдеры подложки обложки (OpenGL), темы **Original / Dark / OLED (`#000000`) / Light**, настраиваемые RGB-схемы с живым предпросмотром и импорт/экспорт цветовых схем `color.ini`. |
+| **Discord Rich Presence** | Нативная интеграция через локальный IPC (без сторонних крейтов и процессов): статус `Listening to ...` с обложкой альбома, таймингами прогресса, кнопкой **Open in Spotify**, переключателем в настройках и поддержкой собственного Application ID. |
+| **Анонимная телеметрия и диагностика** | Нативный клиент Sentry Envelope поверх `reqwest` (без новых крейтов) для анонимных краш-репортов и категорий ошибок (SNI, Soloist, автообновление) со строгой очисткой PII/токенов, переключателем в **Settings → Diagnostics & Telemetry** и кнопками **Report a bug on GitHub** / **Copy diagnostics**. |
 
 ---
 
 ## Быстрый старт (Windows x64)
 
 ### 1. Установка (рекомендуется) или портативная версия
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.18.1-liquid.1-x86_64-pc-windows-msvc-setup.exe`**.
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.1-x86_64-pc-windows-msvc-setup.exe`**.
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.18.1-liquid.1-x86_64-pc-windows-msvc.zip` и распакуй весь архив в любую папку (не запускай файлы прямо внутри ZIP-архива).
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.1-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для режима Soloist с SNI. При запуске самого EXE эти параметры не добавляются.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI + Soloist-only)
@@ -71,7 +72,7 @@ spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liqui
    - Скопируй **Client ID** в окно входа Spotifast Liquid и нажми **Sign in with Spotify**.
 2. **Важный нюанс про первый вход:** страница подтверждения входа открывается в твоём обычном системном браузере, который использует собственную сеть (а не SNI-маршрут Spotifast).
    - Если в браузере без VPN открывается `why-not-available`, пройди вход **один раз** в браузере с VPN/прокси (либо скопируй ссылку авторизации в браузер с доступом).
-   - После успешного входа токены обновляются уже внутри Spotifast Liquid через SNI — **VPN и WARP больше не нужны**.
+   - После успешного входа токены обновляются уже внутри Spotifast Liquid через SNI — если выбранный маршрут доступен. Сам Soloist использует собственное сетевое подключение.
 
 ### 4. Настройка плеера Spotify Soloist
 1. После входа в мастере настройки выбери **Spotify Soloist** (официальный плеер Spotify) и следуй подсказкам на экране.
@@ -113,9 +114,18 @@ spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liqui
 --sni-list <FILE>           Загрузить список SNI-кандидатов из текстового файла
 --sni-host <HOST>           Ограничить SNI конкретными разрешёнными доменами Spotify
 --sni-check                 Проверить SNI-кандидатов без токенов, вывести отчёт и выйти без GUI
---extensions-safe-mode      Запустить с отключёнными JS-расширениями
---disable-extensions        Полностью отключить хост расширений на эту сессию
 ```
+
+---
+
+## Телеметрия, приватность и баг-репорты
+
+В pre-release / beta сборках по умолчанию включена анонимная телеметрия стабильности (**Settings → Diagnostics & Telemetry → Send anonymous crash reports & stability telemetry**; отключается в один клик, а при отключении локальный `pending_crash.json` немедленно удаляется без единого HTTP-запроса).
+
+- **Что отправляется:** событие запуска, очищенные стектрейсы паник, версия Spotifast Liquid, ОС и архитектура, режимы (`sni_mode`, `soloist_only`, `liquid_glass`, `discord_rpc`), категории ошибок SNI / Soloist / автообновления и случайный анонимный `install_id` (UUID v4).
+- **Что НИКОГДА не отправляется:** OAuth-токены, `Client ID`, `sp_dc`, cookie, имя или ID аккаунта Spotify, названия треков/артистов/плейлистов, email, имена пользователей ОС (`C:\Users\[user]`, `/home/[user]`, `/Users/[user]`) и логины/пароли прокси.
+- **1-клик отчёт в GitHub Issues:** кнопки **Report a bug on GitHub** (открывает предзаполненный Issue с безопасной длиной URL ≤ 1950 символов) и **Copy diagnostics** формируют тот же строго очищенный Markdown-блок с версией, ОС, GPU/VRAM, статусом SNI и последней ошибкой/крашем.
+- **DSN только на этапе сборки:** в исходном коде нет захардкоженных ключей Sentry (`option_env!("SPOTIFAST_SENTRY_DSN")`); локальные сборки без переменной работают без единого запроса к Sentry.
 
 ---
 
@@ -125,18 +135,16 @@ spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liqui
 
 ```sh
 # Быстрая сборка без MilkDrop (C++/CMake) и без нативного аудио-адаптера Soloist (воспроизведение Soloist работает полностью)
-cargo build --release --no-default-features --features extensions
+cargo build --release --no-default-features
 
 # Запуск целевых тестов сетевого моста, SNI-режима и блокировки librespot
-cargo test --no-default-features --features extensions,demo --test experimental_sni_mode
-cargo test --no-default-features --features extensions,demo --test network_proxy_without_vpn
-cargo test --no-default-features --features extensions,demo --lib sni::
+cargo test --no-default-features --features demo --test experimental_sni_mode
+cargo test --no-default-features --features demo --test network_proxy_without_vpn
+cargo test --no-default-features --features demo --lib sni::
 ```
 
-Подробная техническая документация и история этапов разработки:
-- [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) — текущее состояние ветки и всех этапов (Phase 0.1–0.4.2)
+Подробная документация:
 - [`docs/_reference/how-it-connects.md`](docs/_reference/how-it-connects.md) — архитектура подключений, прокси, SNI и Soloist
-- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) · [`docs/USER_TESTING_GUIDE.md`](docs/USER_TESTING_GUIDE.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -148,9 +156,8 @@ Spotifast Liquid строится на работе замечательных �
 - [**deyaros/station-mini-spotify**](https://github.com/deyaros/station-mini-spotify) (MIT) и [**Horohi/soloist-station-lite**](https://github.com/Horohi/soloist-station-lite) — вдохновение для разделения сетевого маршрута Spotify Web API и воспроизведения Soloist, а также подхода с выборочным SNI-подбором IP (реализовано с нуля на Rust со штатной проверкой TLS через `rustls`, без копирования исходного кода).
 - [**Spotify Soloist**](https://spotifast.rocks/soloist/) — официальный плеер Spotify.
 - [**Cloudflare WARP**](https://developers.cloudflare.com/warp-client/) — поддерживаемый локальный SOCKS5-прокси (`warp-cli mode proxy`) как альтернатива SNI.
-- [**LRCLIB**](https://lrclib.net) — открытое API синхронизированных текстов песен.
+- [**LRCLIB**](https://lrclib.net) и публичное token-free API [**NetEase Cloud Music**](https://music.163.com) — внешние источники метаданных синхронизации текстов песен (через non-Spotify клиент без токенов).
 - [**egui**](https://www.egui.rs) и [**fastframe**](https://fastframe.dev) — нативный GUI и системная интеграция на Rust.
-- [**rquickjs**](https://github.com/DelSkayn/rquickjs) — опциональная встроенная песочница QuickJS.
 - [**librespot**](https://github.com/librespot-org/librespot) — присутствует в базовом апстриме Spotifast (в режиме Soloist-only / `--no-librespot` полностью заблокирован).
 - [**Inter**](https://rsms.me/inter/) (OFL) и [**Lucide**](https://lucide.dev) (ISC) — шрифт и иконки.
 

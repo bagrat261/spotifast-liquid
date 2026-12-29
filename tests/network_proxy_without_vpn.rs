@@ -4,18 +4,16 @@
 //!
 //! Separately verifies:
 //! 1. Sign-in (token endpoint client over SOCKS5 with remote DNS + loopback OAuth callback)
-//! 2. Catalogue & unified third-party lyrics over SOCKS5 (remote DNS, token-free lyrics)
+//! 2. Catalogue & third-party lyrics over SOCKS5 (remote DNS via shared `build_client`)
 //! 3. Local playback engine (`librespot` HTTP client and Access Point socket) over
 //!    the loopback HTTP CONNECT -> SOCKS5 / authenticated HTTP bridge with end-to-end TLS
-//! 4. Fail-closed behavior, SSRF/port defenses, credential redaction, teardown, and
-//!    extension sandbox isolation from the loopback bridge.
+//! 4. Fail-closed behavior, SSRF/port defenses, credential redaction, and teardown.
 
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use spotifast::http::{Http, build_client};
-use spotifast::lyrics_engine::build_lyrics_http_client_with_proxy;
 use spotifast::proxy_bridge::{EngineProxyTarget, ProxyBridge, UpstreamProxy};
 use spotifast::settings::{ProxyConfig, ProxyMode, Settings};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -249,7 +247,7 @@ async fn catalogue_and_lyrics_clients_route_through_socks5_with_remote_dns() {
         .unwrap();
     assert_eq!(catalogue, "{\"tracks\":[]}");
 
-    let lyrics_http = build_lyrics_http_client_with_proxy(&proxy).unwrap();
+    let lyrics_http = build_client(&proxy).unwrap();
     let lyrics_body = lyrics_http
         .get("http://lrclib.invalid/api/get")
         .send()
@@ -262,8 +260,8 @@ async fn catalogue_and_lyrics_clients_route_through_socks5_with_remote_dns() {
 
     server.await.unwrap();
 
-    // Invalid proxy must block lyrics HTTP client creation (no silent direct fallback).
-    assert!(build_lyrics_http_client_with_proxy(&ProxyConfig::Invalid("bad port".into())).is_err());
+    // Invalid proxy must block HTTP client creation (no silent direct fallback).
+    assert!(build_client(&ProxyConfig::Invalid("bad port".into())).is_err());
 }
 
 /// 3. Playback engine path: `librespot` `HttpClient` (apresolve/login5/spclient/CDN)
@@ -470,10 +468,10 @@ async fn librespot_http_client_tunnels_through_authenticated_http_proxy_bridge()
     server.await.unwrap();
 }
 
-/// 4. Security boundaries: no hidden direct fallback on SOCKS5 auth failure,
-/// clean listener shutdown on drop, and extension SSRF isolation from the bridge.
+/// 4. Security boundaries: no hidden direct fallback on SOCKS5 auth failure
+/// and clean listener shutdown on drop.
 #[tokio::test]
-async fn bridge_refuses_direct_fallback_cleans_up_on_drop_and_stays_isolated_from_extensions() {
+async fn bridge_refuses_direct_fallback_and_cleans_up_on_drop() {
     let socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socks_addr = socks.local_addr().unwrap();
 
@@ -495,33 +493,6 @@ async fn bridge_refuses_direct_fallback_cleans_up_on_drop_and_stays_isolated_fro
     .await
     .unwrap();
     let local_addr = bridge.local_addr();
-
-    // Sandboxed JS extensions must never be able to reach the local proxy bridge,
-    // even if a permissive HTTPS allowlist tried to name loopback.
-    #[cfg(feature = "extensions")]
-    {
-        use spotifast::extensions::security::{
-            NetworkDecision, NetworkPolicy, validate_network_url,
-        };
-        let bridge_url = bridge.local_url();
-        let deny = NetworkPolicy::DenyByDefault;
-        let loopback_allowlist = NetworkPolicy::HttpsAllowlist(vec!["127.0.0.1".into()]);
-        assert!(
-            matches!(
-                validate_network_url(bridge_url.as_str(), &deny),
-                NetworkDecision::Denied(_)
-            ),
-            "extension URL validator must block HTTP loopback bridge"
-        );
-        let https_bridge = format!("https://{local_addr}/");
-        assert!(
-            matches!(
-                validate_network_url(&https_bridge, &loopback_allowlist),
-                NetworkDecision::Denied(_)
-            ),
-            "extension SSRF guard must block loopback bridge even under an allowlist"
-        );
-    }
 
     let mut raw_client = TcpStream::connect(local_addr).await.unwrap();
     raw_client

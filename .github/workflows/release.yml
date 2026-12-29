@@ -12,7 +12,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  preflight-linux:
+    name: Linux packaging and Nix preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check packaging and repository policies
+        run: |
+          python3 packaging/flatpak/test-metainfo.py
+          python3 packaging/test-release-names.py
+          python3 .github/scripts/check-dependency-sources.py
+          python3 .github/scripts/check-review-evidence.py
+      - uses: wimpysworld/nothing-but-nix@v12
+      - uses: cachix/install-nix-action@v32
+      - run: nix build .#default
+
   windows-release:
+    needs: preflight-linux
     name: Windows x64 installer & portable release
     runs-on: windows-latest
     steps:
@@ -44,9 +63,12 @@ jobs:
           arch: x64
 
       - name: Build release binary
+        env:
+          SPOTIFAST_SENTRY_DSN: ${{ vars.SPOTIFAST_SENTRY_DSN }}
+          SPOTIFAST_DISCORD_APP_ID: ${{ vars.SPOTIFAST_DISCORD_APP_ID }}
         shell: pwsh
         run: |
-          cargo build --release --target x86_64-pc-windows-msvc --no-default-features --features extensions,soloist-native-audio
+          cargo build --locked --release --target x86_64-pc-windows-msvc --no-default-features --features soloist-native-audio
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify standalone Windows runtime and version
@@ -103,6 +125,7 @@ jobs:
           Copy-Item "packaging\spotifast-portable.txt" $stage
           Copy-Item "packaging\windows\sni-proxies.txt" $stage
           Copy-Item "packaging\windows\Check-SNI.cmd" $stage
+          Copy-Item "packaging\windows\Start-Soloist.cmd" $stage
           Copy-Item "README.md" $stage
           Copy-Item "LICENSE" $stage
           $zipPath = Join-Path "dist" "$name.zip"
@@ -130,6 +153,11 @@ jobs:
           [System.IO.File]::WriteAllText($outPath, $content, $utf8NoBom)
           Write-Host $content
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
       - name: Sign checksums.txt (Ed25519)
         env:
           LIQUID_UPDATE_SIGNING_KEY: ${{ secrets.LIQUID_UPDATE_SIGNING_KEY }}
@@ -143,7 +171,7 @@ jobs:
             Write-Host "Skipping Ed25519 signing on non-tag dispatch (LIQUID_UPDATE_SIGNING_KEY is not set)."
             exit 0
           }
-          python -m pip install --quiet cryptography
+          python -m pip install --quiet --only-binary=:all: --require-hashes -r packaging/windows/signing-requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python packaging/windows/sign_checksums.py `
             --sign dist/checksums.txt `
@@ -158,24 +186,8 @@ jobs:
           name: Spotifast Liquid ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: false
-          body: |
-            ## Spotifast Liquid ${{ github.ref_name }} (Windows x64)
-
-            ### Установка и автообновление
-            - **Установщик (рекомендуется):** `spotifast-v${{ steps.version.outputs.version }}-x86_64-pc-windows-msvc-setup.exe`
-              - Ставится в `%LOCALAPPDATA%\Programs\Spotifast Liquid` без прав администратора.
-              - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Direct or Proxy`, `Check SNI`).
-              - Поддерживает автоматическое обновление прямо внутри приложения из `bagrat261/spotifast-liquid` с проверкой Ed25519-подписи (`checksums.txt.sig`).
-            - **Портативная версия:** `spotifast-v${{ steps.version.outputs.version }}-x86_64-pc-windows-msvc.zip`
-              - Хранит настройки и кэш в папке `spotifast-data\` рядом с программой.
-
-            ### Что внутри
-            - **SNI-режим без VPN и WARP:** список проверенных адресов `sni-proxies.txt` и утилита проверки `Check-SNI.cmd` (штатная проверка TLS-сертификатов `rustls` включена).
-            - **Строгий режим Soloist-only (`--no-librespot`):** встроенный `librespot` полностью заблокирован и не открывает фоновых соединений к аккаунту Spotify.
-            - **Встроенный Liquid Karaoke, Liquid Glass и автономный бинарник** без внешних DLL MSVC (`VCRUNTIME`/`MSVCP`).
-
-            ### Проверка целостности
-            Файлы `checksums.txt` и `checksums.txt.sig` содержат SHA-256 хеши и raw Ed25519-подпись релизного манифеста, проверяемую встроенным ключом `assets/update-public-key.hex`.
+          body_path: packaging/release-notes/${{ github.ref_name }}.md
+          fail_on_unmatched_files: true
           files: |
             dist/spotifast-v*-setup.exe
             dist/spotifast-v*.zip

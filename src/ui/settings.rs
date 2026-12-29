@@ -1,6 +1,6 @@
 //! The Settings page.
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2, vec2};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
@@ -8,16 +8,12 @@ use crate::i18n::{gettext, ngettext, pgettext};
 use crate::model::{Action, Dialog};
 use crate::settings::{LanguageChoice, ProxyMode, ThemeChoice};
 use crate::theme::{self, Icon, Palette};
-use crate::winamp::SkinKind;
 
 use super::widgets;
 
 const PLAYBACK_DIRTY_ID: &str = "playback-settings-dirty";
 pub(crate) const PERSONAL_APP_FOCUS_ID: &str = "focus-personal-app-setup";
 const SETTINGS_FILTER_ID: &str = "settings-filter";
-
-use super::skin_cards::{self, Card};
-use crate::skin_previews::BUILT_IN;
 
 /// Whether a settings row matches the filter query (case-insensitive).
 /// An empty query matches everything, so the page reads exactly as
@@ -134,6 +130,10 @@ const RELEASE_NOTES_URL: &str = concat!(
     "/releases/tag/v",
     env!("CARGO_PKG_VERSION")
 );
+
+/// fastframe's site, opened by About's fastframe button. fastframe is the
+/// shared desktop layer Spotifast is built on, so it is named there by name.
+const FASTFRAME_URL: &str = "https://fastframe.dev";
 
 fn section_matches(needle: &str, title: &str, rows: &[RowText<'_>]) -> bool {
     let needle = needle.trim().to_lowercase();
@@ -320,38 +320,6 @@ fn frame_rate_dial(
     } else {
         None
     }
-}
-
-/// A line of explanation under a skin part's title, wrapped to the width
-/// like a setting row's description.
-fn skin_note(ui: &mut egui::Ui, palette: &Palette, text: &str) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(theme::regular(12.5))
-                .color(palette.secondary),
-        )
-        .wrap(),
-    );
-}
-
-/// One kind of skin inside the mini player's section: a title that stands
-/// out, and what belongs to it underneath.
-fn skin_part(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    title: &str,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) {
-    ui.horizontal(|ui| {
-        let (bar, _) = ui.allocate_exact_size(vec2(4.0, 22.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), palette.accent);
-        theme::text(ui, title, theme::bold(18.0), palette.text);
-    });
-    ui.add_space(6.0);
-    add_contents(ui);
-    ui.add_space(14.0);
 }
 
 fn section(
@@ -1316,7 +1284,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gettext(locale, "Frame rate"),
             gettext(
                 locale,
-                "How often the player bar and mini player visualizers draw. Lower rates use fewer resources. MilkDrop has its own.",
+                "How often the player bar visualizer draws. Lower rates use fewer resources.",
             ),
         ),
         pair_row(fastframe_theme::Base::Light),
@@ -1341,6 +1309,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 theme_buttons_width,
                 |ui| {
                     ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                        // The setting row lays its control out with no
+                        // vertical spacing, so the buttons would touch the
+                        // menu above them: keep them as far below it as
+                        // they are apart.
+                        let gap = 6.0;
+                        ui.spacing_mut().item_spacing.y = gap;
                         let selected = app
                             .settings
                             .custom_theme
@@ -1392,7 +1366,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         // The guide to writing a theme sits beside the folder
                         // it goes in, and above it when both do not fit.
                         let (guide, folder) = (&theme_guide, &themes_folder);
-                        let gap = 6.0;
                         let mut buttons = |ui: &mut egui::Ui| {
                             if theme::soft_button(ui, &palette, Some(Icon::Globe), guide, false)
                                 .clicked()
@@ -1420,7 +1393,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 buttons(ui);
                             });
                         } else {
-                            ui.spacing_mut().item_spacing.y = gap;
                             buttons(ui);
                         }
                     });
@@ -1668,7 +1640,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             locale,
             "Off, System, HTTP or SOCKS5 proxy for network requests.",
         ),
-    )];
+    ), RowText::new("Experimental SNI mode", "Probe & Enable SNI")];
     if section_matches(&needle, &proxy, &proxy_rows) {
         any_visible = true;
         ui.push_id("proxy-settings", |ui| {
@@ -1839,488 +1811,163 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    let skins_folder = app.dirs.skins_dir();
-    app.winamp.poll_choices();
-    app.winamp.refresh_choices(&skins_folder, ui.ctx());
-    let mini_player = gettext(locale, "Mini player");
-    let always_on_top = gettext(locale, "Always on top");
-    let show_in_taskbar = gettext(locale, "Show the mini player in taskbar");
-    let random_skin = gettext(locale, "Random skin");
-    let winamp_title = gettext(locale, "Winamp");
-    let player_title = gettext(locale, "Windows Media Player");
-    let names_of = |kind: SkinKind| {
-        app.winamp
-            .choices
-            .iter()
-            .filter(|choice| choice.kind == kind)
-            .map(|choice| choice.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
+    let discord_section = gettext(locale, "Discord Rich Presence");
+    let discord_enable = gettext(locale, "Enable Discord Rich Presence");
+    let discord_paused = gettext(locale, "Show when paused");
+    let discord_button = gettext(locale, "Open in Spotify button");
+    let discord_app_id = gettext(locale, "Application ID (optional)");
+    let discord_status = app.discord_rpc.status();
+    let discord_status_text = if !app.exp_prefs.discord_rpc.enabled {
+        "Disabled".to_owned()
+    } else {
+        discord_status.label()
     };
-    let mini_rows = [
+    let discord_rows = [
         RowText::new(
-            gettext(locale, "Show the mini player"),
-            super::keys::platform_shortcut(
-                &gettext(
-                    locale,
-                    "Use a Winamp or Windows Media Player skin. Press Ctrl+M to return. Drop a skin on either window to add it.",
-                ),
-                &gettext(
-                    locale,
-                    "Use a Winamp or Windows Media Player skin. Press Cmd+Shift+M to return. Drop a skin on either window to add it.",
-                ),
-            )
-            .to_owned(),
-        ),
-        RowText::new(
-            winamp_title.clone(),
-            format!(
-                "{} {}",
-                gettext(
-                    locale,
-                    "Classic .wsz skins. Find more at the Winamp Skin Museum.",
-                ),
-                names_of(SkinKind::Winamp)
-            ),
-        ),
-        RowText::new(
-            player_title.clone(),
-            format!(
-                "{} {}",
-                gettext(
-                    locale,
-                    "Windows Media Player .wmz skins. Find more in the Internet Archive's collection.",
-                ),
-                names_of(SkinKind::WindowsMediaPlayer)
-            ),
-        ),
-        RowText::new(
-            random_skin.clone(),
-            gettext(locale, "Pick another skin each time the mini player opens."),
-        ),
-        RowText::new(
-            gettext(locale, "Size"),
-            gettext(locale, "Whole-number scaling keeps skin pixels sharp."),
-        ),
-        RowText::new(
-            always_on_top.clone(),
-            if app.window_level_supported {
-                gettext(locale, "Keep the mini player above everything else.")
-            } else {
-                crate::window::on_top_unavailable(locale)
-            },
-        ),
-        RowText::new(
-            gettext(locale, "Show in taskbar"),
+            discord_enable.clone(),
             gettext(
                 locale,
-                "Keep a taskbar button for the mini player. The tray icon stays available when hidden.",
+                "Share what you are listening to with Discord Desktop over local IPC.",
             ),
-        )
-        .when(app.taskbar_setting_visible()),
+        ),
         RowText::new(
-            gettext(locale, "Skins folder"),
+            discord_paused.clone(),
             gettext(
                 locale,
-                "Winamp and Windows Media Player skins are both kept here.",
+                "Keep showing the track while paused without a moving progress bar.",
+            ),
+        ),
+        RowText::new(
+            discord_button.clone(),
+            gettext(
+                locale,
+                "Add an \"Open in Spotify\" button linking to the playing track or episode.",
+            ),
+        ),
+        RowText::new(
+            discord_app_id.clone(),
+            format!(
+                "Leave blank to use the built-in Spotifast Liquid ID ({}).",
+                crate::discord_rpc::default_app_id()
             ),
         ),
     ];
-    if section_matches(&needle, &mini_player, &mini_rows) {
+    if section_matches(&needle, &discord_section, &discord_rows) {
         any_visible = true;
-        section(ui, &palette, &mini_player, |ui| {
-            filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[0], |ui| {
-                if theme::pill_button(ui, &palette, &gettext(locale, "Switch to it"), true)
-                    .clicked()
-                {
-                    app.actions.push(Action::ToggleWinampWindow);
+        let mut discord_changed = false;
+        section(ui, &palette, &discord_section, |ui| {
+            let status_color = match discord_status {
+                crate::discord_rpc::RpcStatus::Connected if app.exp_prefs.discord_rpc.enabled => {
+                    palette.accent
                 }
-            });
-            filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[7], |ui| {
-                if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), &open_folder, false)
-                    .clicked()
-                {
-                    app.actions.push(Action::OpenSkinsFolder);
+                crate::discord_rpc::RpcStatus::Error(_) if app.exp_prefs.discord_rpc.enabled => {
+                    palette.danger
                 }
-            });
-            let choices = app.winamp.choices.clone();
-            let generation = app.winamp.choices_generation();
-            let listed = app.winamp.choices_known();
-            app.winamp.previews.begin(
-                ui.ctx(),
-                &app.dirs.skin_preview_dir(),
-                &choices,
-                generation,
-                listed,
-            );
-            let showing = app
-                .settings
-                .skin
-                .as_deref()
-                .and_then(|name| choices.iter().position(|choice| choice.name == name));
-            if mini_rows[1].matches(&needle, &mini_player) {
-                skin_part(ui, &palette, &winamp_title, |ui| {
-                    skin_note(
-                        ui,
-                        &palette,
-                        &gettext(
-                            locale,
-                            "Classic .wsz skins. Find more at the Winamp Skin Museum.",
-                        ),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if theme::soft_button(
-                            ui,
-                            &palette,
-                            Some(Icon::Globe),
-                            &gettext(locale, "Skin Museum"),
-                            false,
-                        )
-                        .clicked()
-                        {
-                            app.actions
-                                .push(Action::OpenUrl("https://skins.webamp.org/".into()));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    let kept: Vec<usize> = (0..choices.len())
-                        .filter(|index| choices[*index].kind == SkinKind::Winamp)
-                        .collect();
-                    let mut cards = vec![Card {
-                        key: BUILT_IN,
-                        label: "Spotifast",
-                    }];
-                    cards.extend(kept.iter().map(|index| Card {
-                        key: &choices[*index].name,
-                        label: choices[*index].label(),
-                    }));
-                    // With a Windows Media Player skin on, nothing here is.
-                    let current = match showing {
-                        None => Some(0),
-                        Some(index) => kept.iter().position(|kept| *kept == index).map(|at| at + 1),
-                    };
-                    let picked =
-                        skin_cards::grid(ui, &palette, &mut app.winamp.previews, &cards, current);
-                    if let Some(picked) = picked {
-                        app.actions.push(Action::SetSkin(
-                            picked
-                                .checked_sub(1)
-                                .map(|at| choices[kept[at]].name.clone()),
-                        ));
-                    }
-                });
-            }
-            if mini_rows[2].matches(&needle, &mini_player) {
-                skin_part(ui, &palette, &player_title, |ui| {
-                    skin_note(
-                        ui,
-                        &palette,
-                        &gettext(
-                            locale,
-                            "Windows Media Player .wmz skins. Find more in the Internet Archive's collection.",
-                        ),
-                    );
-                    ui.add_space(6.0);
-                    if theme::soft_button(
-                        ui,
-                        &palette,
-                        Some(Icon::Globe),
-                        &gettext(locale, "Windows Media Player Skins Collection"),
-                        false,
-                    )
-                    .clicked()
-                    {
-                        app.actions.push(Action::OpenUrl(
-                            "https://archive.org/details/windowsmediaplayerskinscollection".into(),
-                        ));
-                    }
-                    let kept: Vec<usize> = (0..choices.len())
-                        .filter(|index| choices[*index].kind == SkinKind::WindowsMediaPlayer)
-                        .collect();
-                    ui.add_space(6.0);
-                    // What comes with the app is not an installed skin.
-                    if kept
-                        .iter()
-                        .all(|index| crate::skin::SHIPPED.contains(&choices[*index].name.as_str()))
-                    {
-                        skin_note(
-                            ui,
-                            &palette,
-                            &gettext(
-                                locale,
-                                "Installed skins are in {folder}. None of this kind yet.",
-                            )
-                            .replace("{folder}", &skins_folder.display().to_string()),
-                        );
-                    }
-                    if !kept.is_empty() {
-                        let cards: Vec<Card> = kept
-                            .iter()
-                            .map(|index| Card {
-                                key: &choices[*index].name,
-                                label: choices[*index].label(),
-                            })
-                            .collect();
-                        let current =
-                            showing.and_then(|index| kept.iter().position(|kept| *kept == index));
-                        let picked = skin_cards::grid(
-                            ui,
-                            &palette,
-                            &mut app.winamp.previews,
-                            &cards,
-                            current,
-                        );
-                        if let Some(picked) = picked {
-                            app.actions
-                                .push(Action::SetSkin(Some(choices[kept[picked]].name.clone())));
-                        }
-                    }
-                });
-            }
-            app.winamp.previews.finish();
-            filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[3], |ui| {
-                let mut random = app.settings.random_skin;
-                if widgets::switch(ui, &palette, &random_skin, &mut random).changed() {
-                    app.actions.push(Action::SetRandomSkin(random));
-                }
-            });
-            filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[4], |ui| {
-                let scale = crate::winamp::WinampState::scale(
-                    &app.settings,
-                    ui.ctx().pixels_per_point(),
-                    &app.winamp.skin,
+                _ => palette.secondary,
+            };
+            ui.horizontal(|ui| {
+                theme::text(
+                    ui,
+                    gettext(locale, "Status"),
+                    theme::medium(12.5),
+                    palette.secondary,
                 );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for candidate in 1..=crate::winamp::MAX_SCALE {
-                        let label = format!("{candidate}x");
-                        if theme::soft_button(ui, &palette, None, &label, candidate == scale)
-                            .clicked()
-                            && candidate != scale
-                        {
-                            app.actions.push(Action::SetSkinScale(candidate as u8));
-                        }
-                    }
-                });
+                ui.add_space(6.0);
+                theme::text(ui, &discord_status_text, theme::semibold(12.5), status_color);
             });
-            filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[5], |ui| {
-                ui.add_enabled_ui(app.window_level_supported, |ui| {
-                    let mut on_top = app.settings.winamp_on_top && app.window_level_supported;
-                    if widgets::switch(ui, &palette, &always_on_top, &mut on_top).changed() {
-                        app.actions.push(Action::ToggleWinampOnTop);
-                    }
-                });
-            });
-            if app.taskbar_setting_visible() {
-                filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[6], |ui| {
-                    let mut visible = app.settings.winamp_show_taskbar;
-                    let response = widgets::switch(ui, &palette, &show_in_taskbar, &mut visible);
-                    if response.changed() {
-                        app.actions.push(Action::SetWinampTaskbar(visible));
-                    }
-                    #[cfg(any(test, feature = "demo"))]
-                    if app.demo_windows_controls {
-                        let id = egui::Id::unique("demo-winamp-taskbar-focus");
-                        if !ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) {
-                            response.scroll_to_me(Some(Align::Center));
-                            ui.data_mut(|data| data.insert_temp(id, true));
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    let presets_folder = app.dirs.milkdrop_dir();
-    app.winamp
-        .presets
-        .refresh(&presets_folder, Some(ui.ctx().clone()));
-    let count = app.winamp.presets.count();
-    let screen_hz = app.settings.milkdrop_screen_hz;
-    let milkdrop_window = gettext(locale, "MilkDrop window");
-    let folder = presets_folder.display().to_string();
-    let milkdrop_rows = [
-        RowText::new(
-            milkdrop_window.clone(),
-            super::keys::platform_shortcut(
-                &gettext(
-                    locale,
-                    "A projectM visualiser for local playback. Open it here, from the top bar, with Ctrl+Shift+K, or from the mini player's V menu. Press ? or F1 for its shortcuts.",
-                ),
-                &gettext(
-                    locale,
-                    "A projectM visualiser for local playback. Open it here, from the top bar, with Cmd+Shift+K, or from the mini player's V menu. Press ? or F1 for its shortcuts.",
-                ),
-            )
-            .to_owned(),
-        ),
-        RowText::new(
-            gettext(locale, "Presets"),
-            match count {
-                0 => gettext(
-                    locale,
-                    // Translators: {folder} is the path of the MilkDrop presets folder.
-                    "None yet in {folder}. Add .milk files here. Spotifast downloads presets when MilkDrop first opens with an empty folder.",
-                )
-                .replace("{folder}", &folder),
-                1 => gettext(
-                    locale,
-                    // Translators: {folder} is the path of the MilkDrop presets folder.
-                    "One preset in {folder}. Add .milk files here. Spotifast downloads presets when MilkDrop first opens with an empty folder.",
-                )
-                .replace("{folder}", &folder),
-                n => ngettext(
-                    locale,
-                    // Translators: {count} is the number of presets, {folder} the path of the MilkDrop presets folder.
-                    "{count} preset in {folder}. Add .milk files here. Spotifast downloads presets when MilkDrop first opens with an empty folder.",
-                    "{count} presets in {folder}. Add .milk files here. Spotifast downloads presets when MilkDrop first opens with an empty folder.",
-                    u32::try_from(n).unwrap_or(u32::MAX),
-                )
-                .replace("{count}", &n.to_string())
-                .replace("{folder}", &folder),
-            },
-        ),
-        RowText::new(
-            gettext(locale, "Time per preset"),
-            gettext(
-                locale,
-                "How long each preset plays before the next fades in.",
-            ),
-        ),
-        RowText::new(
-            gettext(locale, "Frame rate"),
-            match screen_hz {
-                hz if !crate::milkdrop::is_screen_rate(hz) => gettext(
-                    locale,
-                    "Lower rates use fewer resources. Uncapped draws as fast as possible.",
-                ),
-                hz => gettext(
-                    locale,
-                    // Translators: {hz} is the screen's refresh rate in hertz.
-                    "Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. Uncapped draws as fast as possible.",
-                )
-                .replace("{hz}", &hz.to_string())
-                .into(),
-            },
-        ),
-        RowText::new(
-            gettext(locale, "Resolution"),
-            gettext(
-                locale,
-                "Half and Quarter use fewer resources and scale the image back up.",
-            ),
-        ),
-        RowText::new(
-            format!(
-                "{} {}",
-                // Translators: search keywords for the MilkDrop preset download buttons.
-                gettext(locale, "Get presets"),
-                open_folder
-            ),
-            crate::milkdrop::PACKS
-                .iter()
-                .map(|pack| pack.name)
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
-    ];
-    if visualizers && section_matches(&needle, "MilkDrop", &milkdrop_rows) {
-        any_visible = true;
-        section(ui, &palette, "MilkDrop", |ui| {
-            filtered_row(ui, &palette, &needle, "MilkDrop", &milkdrop_rows[0], |ui| {
-                let mut open = app.settings.milkdrop_open;
-                if widgets::switch(ui, &palette, &milkdrop_window, &mut open).changed() {
-                    app.actions.push(Action::ToggleWinampMilkdrop);
-                }
-            });
-            let downloading = app.winamp.presets.downloading();
+            ui.add_space(8.0);
             filtered_row(
                 ui,
                 &palette,
                 &needle,
-                "MilkDrop",
-                &milkdrop_rows[1],
-                |_ui| {},
-            );
-            // Three buttons are wider than a row's control slot; they get a
-            // line of their own under the words.
-            if milkdrop_rows[1].matches(&needle, "MilkDrop")
-                || milkdrop_rows[5].matches(&needle, "MilkDrop")
-            {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (index, pack) in crate::milkdrop::PACKS.iter().enumerate() {
-                        let label = match downloading {
-                            Some(name) if name == pack.name => {
-                                gettext(locale, "Fetching...").into_owned()
-                            }
-                            // Translators: {pack} is the name of a MilkDrop preset pack.
-                            _ => gettext(locale, "Get {pack}").replace("{pack}", pack.name),
-                        };
-                        if theme::soft_button(ui, &palette, Some(Icon::Globe), &label, false)
-                            .on_hover_text(pack.note)
-                            .clicked()
-                            && downloading.is_none()
-                        {
-                            app.actions.push(Action::DownloadMilkdropPack(index));
-                        }
-                    }
-                    if theme::soft_button(
+                &discord_section,
+                &discord_rows[0],
+                |ui| {
+                    discord_changed |= widgets::switch(
                         ui,
                         &palette,
-                        Some(Icon::ExternalLink),
-                        &open_folder,
-                        false,
+                        &discord_enable,
+                        &mut app.exp_prefs.discord_rpc.enabled,
                     )
-                    .clicked()
-                    {
-                        app.actions.push(Action::OpenMilkdropFolder);
-                    }
-                });
-                ui.add_space(10.0);
-            }
-            filtered_row(ui, &palette, &needle, "MilkDrop", &milkdrop_rows[2], |ui| {
-                let mut seconds = app.settings.milkdrop_seconds.clamp(2, 300);
-                let changed = setting_slider(
-                    ui,
-                    &palette,
-                    &mut seconds,
-                    2..=300,
-                    |slider| slider.logarithmic(true),
-                    |value| value.suffix(" s"),
-                )
-                .changed();
-                if changed {
-                    app.actions.push(Action::SetMilkdropSeconds(seconds));
-                }
-            });
-            filtered_row(ui, &palette, &needle, "MilkDrop", &milkdrop_rows[3], |ui| {
-                if let Some(rate) =
-                    frame_rate_dial(ui, &palette, locale, screen_hz, app.settings.milkdrop_fps)
-                {
-                    app.actions.push(Action::SetMilkdropFps(rate));
-                }
-            });
-            filtered_row(ui, &palette, &needle, "MilkDrop", &milkdrop_rows[4], |ui| {
-                let current = app.settings.milkdrop_scale.max(1);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (scale, label) in [
-                        (1u32, pgettext(locale, "resolution", "Full")),
-                        (2, pgettext(locale, "resolution", "Half")),
-                        (4, pgettext(locale, "resolution", "Quarter")),
-                    ] {
-                        if theme::soft_button(ui, &palette, None, &label, scale == current)
-                            .clicked()
-                            && scale != current
-                        {
-                            app.actions.push(Action::SetMilkdropScale(scale));
+                    .changed();
+                },
+            );
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                &discord_section,
+                &discord_rows[1],
+                |ui| {
+                    ui.add_enabled_ui(app.exp_prefs.discord_rpc.enabled, |ui| {
+                        discord_changed |= widgets::switch(
+                            ui,
+                            &palette,
+                            &discord_paused,
+                            &mut app.exp_prefs.discord_rpc.show_when_paused,
+                        )
+                        .changed();
+                    });
+                },
+            );
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                &discord_section,
+                &discord_rows[2],
+                |ui| {
+                    ui.add_enabled_ui(app.exp_prefs.discord_rpc.enabled, |ui| {
+                        discord_changed |= widgets::switch(
+                            ui,
+                            &palette,
+                            &discord_button,
+                            &mut app.exp_prefs.discord_rpc.show_spotify_button,
+                        )
+                        .changed();
+                    });
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &discord_section,
+                &discord_rows[3],
+                220.0,
+                |ui| {
+                    let hint = format!("Default: {}", crate::discord_rpc::default_app_id());
+                    ui.add_enabled_ui(app.exp_prefs.discord_rpc.enabled, |ui| {
+                        let resp = Frame::new()
+                            .fill(palette.surface)
+                            .stroke(Stroke::new(1.0, palette.outline))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                widgets::text_edit(
+                                    ui,
+                                    locale,
+                                    egui::TextEdit::singleline(
+                                        &mut app.exp_prefs.discord_rpc.custom_app_id,
+                                    )
+                                    .font(theme::regular(13.0))
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(196.0)
+                                    .hint_text(hint),
+                                )
+                            })
+                            .inner;
+                        if resp.changed() {
+                            discord_changed = true;
                         }
-                    }
-                });
-            });
+                    });
+                },
+            );
         });
+        if discord_changed {
+            app.exp_prefs.discord_rpc.sanitize();
+            app.save_experimental_prefs();
+        }
     }
 
     let equalizer = gettext(locale, "Equalizer");
@@ -2413,8 +2060,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(10.0);
                 eq_curve(ui, &palette, &crate::app::eq_settings(&app.settings));
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
+                let gap = eq_band_gap(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
                     let on = app.settings.eq_on;
                     let mut preamp = app.settings.eq_preamp_db;
                     if eq_slider(
@@ -2579,10 +2227,89 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let diagnostics_section = "Diagnostics & Telemetry";
+    let telemetry_label = "Send anonymous crash reports & stability telemetry";
+    let telemetry_note = "Sends a startup event, scrubbed crash reports and SNI, Soloist or updater errors to Sentry with the app version, OS and a random install ID. Turn off to stop reporting and discard pending reports.";
+    let diagnostics_rows = [
+        RowText::new(telemetry_label, telemetry_note),
+        RowText::new(
+            "Report a bug on GitHub",
+            "Open a pre-filled GitHub Issue with scrubbed diagnostics, or copy diagnostics to the clipboard.",
+        ),
+    ];
+    if section_matches(&needle, diagnostics_section, &diagnostics_rows) {
+        any_visible = true;
+        let mut telemetry_changed = false;
+        let copied_id = ui.make_persistent_id("diagnostics-copied-at");
+        let copied_recently = ui
+            .data(|data| data.get_temp::<std::time::Instant>(copied_id))
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+        section(ui, &palette, diagnostics_section, |ui| {
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                diagnostics_section,
+                &diagnostics_rows[0],
+                |ui| {
+                    telemetry_changed |= widgets::switch(
+                        ui,
+                        &palette,
+                        telemetry_label,
+                        &mut app.exp_prefs.telemetry.enabled,
+                    )
+                    .changed();
+                },
+            );
+            if diagnostics_rows[1].matches(&needle, diagnostics_section) {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::ExternalLink),
+                        "Report a bug on GitHub",
+                        false,
+                    )
+                    .clicked()
+                    {
+                        let snapshot = app.diagnostics_snapshot(true);
+                        let url = crate::telemetry::build_github_issue_url(&snapshot);
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    let copy_label = if copied_recently {
+                        "Copied"
+                    } else {
+                        "Copy diagnostics"
+                    };
+                    if theme::soft_button(ui, &palette, Some(Icon::Copy), copy_label, false)
+                        .clicked()
+                    {
+                        let snapshot = app.diagnostics_snapshot(true);
+                        let markdown = crate::telemetry::build_diagnostics_markdown(&snapshot);
+                        ui.ctx().copy_text(markdown);
+                        ui.data_mut(|data| data.insert_temp(copied_id, std::time::Instant::now()));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                    }
+                });
+            }
+        });
+        if telemetry_changed {
+            app.exp_prefs.telemetry.sanitize();
+            crate::telemetry::set_crash_capture(app.exp_prefs.telemetry.enabled);
+            app.save_experimental_prefs();
+            if !app.exp_prefs.telemetry.enabled {
+                app.pending_crash_summary = None;
+                app.backend.send(crate::backend::Command::ClearPendingCrash);
+            }
+        }
+    }
+
     let about = gettext(locale, "About");
     let built_with = gettext(
         locale,
-        "Built with Rust, egui, and librespot. Not affiliated with Spotify.",
+        "Built with Rust, egui, fastframe, and librespot. Not affiliated with Spotify.",
     );
     let check_for_updates = gettext(locale, "Check for updates");
     let checking = gettext(locale, "Checking…");
@@ -2596,7 +2323,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         RowText::new(
             format!("{check_for_updates} {checking} {release_notes}"),
-            format!("{keyboard_shortcuts} {source_code}"),
+            format!("{keyboard_shortcuts} {source_code} fastframe"),
         ),
     ];
     if section_matches(&needle, &about, &about_rows) {
@@ -2656,6 +2383,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY")));
+                }
+                // fastframe is a name, so the label stays untranslated.
+                if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), "fastframe", false)
+                    .clicked()
+                {
+                    app.actions.push(Action::OpenUrl(FASTFRAME_URL.to_owned()));
                 }
             });
             ui.add_space(14.0);
@@ -2892,6 +2625,13 @@ fn hertz(hz: f32) -> String {
     }
 }
 
+const EQ_BAND_WIDTH: f32 = 30.0;
+
+fn eq_band_gap(width: f32) -> f32 {
+    let gaps = crate::eq::BANDS.len() as f32;
+    ((width - (gaps + 1.0) * EQ_BAND_WIDTH) / gaps).floor().clamp(2.0, 14.0)
+}
+
 /// One vertical slider in the app's own style: the track filled from
 /// 0 dB, the handle in the middle when flat, a double-click to put it
 /// back there. Returns whether it moved.
@@ -2900,7 +2640,7 @@ fn eq_slider(ui: &mut egui::Ui, palette: &Palette, label: &str, value: &mut f32,
     let range = crate::eq::RANGE_DB;
     ui.vertical(|ui| {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(30.0, 118.0), egui::Sense::click_and_drag());
+            ui.allocate_exact_size(vec2(EQ_BAND_WIDTH, 118.0), egui::Sense::click_and_drag());
         let track = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 20.0));
         let y_of = |db: f32| track.bottom() - (db + range) / (2.0 * range) * track.height();
         let mut changed = false;
@@ -3034,6 +2774,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn equalizer_fits_narrow_settings_without_expanding_the_scroll_area() {
+        let gaps = crate::eq::BANDS.len() as f32;
+        for width in [390.0, 412.0, 438.0, 640.0] {
+            let row = (gaps + 1.0) * super::EQ_BAND_WIDTH + gaps * super::eq_band_gap(width);
+            assert!(row <= width);
+        }
+        assert_eq!(super::eq_band_gap(640.0), 14.0);
+    }
+
     /// Save preset saves the typed name, and the saved preset in use offers
     /// its Delete (#702).
     #[test]
@@ -3142,6 +2892,86 @@ mod tests {
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::DeleteEqPreset(name) if name == "AirPods"))
+        );
+        app.backend.shutdown();
+    }
+
+    /// About names fastframe, and a search for it finds the button that
+    /// opens fastframe.dev.
+    #[test]
+    fn about_links_to_fastframe() {
+        use crate::model::Action;
+        use egui::accesskit::{Action as AccessibleAction, ActionRequest, TreeId};
+        let root = std::env::temp_dir().join(format!(
+            "spotifast-about-fastframe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let mut app = crate::app::App::new(
+            &crate::backend::Waker::default(),
+            crate::paths::AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            crate::settings::Settings::default(),
+            crate::app::AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(super::SETTINGS_FILTER_ID),
+                "fastframe".to_owned(),
+            );
+        });
+        let frame = |app: &mut crate::app::App, events| {
+            app.actions.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| super::show(app, ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        frame(&mut app, vec![]);
+        let tree = frame(&mut app, vec![]);
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("fastframe"))
+            .expect("a fastframe button in About");
+        frame(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                action: AccessibleAction::Click,
+                data: None,
+            })],
+        );
+        assert!(
+            app.actions.iter().any(
+                |action| matches!(action, Action::OpenUrl(url) if url == "https://fastframe.dev")
+            ),
+            "{:?}",
+            app.actions
         );
         app.backend.shutdown();
     }

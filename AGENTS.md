@@ -231,7 +231,8 @@ A release is not the tag alone. Do these in order:
    notes, screenshot and download links. Never publish generated placeholder notes.
 3. A prerelease stops here. Keep the stable version current on the website,
    Homebrew, and AUR. The prerelease remains available from GitHub's releases
-   page.
+   page, and its DEB, RPM and Arch packages from the beta channel of the
+   repositories at pkgs.plenty.is (`PACKAGING.md`, "Prereleases").
 4. For a stable release, the release workflow deploys the website once the
    GitHub release is published: the site at `/` is built from the newest
    tag, whose docs now name the new version, so the download page never
@@ -255,67 +256,3 @@ ordinary improvements.
 
 Skipping an applicable step ships a release that lies somewhere; the dropdown
 was forgotten once already.
-
----
-
-## Experimental Fork Addendum — Phase 0.1–0.4.1 Native Spicetify Compatibility
-
-> **Agent Handoff**: Start with [`HANDOFF.md`](HANDOFF.md) and [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md) for full cross-agent context, open threads, and user workflow preferences (including keeping test/benchmark runs lean and fast unless explicitly asked otherwise).
-
-This branch (`exp/phase-0.4.1-stabilization-validation`, forked from upstream `main` at
-commit `f2c2d40a2a9b91ccfce9f9a0b11937ed7f1cee17`) adds a modular, sandboxed
-JavaScript extension compatibility layer without replacing Spotifast's native
-`egui` UI or playback engines.
-
-- Keep all Spicetify compatibility code encapsulated under `src/extensions/`
-  gated by the `extensions` Cargo feature, with minimal hooks in
-  `src/entrypoint.rs`, `src/model.rs`, `src/app.rs`, and `src/ui/`.
-- Preserve upstream mergeability: do not refactor unrelated upstream modules,
-  do not edit the `github-automation: pull-requests` section above, and keep
-  `main` untouched at the upstream baseline commit.
-- Never block the `egui` UI thread on QuickJS execution or disk writes: the
-  extension host runs on a dedicated worker thread (`spotifast-ext-host`) and
-  publishes immutable `Arc<ExtensionUiSnapshot>` updates back to `src/app.rs`.
-- Never enable `rquickjs`'s `rust-alloc` feature (it disables QuickJS's built-in
-  `Runtime::set_memory_limit` accounting).
-- Never expose OAuth tokens, refresh tokens, `librespot` credentials, or
-  unrestricted filesystem/shell/network access to JavaScript extensions.
-- Never modify any existing host Spotify or Spicetify installation; always use
-  Spotifast's own config/state directories or `--demo-data` /
-  `--extensions-dir` overrides in tests and benchmarks.
-- Keep `docs/CURRENT_STATE.md` and `GEMINI.md` synchronized after each
-  milestone.
-- Phase 0.1 (`phase-0.1-final` @ `f862ace`), Phase 0.2 (`phase-0.2-final` @
-  `c7cabe8`), Phase 0.3 (`phase-0.3-final` @ `978e199`), and Phase 0.4
-  (`exp/phase-0.4-real-world-usability`, with `main` untouched at `f2c2d40a`)
-  are complete. Phase 0.4 adds unified automatic multi-provider lyrics
-  retrieval (`src/lyrics_engine/providers.rs`: priority ordering, duration
-  matching, instrumental detection, bounded negative cache, token-free
-  `rustls`-ring HTTP client, attribution diagnostics), native Lyrics
-  Synchronization Editor (`src/lyrics_engine/editor.rs`, `src/ui/lyrics_editor.rs`:
-  line/word editing, Tap-to-Sync, live preview, Undo/Redo, TTML/ELRC/LRC/Plain
-  export), feathered progressive karaoke highlight & true-black Liquid Glass
-  OLED shader (`src/ui/{advanced_lyrics,liquid_shader,liquid_glass}.rs`),
-  Native Theme Manager (`src/ui/theme_manager.rs`: Original/Dark/OLED/Light
-  presets, curated & custom RGB schemes, live preview/revert, `.ini`/`.json`
-  export), and Secure Native Extension & Theme Marketplace
-  (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`: Spicetify
-  `manifest.json` import, SHA-256 verification, Zip-Slip/Zip-Bomb/SSRF defense,
-  explicit user approval gate, version pinning, atomic rollback, Safe Mode).
-  Phase 0.4.1 (`exp/phase-0.4.1-stabilization-validation`, preserving tag
-  `phase-0.4-final` @ `56df17c`) adds an exact phase-locked FPS pacer with
-  scoped Windows `timeBeginPeriod(1)` (`src/ui/frame_pacer.rs`), native
-  per-process DXGI Dedicated/Shared VRAM telemetry (`src/gpu_telemetry.rs`),
-  bounded exponential artwork retry backoff (`src/images.rs`: `ArtLoader`,
-  `LyricsBackdrop`, `SoftenedCovers`) + QuickJS periodic GC & snapshot
-  deduplication + detached VDOM pruning (`src/extensions/{host.rs,bootstrap.js}`),
-  Marketplace provenance/on-disk SHA-256 tamper auditing & unpinned-remote
-  confirmation gate (`src/extensions/marketplace.rs`, `src/ui/marketplace.rs`),
-  and strict LRCLIB `Retry-After` & custom-URL DNS SSRF enforcement
-  (`src/lyrics_engine/providers.rs`).
-  Keep `src/settings.rs` untouched (checked by
-  `.github/scripts/check-new-settings.py --base main`), never incorporate
-  AGPL-3.0 or unlicensed code/assets, and route any GUI tests/benchmarks on
-  multi-monitor workstations strictly to the secondary monitor (`SW_SHOWNOACTIVATE`)
-  so the user's primary display is never disturbed.
-
