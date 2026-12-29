@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-1ed760" alt="Built with Rust"></a>
-  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.5-blue" alt="Pre-release 0.19.0-liquid.5"></a>
+  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.6-blue" alt="Pre-release 0.19.0-liquid.6"></a>
   <a href="https://github.com/crmne/spotifast"><img src="https://img.shields.io/badge/Forked_from-crmne%2Fspotifast-24292f" alt="Forked from crmne/spotifast"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
 </p>
@@ -40,7 +40,7 @@
 | **Soloist + доступ Spotify (`librespot`) и опция `--no-librespot`** | Из коробки работает штатная схема оригинального Spotifast: воспроизведение через официальный **Spotify Soloist** (или встроенный плеер) плюс отдельная сессия **Доступ Spotify** для Blends, `Твои топ-миксы`, активности друзей и радио. При необходимости флаг `--no-librespot` полностью отключает `librespot` на всю сессию. |
 | **App-only SOCKS5 / HTTP прокси** | Встроенный локальный loopback HTTP `CONNECT`-мост (`src/proxy_bridge.rs`) с поддержкой **SOCKS5** (удалённый DNS RFC 1928 + авторизация RFC 1929 — например, Cloudflare WARP в режиме `warp-cli mode proxy` на `127.0.0.1:40000`) и аутентифицированных HTTP-прокси только для этого приложения. |
 | **Встроенный Liquid Karaoke** | Синхронизированные тексты песен (**User Edits → Local Files → LRCLIB → NetEase Cloud Music YRC/LRC → Custom LRCLIB**) со строгим подбором по длительности (±5 с), приоритетом более точного совпадения длительности, 1-клик переключателем **LRCLIB ↔ NetEase**, фильтрацией начальных и хвостовых технических строк, плавной подсветкой без мерцания, сдвигом **-0.5s / Reset / +0.5s** на трек, редактором таймингов (**Tap-to-Sync**, Undo/Redo, экспорт TTML/ELRC/LRC) и точным FPS-пейсером. |
-| **Liquid Glass и менеджер тем** | GPU-шейдеры подложки обложки (OpenGL), темы **Original / Dark / OLED (`#000000`) / Light**, настраиваемые RGB-схемы с живым предпросмотром и импорт/экспорт цветовых схем `color.ini`. |
+| **Liquid Glass и менеджер тем** | GPU-шейдеры подложки обложки (OpenGL), темы **Original / Dark / Stage / OLED (`#000000`) / Light**, единая 8px-сетка стеклянных карточек, настраиваемые RGB-схемы с живым предпросмотром и импорт/экспорт цветовых схем `color.ini`. |
 | **Discord Rich Presence** | Нативная интеграция через локальный IPC (без сторонних крейтов и процессов): статус `Listening to ...` с обложкой альбома, таймингами прогресса, кнопкой **Open in Spotify**, переключателем в настройках и поддержкой собственного Application ID. |
 | **Анонимная телеметрия и диагностика** | Нативный клиент Sentry Envelope поверх `reqwest` (без новых крейтов) для анонимных краш-репортов и категорий ошибок (SNI, Soloist, автообновление) со строгой очисткой PII/токенов, переключателем в **Settings → Diagnostics & Telemetry** и кнопками **Report a bug on GitHub** / **Copy diagnostics**. |
 
@@ -49,11 +49,11 @@
 ## Быстрый старт (Windows x64)
 
 ### 1. Установка (рекомендуется) или портативная версия
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.5-x86_64-pc-windows-msvc-setup.exe`**.
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc-setup.exe`**.
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.5-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. При запуске самого EXE параметры SNI не добавляются.
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. При запуске самого EXE параметры SNI не добавляются.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI-режим)
