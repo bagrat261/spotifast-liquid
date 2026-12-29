@@ -58,6 +58,7 @@ pub struct AlbumColorAnimator {
     target: [[f32; 3]; 4],
     last_key: String,
     has_extracted: bool,
+    #[cfg(test)]
     monochrome: bool,
     phase_sec: f32,
     last_frame_time: Option<f64>,
@@ -71,6 +72,7 @@ impl Default for AlbumColorAnimator {
             target: base,
             last_key: String::new(),
             has_extracted: false,
+            #[cfg(test)]
             monochrome: false,
             phase_sec: 0.0,
             last_frame_time: None,
@@ -94,14 +96,18 @@ impl AlbumColorAnimator {
         self.last_key = key.to_string();
         self.has_extracted = extracted.is_some();
         // Measure before palette expansion, which adds color even to grey artwork.
-        self.monochrome = extracted.is_some_and(|colors| {
-            colors
-                .iter()
-                .all(|&[r, g, b]| r.max(g).max(b) - r.min(g).min(b) <= 16)
-        });
+        #[cfg(test)]
+        {
+            self.monochrome = extracted.is_some_and(|colors| {
+                colors
+                    .iter()
+                    .all(|&[r, g, b]| r.max(g).max(b) - r.min(g).min(b) <= 16)
+            });
+        }
         self.target = derive_four_colors(extracted, fallback_accent, dark);
     }
 
+    #[cfg(test)]
     pub(super) fn monochrome(&self) -> bool {
         self.monochrome
     }

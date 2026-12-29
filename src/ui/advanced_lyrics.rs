@@ -200,6 +200,9 @@ pub use panels::side_panel;
 
 pub fn embedded(app: &mut App, ui: &mut egui::Ui) {
     let glass = super::liquid_glass::is_enabled(app);
+    let track_tint = (!glass)
+        .then(|| super::liquid_glass::active_track_tint(app, ui.ctx()))
+        .flatten();
     let right_panel_visible = app.show_queue_panel || app.show_friends_panel;
     let frame = if glass {
         Frame::new()
@@ -218,6 +221,8 @@ pub fn embedded(app: &mut App, ui: &mut egui::Ui) {
             let rect = ui.max_rect();
             if glass {
                 super::liquid_glass::paint_panel_chrome(app, ui, rect.expand2(vec2(6.0, 4.0)));
+            } else if let Some(track_tint) = track_tint {
+                super::liquid_glass::paint_central_track_gradient(ui, rect, &app.palette, track_tint);
             }
             super::topbar::show(app, ui);
             let area = ui.available_rect_before_wrap().shrink(6.0);
@@ -233,8 +238,39 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(Color32::BLACK))
+        .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| stage(app, ui, true));
+}
+
+/// Computes the GPU fluid backdrop parameters for the Liquid Stage surface.
+///
+/// When embedded inside the main window with Liquid Glass enabled (`!full && glass`),
+/// returns `None` so the stage inherits the CentralPanel's translucent glass chrome
+/// over the shared window backdrop seamlessly (matching the sidebar, topbar, player bar,
+/// and classic lyrics side panel with zero opaque black seam).
+/// In fullscreen (or non-glass fallback), uses the exact same luminous fluid shader
+/// parameters as `panels::fullscreen`.
+pub(crate) fn stage_backdrop_params(
+    prefs: &AdvancedLyricsPrefs,
+    glass_enabled: bool,
+    full: bool,
+    colors: [[f32; 3]; 4],
+    time_sec: f32,
+) -> Option<FluidShaderParams> {
+    if !full && glass_enabled {
+        return None;
+    }
+    if !prefs.animated_background {
+        return None;
+    }
+    Some(FluidShaderParams {
+        colors,
+        time_sec,
+        mode: if prefs.oled_mode { 3.0 } else { 0.0 },
+        warp: if prefs.low_power { 0.35 } else { 0.85 },
+        brightness: 0.78,
+        frost: 0.68,
+    })
 }
 
 fn columns(area: Rect, full: bool) -> (Rect, Rect) {
@@ -265,30 +301,28 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let rect = ui.max_rect();
     let prefs = app.exp_prefs.lyrics.clone();
     let (pos_ms, playing, moving) = prepare_playback_and_colors(app, ui.ctx(), true);
-    let colors = app.album_colors.colors();
-    ui.painter().rect_filled(rect, 0, Color32::BLACK);
-    if prefs.animated_background {
-        let neutral = app.album_colors.monochrome();
-        liquid_shader::paint_fluid_backdrop(
-            &ui.painter().with_clip_rect(rect),
-            rect,
-            FluidShaderParams {
-                colors: if neutral {
-                    [[0.24; 3], [0.04; 3], [0.38; 3], [0.06; 3]]
-                } else {
-                    colors
-                },
-                time_sec: app.album_colors.phase_sec(),
-                mode: if prefs.oled_mode { 3.0 } else { 4.0 },
-                warp: if prefs.low_power { 0.35 } else { 0.85 },
-                brightness: 0.46,
-                frost: 0.68,
-            },
-        );
-    } else {
+    let glass_enabled = super::liquid_glass::is_enabled(app);
+    if let Some(params) = stage_backdrop_params(
+        &prefs,
+        glass_enabled,
+        full,
+        app.album_colors.colors(),
+        app.album_colors.phase_sec(),
+    ) {
+        liquid_shader::paint_fluid_backdrop(&ui.painter().with_clip_rect(rect), rect, params);
+    } else if !full && glass_enabled {
+        // Inherit the CentralPanel's translucent Liquid Glass surface seamlessly.
+        // Only add a soft readability scrim when running over a Light glass palette.
+        let lg = &app.exp_prefs.liquid_glass;
+        if !lg.is_dark(app.palette.dark) {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(lg.corner_radius.round().clamp(0.0, 32.0) as u8),
+                Color32::from_rgba_unmultiplied(10, 14, 24, 96),
+            );
+        }
+    } else if full || !prefs.animated_background {
         super::lyrics::classic_background_for_advanced(app, ui, rect);
-        ui.painter()
-            .rect_filled(rect, 0, Color32::from_black_alpha(150));
     }
     let inset = if full {
         theme::titlebar_inset(ui.ctx())
@@ -1925,5 +1959,32 @@ mod tests {
         assert_eq!(floating_volume_icon(66), Icon::Volume1);
         assert_eq!(floating_volume_icon(67), Icon::Volume2);
         assert_eq!(floating_volume_icon(100), Icon::Volume2);
+    }
+
+    #[test]
+    fn stage_backdrop_inherits_liquid_glass_when_embedded_and_matches_fullscreen_shader() {
+        let prefs = AdvancedLyricsPrefs::default();
+        let colors = [[0.2, 0.3, 0.4]; 4];
+
+        // Embedded under Liquid Glass must inherit the panel's translucent glass chrome
+        // instead of painting an opaque black box over the card.
+        assert!(stage_backdrop_params(&prefs, true, false, colors, 1.5).is_none());
+
+        // Fullscreen Liquid Stage must use the exact same luminous fluid shader as
+        // classic fullscreen Liquid Karaoke (mode 0.0, brightness 0.78; mode 3.0 in OLED).
+        let fs = stage_backdrop_params(&prefs, true, true, colors, 1.5)
+            .expect("fullscreen stage should render luminous fluid backdrop");
+        assert_eq!(fs.mode, 0.0);
+        assert!((fs.brightness - 0.78).abs() < 0.001);
+
+        let mut oled_prefs = prefs.clone();
+        oled_prefs.oled_mode = true;
+        let fs_oled = stage_backdrop_params(&oled_prefs, true, true, colors, 1.5)
+            .expect("fullscreen OLED stage should render OLED aurora backdrop");
+        assert_eq!(fs_oled.mode, 3.0);
+
+        let mut static_prefs = prefs;
+        static_prefs.animated_background = false;
+        assert!(stage_backdrop_params(&static_prefs, true, true, colors, 1.5).is_none());
     }
 }
