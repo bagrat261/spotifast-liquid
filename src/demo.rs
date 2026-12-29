@@ -1531,7 +1531,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 if surface == "liquid-glass-dialog" {
                     app.dialog = Some(Dialog::LiquidGlass);
                 } else if surface == "theme-manager" {
-                    app.theme_manager_snapshot = Some(app.exp_prefs.liquid_glass.clone());
+                    app.theme_manager_snapshot = Some((
+                        app.exp_prefs.liquid_glass.clone(),
+                        app.exp_prefs.lyrics.enabled,
+                    ));
                     app.dialog = Some(Dialog::ThemeManager);
                 }
             }

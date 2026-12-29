@@ -1126,7 +1126,7 @@ pub struct App {
         std::sync::mpsc::Receiver<Result<crate::theme_import::ImportedThemeBundle, String>>,
     >,
     /// Live-preview rollback snapshot captured when opening `Dialog::ThemeManager`.
-    pub theme_manager_snapshot: Option<crate::experimental_prefs::LiquidGlassPrefs>,
+    pub theme_manager_snapshot: Option<(crate::experimental_prefs::LiquidGlassPrefs, bool)>,
     /// Draft scheme name text field inside `Dialog::ThemeManager`.
     pub theme_manager_new_name: String,
     /// Off-UI-thread receiver for theme export (`color.ini` / `theme.json`).
@@ -4470,8 +4470,14 @@ impl App {
                     }
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
-                Event::Lyrics { uri, result } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                Event::Lyrics {
+                    request_id,
+                    uri,
+                    result,
+                } => {
+                    if self.lyrics_uri.as_deref() == Some(uri.as_str())
+                        && (request_id == 0 || request_id == self.lyrics_request_id)
+                    {
                         let handled_by_rich = self.lyrics_request_id != 0
                             && self.lyrics_rich_final_request_id == self.lyrics_request_id;
                         if !handled_by_rich && !self.lyrics_protected_by_user(&uri) {
@@ -23472,6 +23478,7 @@ mod tests {
             },
             // Paired Event::Lyrics must not undo or double-apply
             Event::Lyrics {
+                request_id: req1,
                 uri: "spotify:track:prog_a".into(),
                 result: Ok(None),
             },
@@ -23486,24 +23493,33 @@ mod tests {
         assert_eq!(app.lyrics_user_offset_ms, 300, "user offset must survive upgrade");
         assert!(!app.lyrics_lookup_report.as_ref().unwrap().searching_for_better);
 
-        // 2. Stale response for superseded Retry on the SAME track URI is ignored.
+        // 2. Stale response (both RichLyrics AND paired Event::Lyrics) for superseded Retry
+        // on the SAME track URI must be ignored while req2 is in flight.
         app.apply(Action::RetryLyrics, &ctx);
         let req2 = app.lyrics_request_id;
         assert!(req2 > req1);
-        app.handle_backend_events(vec![Event::RichLyrics {
-            request_id: req1,
-            uri: "spotify:track:prog_a".into(),
-            is_final: true,
-            lyrics: Some(lrclib_line.clone()),
-            provider_original: Some(lrclib_line.clone()),
-            alternatives: vec![(LyricsProviderKind::Lrclib, lrclib_line.clone())],
-            offset_ms: 0,
-            report: LyricsLookupReport::default(),
-            fatal_error: None,
-        }]);
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: req1,
+                uri: "spotify:track:prog_a".into(),
+                is_final: true,
+                lyrics: Some(lrclib_line.clone()),
+                provider_original: Some(lrclib_line.clone()),
+                alternatives: vec![(LyricsProviderKind::Lrclib, lrclib_line.clone())],
+                offset_ms: 0,
+                report: LyricsLookupReport::default(),
+                fatal_error: None,
+            },
+            Event::Lyrics {
+                request_id: req1,
+                uri: "spotify:track:prog_a".into(),
+                result: Ok(Some(lrclib_line.to_basic())),
+            },
+        ]);
         assert!(
-            matches!(app.synced_lyrics, Loadable::Loading),
-            "stale response from superseded retry must be dropped"
+            matches!(app.lyrics, Loadable::Loading)
+                && matches!(app.synced_lyrics, Loadable::Loading),
+            "stale RichLyrics + paired Event::Lyrics from superseded retry must be dropped"
         );
 
         // 3. Manual SwitchLyricsSource locks display against later background upgrade.
@@ -23551,6 +23567,7 @@ mod tests {
                 fatal_error: None,
             },
             Event::Lyrics {
+                request_id: req2,
                 uri: "spotify:track:prog_a".into(),
                 result: Ok(Some(netease_word.to_basic())),
             },
@@ -23677,6 +23694,7 @@ mod tests {
                 fatal_error: Some("503 Service Unavailable".into()),
             },
             Event::Lyrics {
+                request_id: req_err,
                 uri: "spotify:track:prog_err".into(),
                 result: Err("503 Service Unavailable".into()),
             },

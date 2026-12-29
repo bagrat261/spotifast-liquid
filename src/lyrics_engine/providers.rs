@@ -3412,7 +3412,7 @@ where
                         if !alternatives.iter().any(|(p, _)| *p == task_res.provider) {
                             alternatives.push((task_res.provider, lyrics.clone()));
                         }
-                        if should_replace_best(&best, &lyrics, delta) {
+                        if should_replace_best(&best, task_res.provider, &lyrics, delta, &order) {
                             best = Some((task_res.provider, lyrics, delta, score));
                         }
                     }
@@ -3470,7 +3470,7 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, edited.clone()));
                     }
-                    if should_replace_best(&best, &edited, Some(0)) {
+                    if should_replace_best(&best, provider, &edited, Some(0), &order) {
                         best = Some((provider, edited, Some(0), 1000));
                     }
                 } else {
@@ -3527,7 +3527,7 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, local_lyrics.clone()));
                     }
-                    if should_replace_best(&best, &local_lyrics, Some(0)) {
+                    if should_replace_best(&best, provider, &local_lyrics, Some(0), &order) {
                         best = Some((provider, local_lyrics, Some(0), 900));
                     }
                 } else {
@@ -3561,7 +3561,7 @@ where
                             if !alternatives.iter().any(|(p, _)| *p == provider) {
                                 alternatives.push((provider, rich.clone()));
                             }
-                            if should_replace_best(&best, &rich, Some(0)) {
+                            if should_replace_best(&best, provider, &rich, Some(0), &order) {
                                 best = Some((provider, rich, Some(0), 950));
                             }
                         } else {
@@ -3697,7 +3697,7 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, lyrics.clone()));
                     }
-                    if should_replace_best(&best, &lyrics, delta) {
+                    if should_replace_best(&best, provider, &lyrics, delta, &order) {
                         best = Some((provider, lyrics, delta, score));
                     }
                 }
@@ -3826,24 +3826,52 @@ fn log_lookup_diagnostics(report: &LyricsLookupReport) {
 
 fn should_replace_best(
     current: &Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)>,
+    cand_provider: LyricsProviderKind,
     candidate: &SyncedLyrics,
     cand_delta: Option<i32>,
+    provider_order: &[LyricsProviderKind],
 ) -> bool {
-    let Some((_, existing, cur_delta, _)) = current else {
+    let Some((cur_provider, existing, cur_delta, _)) = current else {
         return true;
     };
+    let rank = |p: LyricsProviderKind| {
+        provider_order
+            .iter()
+            .position(|&k| k == p)
+            .unwrap_or(usize::MAX)
+    };
+    let cand_higher_priority = rank(cand_provider) < rank(*cur_provider);
     if existing.instrumental {
-        return !candidate.instrumental && candidate.precision > existing.precision;
+        if !candidate.instrumental {
+            return candidate.precision > existing.precision
+                || (candidate.precision == existing.precision && cand_higher_priority);
+        }
+        return cand_higher_priority;
+    }
+    if candidate.instrumental {
+        return false;
     }
     if candidate.precision > existing.precision {
         let cand_drifted_badly = cand_delta.is_some_and(|d| d.unsigned_abs() > 3000);
         let cur_exact = cur_delta.is_some_and(|d| d.unsigned_abs() <= 1000);
         return !(cand_drifted_badly && cur_exact);
     }
-    if candidate.precision == existing.precision
-        && let (Some(c_d), Some(e_d)) = (cand_delta, *cur_delta)
-    {
-        return c_d.unsigned_abs().saturating_add(800) < e_d.unsigned_abs();
+    if candidate.precision == existing.precision {
+        if let (Some(c_d), Some(e_d)) = (cand_delta, *cur_delta) {
+            let c_abs = c_d.unsigned_abs();
+            let e_abs = e_d.unsigned_abs();
+            // A lower-priority provider can displace a higher-priority one only with a decisive (>800ms) duration match advantage.
+            if c_abs.saturating_add(800) < e_abs {
+                return true;
+            }
+            // Conversely, when a higher-priority provider arrives later in a parallel fan-out,
+            // it deterministically reclaims leadership unless the lower-priority match has a >800ms duration advantage.
+            if cand_higher_priority && e_abs.saturating_add(800) >= c_abs {
+                return true;
+            }
+            return false;
+        }
+        return cand_higher_priority;
     }
     false
 }
@@ -4062,6 +4090,8 @@ mod tests {
             ..Default::default()
         };
 
+        let order = [LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+
         // Pandora - Trust Me: NetEase 206.2s (Δ+236ms) beats LRCLIB 204.0s (Δ-2000ms) at equal Line precision.
         let cur = Some((
             LyricsProviderKind::Lrclib,
@@ -4069,7 +4099,75 @@ mod tests {
             Some(-2000),
             200,
         ));
-        assert!(should_replace_best(&cur, &netease_line, Some(236)));
+        assert!(should_replace_best(
+            &cur,
+            LyricsProviderKind::Netease,
+            &netease_line,
+            Some(236),
+            &order
+        ));
+
+        // Symmetric arrival order: if NetEase (Δ+236ms) arrived first in JoinSet,
+        // heavily drifted LRCLIB (Δ-2000ms) arriving second must NOT displace it.
+        let cur_ne_better = Some((
+            LyricsProviderKind::Netease,
+            netease_line.clone(),
+            Some(236),
+            200,
+        ));
+        assert!(!should_replace_best(
+            &cur_ne_better,
+            LyricsProviderKind::Lrclib,
+            &lrclib_line,
+            Some(-2000),
+            &order
+        ));
+
+        // Deterministic priority in JoinSet: if lower-priority NetEase (Δ+200ms) arrived first,
+        // higher-priority LRCLIB (Δ+100ms or Δ+500ms) arriving second deterministically wins.
+        let cur_ne_first = Some((
+            LyricsProviderKind::Netease,
+            netease_line.clone(),
+            Some(200),
+            200,
+        ));
+        assert!(should_replace_best(
+            &cur_ne_first,
+            LyricsProviderKind::Lrclib,
+            &lrclib_line,
+            Some(100),
+            &order
+        ));
+        assert!(should_replace_best(
+            &cur_ne_first,
+            LyricsProviderKind::Lrclib,
+            &lrclib_line,
+            Some(500),
+            &order
+        ));
+
+        // Instrumental from lower-priority NetEase arriving first must be replaced by
+        // plain lyrics from higher-priority LRCLIB.
+        let ne_inst = SyncedLyrics {
+            precision: TimingPrecision::Plain,
+            source: LyricsSource::Netease,
+            instrumental: true,
+            ..Default::default()
+        };
+        let lrc_plain = SyncedLyrics {
+            precision: TimingPrecision::Plain,
+            source: LyricsSource::Lrclib,
+            instrumental: false,
+            ..Default::default()
+        };
+        let cur_inst = Some((LyricsProviderKind::Netease, ne_inst, Some(0), 100));
+        assert!(should_replace_best(
+            &cur_inst,
+            LyricsProviderKind::Lrclib,
+            &lrc_plain,
+            Some(0),
+            &order
+        ));
 
         // Small duration difference does not displace higher-priority LRCLIB.
         let cur_close = Some((
@@ -4078,7 +4176,13 @@ mod tests {
             Some(0),
             200,
         ));
-        assert!(!should_replace_best(&cur_close, &netease_line, Some(150)));
+        assert!(!should_replace_best(
+            &cur_close,
+            LyricsProviderKind::Netease,
+            &netease_line,
+            Some(150),
+            &order
+        ));
 
         // Exact Line match (<=1000ms) is not replaced by a heavily drifted (>3000ms) Word match.
         let cur_exact = Some((
@@ -4087,9 +4191,21 @@ mod tests {
             Some(500),
             200,
         ));
-        assert!(!should_replace_best(&cur_exact, &netease_word, Some(3500)));
+        assert!(!should_replace_best(
+            &cur_exact,
+            LyricsProviderKind::Netease,
+            &netease_word,
+            Some(3500),
+            &order
+        ));
 
         // Moderate drift (<=3000ms) still upgrades to higher Word precision.
-        assert!(should_replace_best(&cur_exact, &netease_word, Some(1200)));
+        assert!(should_replace_best(
+            &cur_exact,
+            LyricsProviderKind::Netease,
+            &netease_word,
+            Some(1200),
+            &order
+        ));
     }
 }

@@ -1347,6 +1347,7 @@ fn paint_lyric_line(
                     font.clone(),
                     avail_w,
                     right_aligned,
+                    stage,
                     accent,
                 )
             } else if show_furi {
@@ -1358,6 +1359,7 @@ fn paint_lyric_line(
                     line_font_size,
                     avail_w,
                     right_aligned,
+                    stage,
                 )
             } else {
                 paint_line_synced_text(
@@ -1367,6 +1369,7 @@ fn paint_lyric_line(
                     effective_alpha,
                     avail_w,
                     right_aligned,
+                    stage,
                 )
             };
 
@@ -1421,6 +1424,7 @@ fn paint_word_synced_line(
     font: egui::FontId,
     avail_w: f32,
     right_aligned: bool,
+    centered: bool,
     accent: Color32,
 ) -> egui::Response {
     // Pre-layout each word once in quiet unlit color to compute clean wrapped rows.
@@ -1503,11 +1507,7 @@ fn paint_word_synced_line(
     let reduced = crate::motion::reduced(ui.ctx());
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
-        let mut x = if right_aligned {
-            (rect.right() - row_w).max(rect.left())
-        } else {
-            (rect.center().x - row_w * 0.5).max(rect.left())
-        };
+        let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
         for lw in row_words {
             // Subtle Apple Music-style active-word upward lift (`-2.2 px` while singing)
             let lift = if !reduced && lit > 0.05 && lw.progress > 0.0 && lw.progress < 1.0 {
@@ -1606,6 +1606,17 @@ fn paint_word_synced_line(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+#[inline]
+fn aligned_row_start_x(rect: Rect, row_w: f32, right_aligned: bool, centered: bool) -> f32 {
+    if right_aligned {
+        (rect.right() - row_w).max(rect.left())
+    } else if centered {
+        (rect.center().x - row_w * 0.5).max(rect.left())
+    } else {
+        rect.left()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_line_synced_text(
     ui: &mut egui::Ui,
@@ -1614,13 +1625,16 @@ fn paint_line_synced_text(
     alpha: f32,
     avail_w: f32,
     right_aligned: bool,
+    centered: bool,
 ) -> egui::Response {
     let color = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, avail_w);
     job.halign = if right_aligned {
         Align::Max
-    } else {
+    } else if centered {
         Align::Center
+    } else {
+        Align::Min
     };
     let mut galley = ui.painter().layout_job(job);
     crate::bidi::reorder(&mut galley);
@@ -1635,13 +1649,16 @@ fn paint_line_synced_text(
     }
     let pos = if right_aligned {
         rect.right_top()
-    } else {
+    } else if centered {
         rect.center_top()
+    } else {
+        rect.left_top()
     };
     ui.painter().galley(pos, galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_furigana_line(
     ui: &mut egui::Ui,
     line: &LyricLine,
@@ -1650,6 +1667,7 @@ fn paint_furigana_line(
     base_size: f32,
     avail_w: f32,
     right_aligned: bool,
+    centered: bool,
 ) -> egui::Response {
     let main_color = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
     let furi_size = ((base_size * 0.42).clamp(9.0, 14.0) * 0.5).round() * 2.0;
@@ -1682,11 +1700,7 @@ fn paint_furigana_line(
 
     let row_h = furi_size + 3.0 + base_size * 1.25;
     let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::click());
-    let mut x = if right_aligned {
-        (rect.right() - total_w).max(rect.left())
-    } else {
-        (rect.center().x - total_w * 0.5).max(rect.left())
-    };
+    let mut x = aligned_row_start_x(rect, total_w, right_aligned, centered);
 
     for (g_main, g_furi, w) in laid {
         if let Some(gf) = g_furi {
@@ -1986,5 +2000,17 @@ mod tests {
         let mut static_prefs = prefs;
         static_prefs.animated_background = false;
         assert!(stage_backdrop_params(&static_prefs, true, true, colors, 1.5).is_none());
+    }
+
+    #[test]
+    fn lyric_row_alignment_keeps_classic_themes_left_and_liquid_stage_centered() {
+        let rect = Rect::from_min_size(pos2(20.0, 0.0), vec2(400.0, 40.0));
+        // Classic themes (`centered = false`) remain flush-left.
+        assert_eq!(aligned_row_start_x(rect, 120.0, false, false), 20.0);
+        // Liquid Stage (`centered = true`) centers horizontally.
+        assert_eq!(aligned_row_start_x(rect, 120.0, false, true), 160.0);
+        // RTL / right-side duet always aligns right regardless of theme.
+        assert_eq!(aligned_row_start_x(rect, 120.0, true, false), 300.0);
+        assert_eq!(aligned_row_start_x(rect, 120.0, true, true), 300.0);
     }
 }

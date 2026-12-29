@@ -1247,6 +1247,7 @@ pub enum Event {
     },
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
+        request_id: u64,
         uri: String,
         result: Result<Option<crate::lyrics::Lyrics>, String>,
     },
@@ -5926,6 +5927,7 @@ impl Worker {
                 fatal_error: outcome.fatal_error,
             });
             let _ = events.send(Event::Lyrics {
+                request_id,
                 uri: request.uri,
                 result: basic_result,
             });

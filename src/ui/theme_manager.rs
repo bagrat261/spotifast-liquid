@@ -26,7 +26,10 @@ pub fn profile_menu_item(ui: &mut fastframe_ui::MenuUi<'_>, app: &mut App) {
         Some(Icon::Sun),
         "Theme Manager",
     ) {
-        app.theme_manager_snapshot = Some(app.exp_prefs.liquid_glass.clone());
+        app.theme_manager_snapshot = Some((
+            app.exp_prefs.liquid_glass.clone(),
+            app.exp_prefs.lyrics.enabled,
+        ));
         app.actions.push(Action::ShowDialog(Dialog::ThemeManager));
     }
 }
@@ -35,7 +38,10 @@ pub fn profile_menu_item(ui: &mut fastframe_ui::MenuUi<'_>, app: &mut App) {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let palette = app.palette;
     if app.theme_manager_snapshot.is_none() {
-        app.theme_manager_snapshot = Some(app.exp_prefs.liquid_glass.clone());
+        app.theme_manager_snapshot = Some((
+            app.exp_prefs.liquid_glass.clone(),
+            app.exp_prefs.lyrics.enabled,
+        ));
     }
 
     let mut changed = false;
@@ -49,11 +55,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 changed = true;
                 app.toast("Reset theme to Original Spotifast defaults");
             }
-            if let Some(snap) = app.theme_manager_snapshot.clone()
-                && snap != app.exp_prefs.liquid_glass
+            if let Some((snap_lg, snap_lyrics_enabled)) = app.theme_manager_snapshot.clone()
+                && (snap_lg != app.exp_prefs.liquid_glass
+                    || snap_lyrics_enabled != app.exp_prefs.lyrics.enabled)
                 && theme::pill_button(ui, &palette, "Revert Preview", false).clicked()
             {
-                app.exp_prefs.liquid_glass = snap;
+                app.exp_prefs.liquid_glass = snap_lg;
+                app.exp_prefs.lyrics.enabled = snap_lyrics_enabled;
                 changed = true;
             }
         });
@@ -431,6 +439,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     if changed {
         app.exp_prefs.liquid_glass.sanitize();
+        if !app.exp_prefs.stage_active() && app.show_queue_panel && app.show_lyrics_panel {
+            app.show_lyrics_panel = false;
+        }
         app.save_experimental_prefs();
     }
 }

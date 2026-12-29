@@ -498,6 +498,9 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         let sel = app.exp_prefs.liquid_glass.variant == v;
                         if ui.selectable_label(sel, label).clicked() {
                             app.exp_prefs.liquid_glass.variant = v;
+                            if v == LiquidGlassVariant::Stage {
+                                app.exp_prefs.lyrics.enabled = true;
+                            }
                             changed = true;
                         }
                     }
@@ -807,6 +810,9 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
     if changed {
         app.exp_prefs.lyrics.sanitize();
         app.exp_prefs.liquid_glass.sanitize();
+        if !app.exp_prefs.stage_active() && app.show_queue_panel && app.show_lyrics_panel {
+            app.show_lyrics_panel = false;
+        }
         app.save_experimental_prefs();
     }
 }
