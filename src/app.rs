@@ -837,8 +837,6 @@ pub struct App {
     pub(crate) soloist_setup_optional: bool,
     /// True when launched with `--no-librespot` to keep built-in librespot disabled.
     pub no_librespot: bool,
-    /// Set by the native launcher only. A restart never lifts the current worker's ban.
-    pub playback_restart: Option<std::sync::mpsc::Sender<()>>,
     pub local: LocalState,
     pub remote: Option<RemoteSnapshot>,
     remote_polled_at: Instant,
@@ -1861,7 +1859,6 @@ impl App {
             soloist_setup_chosen: false,
             soloist_setup_optional: false,
             no_librespot,
-            playback_restart: None,
             local: LocalState::default(),
             remote: None,
             remote_polled_at: Instant::now(),
@@ -18099,17 +18096,6 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
-            Action::RestartWithLibrespot => {
-                if self.no_librespot
-                    && self
-                        .playback_restart
-                        .take()
-                        .is_some_and(|tx| tx.send(()).is_ok())
-                {
-                    self.quit_requested = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
             Action::EnablePlayback => {
                 if self.no_librespot {
                     self.toast(gettext(
@@ -34051,19 +34037,10 @@ mod tests {
         assert!(!blocked.settings.playback_authorized);
         assert!(!blocked.settings_dirty);
         assert!(!blocked.toasts.is_empty());
-        let (tx, rx) = std::sync::mpsc::channel();
-        blocked.playback_restart = Some(tx);
-        assert!(!blocked.quit_requested);
-        blocked.apply(Action::RestartWithLibrespot, &ctx);
-        assert!(rx.try_recv().is_ok());
-        assert!(blocked.quit_requested);
-        assert!(blocked.no_librespot);
-        assert!(!blocked.settings.playback_authorized);
-        assert!(!blocked.settings_dirty);
         blocked.backend.shutdown();
 
         // With Soloist enabled and no --no-librespot flag, Spotify access authorization
-        // stays available for session-backed library features.
+        // stays available just like upstream Spotifast (enables DJ, Blends, Your Top Mixes).
         let mut allowed = test_app("enable-playback-allowed-with-soloist");
         allowed.settings.soloist_enabled = true;
         allowed.no_librespot = false;

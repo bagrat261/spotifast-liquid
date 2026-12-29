@@ -381,33 +381,12 @@ fn local_files_detail(app: &App) -> String {
     }
 }
 
-pub(super) fn playback_restart_note(app: &App) -> std::borrow::Cow<'static, str> {
-    gettext(
-        app.locale,
-        "This session blocks librespot. Restarting allows Spotify access with a saved approval or a new sign-in. Your player stays selected.",
-    )
-}
-
-fn playback_restart_button(app: &mut App, ui: &mut egui::Ui) {
-    let label = gettext(app.locale, "Restart with librespot");
-    if theme::pill_button(ui, &app.palette, &label, true)
-        .on_hover_text(playback_restart_note(app))
-        .clicked()
-    {
-        app.actions.push(Action::RestartWithLibrespot);
-    }
-}
-
 /// Soloist supplies audio, while this separate Spotify approval supplies
 /// library features. Reuse the existing grant without changing players.
 pub(super) fn spotify_access_control(app: &mut App, ui: &mut egui::Ui) {
     use crate::backend::LocalPlayback;
     let locale = app.locale;
     let palette = app.palette;
-    if app.no_librespot && app.playback_restart.is_some() {
-        playback_restart_button(app, ui);
-        return;
-    }
     let (status, busy, action) = match &app.local_playback {
         LocalPlayback::Ready { .. } => (gettext(locale, "Connected"), false, None),
         LocalPlayback::Authorizing => (
@@ -730,15 +709,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(gettext(locale, "Enable playback here")),
         ),
     };
-    let restart_required = app.no_librespot && app.playback_restart.is_some();
-    let (status, detail) = if restart_required {
-        (
-            gettext(locale, "Disabled for this session"),
-            playback_restart_note(app),
-        )
-    } else {
-        (status, detail)
-    };
     let built_in = !app.settings.soloist_enabled;
     let audio_processing = app.audio_processing_available();
     let visualizers = app.visualizers_available();
@@ -853,9 +823,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         any_visible = true;
         section(ui, &palette, &playback, |ui| {
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[0], |ui| {
-                if restart_required {
-                    playback_restart_button(app, ui);
-                } else if let Some(label) = action {
+                if let Some(label) = action {
                     if theme::pill_button(ui, &palette, &label, true).clicked() {
                         app.actions.push(Action::EnablePlayback);
                     }

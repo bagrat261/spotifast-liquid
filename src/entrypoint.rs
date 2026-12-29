@@ -607,9 +607,6 @@ pub(crate) fn run() -> eframe::Result<()> {
     // version with this launch's link and options; it shows the window,
     // as every restart after an update does, to confirm it started.
     let restart = session_arguments(&cli);
-    // An explicit request from Settings starts a clean session. Automatic
-    // updates always retain the original restriction, including on startup.
-    let playback_args = (guarded && cli.no_librespot).then(|| playback_arguments(&cli));
     if guarded {
         let newest_run = spotifast::updates::policy::newest_run(
             spotifast::updates::VERSION,
@@ -682,10 +679,6 @@ pub(crate) fn run() -> eframe::Result<()> {
         cli.no_librespot,
     );
     app.update_restart_arguments = restart;
-    let (restart_tx, restart_rx) = std::sync::mpsc::channel();
-    if playback_args.is_some() {
-        app.playback_restart = Some(restart_tx);
-    }
     if guarded {
         spotifast::telemetry::set_crash_capture(app.exp_prefs.telemetry.enabled);
         app.remember_newest_run();
@@ -938,20 +931,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                 || creator.take().expect("one try opens the window"),
             )
             .inspect_err(|error| log::error!("Native window failed: {error}"))
-    })?;
-    // Wait until the shell has flushed state and stopped playback. Otherwise
-    // the single-instance handler would just focus the outgoing window.
-    drop(instance);
-    if let Some(args) = playback_args
-        && restart_rx.try_recv().is_ok()
-    {
-        let launched = std::env::current_exe()
-            .and_then(|exe| std::process::Command::new(exe).args(args).spawn());
-        if let Err(error) = launched {
-            log::error!("Could not restart Spotifast for Spotify access: {error}");
-        }
-    }
-    Ok(())
+    })
 }
 
 /// The Winamp mini player's window, when that is the window to open.
@@ -980,21 +960,15 @@ fn startup_arguments(cli: &Cli) -> Vec<String> {
 
 /// Preserve session policy across both update paths. Only startup replays a link.
 fn session_arguments(cli: &Cli) -> Vec<String> {
-    let mut arguments = playback_arguments(cli);
-    if cli.no_librespot {
-        arguments.push("--no-librespot".to_owned());
-    }
-    arguments
-}
-
-/// Reuse network settings, never the update receipt, link or hidden state.
-fn playback_arguments(cli: &Cli) -> Vec<String> {
     let mut arguments = Vec::new();
     if let Some(name) = &cli.device_name {
         arguments.extend(["--device-name".to_owned(), name.clone()]);
     }
     if cli.verbose {
         arguments.push("--verbose".to_owned());
+    }
+    if cli.no_librespot {
+        arguments.push("--no-librespot".to_owned());
     }
     if let Some(path) = &cli.sni_list {
         // The update helper may relaunch from a different working directory.
@@ -1850,33 +1824,19 @@ mod tests {
     }
 
     #[test]
-    fn explicit_playback_restart_preserves_routing_without_replaying_the_link() {
-        let cli = Cli::try_parse_from([
-            "spotifast",
-            "--no-librespot",
-            "--sni-list",
-            "routes.txt",
-            "--device-name",
-            "Desk",
-            "--start-hidden",
-            "spotify:track:abc",
-        ])
-        .unwrap();
-        let next = Cli::try_parse_from(
-            std::iter::once("spotifast".to_owned()).chain(playback_arguments(&cli)),
-        )
-        .unwrap();
-        assert!(!next.no_librespot && !next.start_hidden && next.link.is_none());
-        assert_eq!(next.device_name, cli.device_name);
-        assert_eq!(
-            next.sni_list,
-            Some(std::path::absolute("routes.txt").unwrap())
-        );
-        assert!(
-            session_arguments(&cli)
-                .iter()
-                .any(|arg| arg == "--no-librespot")
-        );
+    fn normal_install_and_update_keep_librespot_available() {
+        let script = include_str!("../packaging/windows/spotifast-liquid.iss");
+        for line in script.lines().filter(|line| line.contains("Parameters:")) {
+            assert!(!line.contains("--no-librespot"), "{line}");
+        }
+        let cli = Cli::try_parse_from(["spotifast", "--sni-list", "routes.txt"]).unwrap();
+        assert!(!cli.no_librespot);
+        for args in [session_arguments(&cli), startup_arguments(&cli)] {
+            let next = Cli::try_parse_from(std::iter::once("spotifast".to_owned()).chain(args))
+                .unwrap();
+            assert!(!next.no_librespot);
+            assert!(next.sni_list.is_some());
+        }
     }
 
     /// An update installed at start relaunches with this launch's link and

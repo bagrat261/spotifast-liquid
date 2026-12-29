@@ -1407,15 +1407,6 @@ msgstr "Ожидание сети…"
 msgid "Authorize"
 msgstr "Авторизовать"
 
-msgid "Restart with librespot"
-msgstr "Перезапустить с librespot"
-
-msgid "Disabled for this session"
-msgstr "Отключено на этот сеанс"
-
-msgid "This session blocks librespot. Restarting allows Spotify access with a saved approval or a new sign-in. Your player stays selected."
-msgstr "В этом сеансе librespot отключён. После перезапуска можно использовать сохранённый доступ к Spotify или войти заново. Выбранный плеер сохранится."
-
 #: src/ui/settings.rs:471 src/ui/keys.rs:431 src/ui/palette.rs:129
 #: src/ui/topbar.rs:599 src/ui/topbar.rs:660
 msgid "Settings"

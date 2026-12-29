@@ -867,11 +867,10 @@ pub(super) fn rows(app: &App) -> [RowText<'static>; ROWS] {
         .when(enabled),
         RowText::new(
             gettext(locale, "Spotify access"),
-            if app.no_librespot && app.playback_restart.is_some() {
-                super::settings::playback_restart_note(app)
-            } else {
-                gettext(locale, "Made for you, listening activity and Spotify lyrics.")
-            },
+            gettext(
+                locale,
+                "Made for you, listening activity and Spotify lyrics.",
+            ),
         )
         .when(enabled),
         RowText::new(
