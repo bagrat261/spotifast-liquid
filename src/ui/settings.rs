@@ -1298,6 +1298,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "Liquid Glass (animated backdrop)",
             "Fill the entire window with the animated album-art Liquid shader and translucent glass panels, matching the Lyrics panel.",
         ),
+        RowText::new(
+            "Liquid Stage playback controls",
+            "Choose whether playback controls in Liquid Stage appear in the floating bottom capsule or directly under the album cover (never duplicated).",
+        ),
     ];
     for index in [8, 9, 10] {
         appearance_rows[index].available &= visualizers;
@@ -1495,6 +1499,41 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 },
             );
+            {
+                use crate::experimental_prefs::StageControlsPlacement;
+                let choices = [
+                    (StageControlsPlacement::Bottom, "Bottom capsule"),
+                    (StageControlsPlacement::UnderCover, "Under cover"),
+                ];
+                let choice_gap = 6.0;
+                let choices_width = choices
+                    .iter()
+                    .map(|(_, label)| theme::soft_button_width(ui, label))
+                    .sum::<f32>()
+                    + choice_gap;
+                filtered_row_sized(
+                    ui,
+                    &palette,
+                    &needle,
+                    &appearance,
+                    &appearance_rows[15],
+                    choices_width,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = choice_gap;
+                            for (placement, label) in choices {
+                                let selected = app.exp_prefs.lyrics.stage_controls == placement;
+                                if theme::soft_button(ui, &palette, None, label, selected).clicked()
+                                    && !selected
+                                {
+                                    app.exp_prefs.lyrics.stage_controls = placement;
+                                    app.save_experimental_prefs();
+                                }
+                            }
+                        });
+                    },
+                );
+            }
             {
                 use crate::settings::PlayerBarVis;
                 let choices = [

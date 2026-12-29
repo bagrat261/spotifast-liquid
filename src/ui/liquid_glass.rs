@@ -643,6 +643,21 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
+                    use crate::experimental_prefs::StageControlsPlacement;
+                    theme::text(ui, "Stage Controls:", theme::semibold(12.5), palette.text);
+                    for (placement, label) in [
+                        (StageControlsPlacement::Bottom, "Bottom Capsule"),
+                        (StageControlsPlacement::UnderCover, "Under Album Cover"),
+                    ] {
+                        let sel = app.exp_prefs.lyrics.stage_controls == placement;
+                        if ui.selectable_label(sel, label).clicked() && !sel {
+                            app.exp_prefs.lyrics.stage_controls = placement;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
                     theme::text(ui, "Animation FPS Cap:", theme::semibold(12.5), palette.text);
                     for &fps in ALLOWED_FPS_CAPS {
                         let sel = app.exp_prefs.lyrics.fps_cap == fps && !app.exp_prefs.lyrics.low_power;

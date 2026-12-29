@@ -219,29 +219,58 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 crate::ui::lyrics::classic_background_for_advanced(app, ui, rect);
             }
 
-            let pad_x = (rect.width() * 0.03).clamp(20.0, 56.0);
-            let top = theme::titlebar_inset(ui.ctx()) + 12.0;
-            let outer = Rect::from_min_max(
-                pos2(rect.left() + pad_x, rect.top() + top),
-                pos2(rect.right() - pad_x, (rect.bottom() - 8.0).max(rect.top() + top + 120.0)),
+            let top = theme::titlebar_inset(ui.ctx()) + 20.0;
+            let bar_rect = floating_capsule_rect(rect);
+            let header_zone = Rect::from_min_max(
+                rect.min,
+                pos2(rect.right(), rect.top() + top + 46.0),
+            );
+            let interactive_zones = if prefs.show_media_controls {
+                vec![header_zone, bar_rect.expand(12.0)]
+            } else {
+                vec![header_zone]
+            };
+            let chrome_alpha = fullscreen_chrome_opacity(
+                app,
+                ui.ctx(),
+                app.lyrics_spring_fullscreen.settings_open,
+                &interactive_zones,
             );
 
-            let mut header_ui = ui.new_child(UiBuilder::new().max_rect(outer));
-            fullscreen_header_bar(app, &mut header_ui);
+            let bottom_reserve = if prefs.show_media_controls && chrome_alpha > 0.05 {
+                72.0
+            } else {
+                24.0
+            };
+            let outer = Rect::from_min_max(
+                pos2(rect.left() + 40.0, rect.top() + top),
+                pos2(
+                    rect.right() - 40.0,
+                    (rect.bottom() - bottom_reserve).max(rect.top() + top + 120.0),
+                ),
+            );
 
-            if app.lyrics_spring_fullscreen.settings_open {
-                header_ui.add_space(8.0);
-                inline_controls_card(app, &mut header_ui, false);
+            let mut header_bottom = outer.top() + 30.0;
+            if chrome_alpha > 0.01 {
+                let mut header_ui = ui.new_child(UiBuilder::new().max_rect(outer));
+                header_ui.multiply_opacity(chrome_alpha);
+                fullscreen_header_bar(app, &mut header_ui);
+
+                if app.lyrics_spring_fullscreen.settings_open {
+                    header_ui.add_space(8.0);
+                    inline_controls_card(app, &mut header_ui, false);
+                }
+                header_bottom = header_ui.min_rect().bottom();
             }
 
             let below = Rect::from_min_max(
-                pos2(outer.left(), header_ui.min_rect().bottom() + 8.0),
+                pos2(outer.left(), header_bottom + 14.0),
                 outer.max,
             );
 
             let spring_moving = if prefs.cinema_mode || rect.width() < 920.0 {
                 // Cinema / single-column centered karaoke
-                let col_w = (below.width() * 0.86).clamp(360.0, 1280.0).min(below.width());
+                let col_w = (below.width() * 0.78).clamp(360.0, 960.0).min(below.width());
                 let col = Rect::from_min_max(
                     pos2(below.center().x - col_w * 0.5, below.top()),
                     pos2(below.center().x + col_w * 0.5, below.bottom()),
@@ -253,19 +282,17 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 }
                 render_karaoke_list(app, &mut content, pos_ms, true)
             } else {
-                // Side-by-side: proportional floating cover on the left, full-height lyrics on the right
-                let gap = (below.width() * 0.045).clamp(36.0, 84.0);
-                let side = (below.width() * 0.30)
-                    .min(below.height() * 0.66)
-                    .clamp(240.0, 580.0);
-                let lyrics_w = (below.width() - side - gap).max(320.0);
+                // Side-by-side: balanced floating cover on the left, lyrics on the right
+                let gap = 56.0;
+                let side = (below.width() * 0.34)
+                    .min(below.height() - 120.0)
+                    .clamp(220.0, 440.0);
+                let lyrics_w = (below.width() - side - gap).clamp(320.0, 760.0);
                 let total_w = side + gap + lyrics_w;
                 let left = below.center().x - total_w * 0.5;
-                let cover_center_y =
-                    below.center().y - if prefs.show_media_controls { 18.0 } else { 0.0 };
 
                 let cover_col = Rect::from_min_size(
-                    pos2(left, (cover_center_y - (side + 110.0) * 0.5).max(below.top())),
+                    pos2(left, (below.center().y - (side + 110.0) * 0.5).max(below.top())),
                     vec2(side, side + 110.0),
                 );
                 paint_cover_column(app, ui, cover_col);
@@ -278,9 +305,11 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 render_karaoke_list(app, &mut content, pos_ms, true)
             };
 
-            if prefs.show_media_controls {
-                let bar_rect = floating_capsule_rect(rect);
-                paint_floating_media_controls(app, ui, bar_rect, pos_ms);
+            if prefs.show_media_controls && chrome_alpha > 0.01 {
+                ui.scope(|ui| {
+                    ui.multiply_opacity(chrome_alpha);
+                    paint_floating_media_controls(app, ui, bar_rect, pos_ms);
+                });
             }
 
             schedule_animation_frame(app, ui.ctx(), playing, spring_moving || colors_moving);
@@ -561,42 +590,35 @@ pub(super) fn paint_floating_media_controls(
     let sep_w = 1.0;
     let right_reserve = dur_w + sep_w + vol_icon_w + vol_slider_w + gap * 4.0 + 2.0;
     let remaining_w = (bar.available_width() - right_reserve).max(36.0);
-    let (track_rect, track_resp) =
-        bar.allocate_exact_size(vec2(remaining_w, 16.0), Sense::click_and_drag());
-    let cy = track_rect.center().y;
-    let rail = Rect::from_min_max(
-        pos2(track_rect.left(), cy - 1.5),
-        pos2(track_rect.right(), cy + 1.5),
-    );
-    bar.painter().rect_filled(
-        rail,
-        CornerRadius::same(2),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 48),
-    );
-    let frac = if now.duration_ms > 0 {
-        (pos_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let filled = Rect::from_min_max(
-        rail.min,
-        pos2(rail.left() + rail.width() * frac, rail.bottom()),
-    );
-    bar.painter()
-        .rect_filled(filled, CornerRadius::same(2), Color32::WHITE);
-    if track_resp.hovered() || track_resp.dragged() {
-        let thumb_x = rail.left() + rail.width() * frac;
-        bar.painter()
-            .circle_filled(pos2(thumb_x, cy), 4.5, Color32::WHITE);
-    }
-    if (track_resp.clicked() || track_resp.dragged())
-        && now.duration_ms > 0
-        && let Some(pointer) = track_resp.interact_pointer_pos()
-    {
-        let p = ((pointer.x - rail.left()) / rail.width().max(1.0)).clamp(0.0, 1.0);
-        let seek_ms = (p * now.duration_ms as f32).round() as u32;
-        app.lyrics_clock.seek(seek_ms, Instant::now());
-        app.actions.push(Action::Seek(seek_ms));
+    let duration = now.duration_ms;
+    let frac = app
+        .seek_preview
+        .unwrap_or(if duration > 0 {
+            pos_ms as f32 / duration as f32
+        } else {
+            0.0
+        })
+        .clamp(0.0, 1.0);
+    let seek_id = bar.scope_id().with("capsule-seek");
+    match widgets::thin_slider(
+        &mut bar,
+        &palette,
+        seek_id,
+        &gettext(app.locale, "Playback position (%)"),
+        frac,
+        remaining_w,
+        None,
+    ) {
+        widgets::SliderEvent::Dragging(p) => app.seek_preview = Some(p),
+        widgets::SliderEvent::Committed(p) => {
+            app.seek_preview = None;
+            if duration > 0 {
+                let seek_ms = (p * duration as f32).round() as u32;
+                app.lyrics_clock.seek(seek_ms, Instant::now());
+                app.actions.push(Action::Seek(seek_ms));
+            }
+        }
+        widgets::SliderEvent::None => {}
     }
 
     bar.label(

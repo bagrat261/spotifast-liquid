@@ -58,7 +58,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         keep_room_for_panels(app, ctx);
         update::show(app, ctx);
         toasts(app, ctx, 20.0);
-        caption_buttons(ui, &app.palette, app.locale);
+        caption_buttons(ui, &app.palette, app.locale, false, 1.0);
         fastframe_titlebar::resize(ui);
         return;
     }
@@ -73,7 +73,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         keep_room_for_panels(app, ctx);
         toasts(app, ctx, 20.0);
-        caption_buttons(ui, &app.palette, app.locale);
+        caption_buttons(ui, &app.palette, app.locale, false, 1.0);
         fastframe_titlebar::resize(ui);
         return;
     }
@@ -128,7 +128,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     update::show(app, ctx);
     widgets::drag_ghost(ctx, &app.palette, app.locale);
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
-    caption_buttons(ui, &app.palette, app.locale);
+    let glass_windowed = liquid_glass::is_enabled(app) && app.lyrics_fullscreen.is_none();
+    let caption_alpha = if app.lyrics_fullscreen.is_some() && app.exp_prefs.lyrics.enabled {
+        advanced_lyrics::fullscreen_chrome_alpha(ctx)
+    } else {
+        1.0
+    };
+    caption_buttons(ui, &app.palette, app.locale, glass_windowed, caption_alpha);
     fastframe_titlebar::resize(ui);
 }
 
@@ -778,8 +784,42 @@ pub(super) fn window_controls_reservation(
 /// Draws the caption buttons over the window's top corners in the palette's
 /// colours: Windows' glyphs in the secondary text colour, GNOME's round
 /// buttons in the text colour on the hover surface.
-fn caption_buttons(ui: &mut egui::Ui, palette: &theme::Palette, locale: crate::i18n::Locale) {
+///
+/// In windowed Liquid Glass mode on Windows, draws compact rounded buttons inset
+/// cleanly inside the top-right glass card so hover fills never protrude past
+/// the rounded card border. In fullscreen karaoke, fades out with the idle chrome.
+fn caption_buttons(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    locale: crate::i18n::Locale,
+    glass_windowed: bool,
+    opacity: f32,
+) {
     use crate::i18n::gettext;
+    if opacity <= 0.01 {
+        return;
+    }
+    // Literal calls, so xgettext extracts each label.
+    let minimize = gettext(locale, "Minimize");
+    let maximize = gettext(locale, "Maximize");
+    let restore = gettext(locale, "Restore");
+    let close = gettext(locale, "Close");
+
+    #[cfg(windows)]
+    if glass_windowed && fastframe_titlebar::enabled() {
+        paint_glass_windows_caption_buttons(
+            ui,
+            palette,
+            &minimize,
+            &maximize,
+            &restore,
+            &close,
+            opacity,
+        );
+        return;
+    }
+
+    let _ = glass_windowed;
     let style = fastframe_titlebar::Style {
         icon: if cfg!(target_os = "linux") {
             palette.text
@@ -789,18 +829,140 @@ fn caption_buttons(ui: &mut egui::Ui, palette: &theme::Palette, locale: crate::i
         button: palette.surface_hover,
         header_height: theme::CUSTOM_TOP_BAR_HEIGHT,
     };
-    // Literal calls, so xgettext extracts each label.
-    let minimize = gettext(locale, "Minimize");
-    let maximize = gettext(locale, "Maximize");
-    let restore = gettext(locale, "Restore");
-    let close = gettext(locale, "Close");
     let labels = fastframe_titlebar::Labels {
         minimize: &minimize,
         maximize: &maximize,
         restore: &restore,
         close: &close,
     };
-    fastframe_titlebar::controls(ui, &style, &labels);
+    ui.scope(|ui| {
+        ui.multiply_opacity(opacity);
+        fastframe_titlebar::controls(ui, &style, &labels);
+    });
+}
+
+#[cfg(windows)]
+fn paint_glass_windows_caption_buttons(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    minimize: &str,
+    maximize: &str,
+    restore: &str,
+    close: &str,
+    opacity: f32,
+) {
+    use egui::{Sense, StrokeKind, pos2};
+    let ctx = ui.ctx().clone();
+    let viewport = ctx.viewport_rect();
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let btn_size = vec2(28.0, 28.0);
+    let gap = 4.0;
+    let right = viewport.right() - f32::from(liquid_glass::GLASS_OUTER) - 10.0;
+    let top = viewport.top() + f32::from(liquid_glass::GLASS_OUTER) + 10.0;
+    let total_w = btn_size.x * 3.0 + gap * 2.0;
+    let area_rect = Rect::from_min_size(pos2(right - total_w, top), vec2(total_w, btn_size.y));
+
+    egui::Area::new(Id::unique("liquid-glass-caption-buttons"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(area_rect.min)
+        .interactable(true)
+        .show(&ctx, |ui| {
+            ui.multiply_opacity(opacity);
+            let hover_fill = if palette.dark {
+                Color32::from_white_alpha(26)
+            } else {
+                Color32::from_black_alpha(18)
+            };
+            let close_hover = Color32::from_rgb(220, 58, 68);
+            let stroke_color = palette.secondary;
+            let active_stroke = palette.text;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+
+                // Minimize
+                let (min_rect, min_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+                if min_resp.hovered() {
+                    ui.painter().rect_filled(min_rect, CornerRadius::same(8), hover_fill);
+                }
+                let mc = min_rect.center();
+                let mcol = if min_resp.hovered() { active_stroke } else { stroke_color };
+                ui.painter().line_segment(
+                    [pos2(mc.x - 5.0, mc.y), pos2(mc.x + 5.0, mc.y)],
+                    Stroke::new(1.2, mcol),
+                );
+                if min_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(minimize)
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+
+                // Maximize / Restore
+                let (max_rect, max_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+                if max_resp.hovered() {
+                    ui.painter().rect_filled(max_rect, CornerRadius::same(8), hover_fill);
+                }
+                let xc = max_rect.center();
+                let xcol = if max_resp.hovered() { active_stroke } else { stroke_color };
+                if maximized {
+                    let front = Rect::from_center_size(pos2(xc.x - 1.0, xc.y + 1.0), vec2(8.0, 8.0));
+                    ui.painter().rect_stroke(
+                        front,
+                        CornerRadius::same(1),
+                        Stroke::new(1.2, xcol),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter().line_segment(
+                        [pos2(front.left() + 2.0, front.top() - 2.0), pos2(front.right() + 2.0, front.top() - 2.0)],
+                        Stroke::new(1.2, xcol),
+                    );
+                    ui.painter().line_segment(
+                        [pos2(front.right() + 2.0, front.top() - 2.0), pos2(front.right() + 2.0, front.bottom() - 2.0)],
+                        Stroke::new(1.2, xcol),
+                    );
+                } else {
+                    let sq = Rect::from_center_size(xc, vec2(9.5, 9.5));
+                    ui.painter().rect_stroke(
+                        sq,
+                        CornerRadius::same(1),
+                        Stroke::new(1.2, xcol),
+                        StrokeKind::Inside,
+                    );
+                }
+                if max_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if maximized { restore } else { maximize })
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+
+                // Close
+                let (cls_rect, cls_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+                if cls_resp.hovered() {
+                    ui.painter().rect_filled(cls_rect, CornerRadius::same(8), close_hover);
+                }
+                let cc = cls_rect.center();
+                let ccol = if cls_resp.hovered() { Color32::WHITE } else { stroke_color };
+                ui.painter().line_segment(
+                    [pos2(cc.x - 4.5, cc.y - 4.5), pos2(cc.x + 4.5, cc.y + 4.5)],
+                    Stroke::new(1.3, ccol),
+                );
+                ui.painter().line_segment(
+                    [pos2(cc.x + 4.5, cc.y - 4.5), pos2(cc.x - 4.5, cc.y + 4.5)],
+                    Stroke::new(1.3, ccol),
+                );
+                if cls_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(close)
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
 }
 
 pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {

@@ -125,7 +125,7 @@ pub fn furigana_spans(text: &str) -> Vec<FuriganaSpan> {
             }
         }
 
-        // Match longest built-in Japanese Kanji word first (up to 4 chars)
+        // Match longest built-in Japanese Kanji word / okurigana stem first (up to 4 chars)
         if is_han(chars[i]) {
             // Check explicit `漢字(かな)` inline ruby immediately after a Kanji run
             let mut k_end = i;
@@ -152,15 +152,42 @@ pub fn furigana_spans(text: &str) -> Vec<FuriganaSpan> {
                 }
             }
 
+            // Contextual digit + counter reading (e.g. `9時` -> `じ`, `3分` -> `ふん`).
+            if i > 0
+                && is_digit_char(chars[i - 1])
+                && let Some(counter_reading) = super::jp_kanji::lookup_jp_digit_counter(chars[i])
+            {
+                spans.push(FuriganaSpan {
+                    surface: chars[i].to_string(),
+                    reading: Some(counter_reading.to_string()),
+                });
+                i += 1;
+                continue;
+            }
+
+            // Longest compound / okurigana stem match (2..=4 chars)
             let mut matched = false;
-            for take in (1..=4.min(len - i)).rev() {
+            for take in (2..=4.min(len - i)).rev() {
                 let cand: String = chars[i..i + take].iter().collect();
-                if let Some(reading) = lookup_jp_kanji(&cand) {
+                if let Some(reading) = super::jp_kanji::lookup_jp_compound(&cand) {
+                    // Trim any shared trailing okurigana kana from both surface and reading so
+                    // furigana sits strictly above the Kanji prefix (e.g. `照ら` / `てら` -> `照`[て] + `ら`).
+                    let mut surf_chars: Vec<char> = cand.chars().collect();
+                    let mut read_chars: Vec<char> = reading.chars().collect();
+                    while surf_chars.len() > 1
+                        && read_chars.len() > 1
+                        && is_kana(*surf_chars.last().unwrap())
+                        && surf_chars.last() == read_chars.last()
+                    {
+                        surf_chars.pop();
+                        read_chars.pop();
+                    }
+                    let consumed = surf_chars.len();
                     spans.push(FuriganaSpan {
-                        surface: cand,
-                        reading: Some(reading.to_string()),
+                        surface: surf_chars.into_iter().collect(),
+                        reading: Some(read_chars.into_iter().collect()),
                     });
-                    i += take;
+                    i += consumed;
                     matched = true;
                     break;
                 }
@@ -168,6 +195,28 @@ pub fn furigana_spans(text: &str) -> Vec<FuriganaSpan> {
             if matched {
                 continue;
             }
+
+            // Single Kanji Joyo/lyrical reading fallback
+            if let Some(reading) = super::jp_kanji::lookup_jp_single_kanji(chars[i]) {
+                spans.push(FuriganaSpan {
+                    surface: chars[i].to_string(),
+                    reading: Some(reading.to_string()),
+                });
+                i += 1;
+                continue;
+            }
+        }
+
+        // Japanese kanji iteration mark `々`: repeat the previous kanji reading when available.
+        if chars[i] == '々'
+            && let Some(prev_reading) = spans.last().and_then(|s| s.reading.clone())
+        {
+            spans.push(FuriganaSpan {
+                surface: "々".to_string(),
+                reading: Some(prev_reading),
+            });
+            i += 1;
+            continue;
         }
 
         // Accumulate plain/kana characters into the previous unannotated span.
@@ -193,15 +242,88 @@ pub fn furigana_spans(text: &str) -> Vec<FuriganaSpan> {
 
 pub fn romanize_japanese(text: &str) -> String {
     let spans = furigana_spans(text);
+    // Flatten into tagged tokens so we know where kanji stems ended and can
+    // distinguish topic particle `は` (`wa`) from word-internal `は` (`ha`).
     let mut kana_line = String::with_capacity(text.len() * 2);
+    let mut prev_was_kanji = false;
+
     for (idx, span) in spans.iter().enumerate() {
+        let is_kanji_span = span.reading.is_some();
         let piece = span.reading.as_deref().unwrap_or(span.surface.as_str());
-        if idx > 0 && span.reading.is_some() && !kana_line.ends_with(' ') {
-            kana_line.push(' ');
+
+        if idx > 0 && is_kanji_span && !kana_line.ends_with(' ') && !prev_was_kanji {
+            // Add clean word spacing before a new kanji word following particles/spaces/digits.
+            let prev_char = kana_line.chars().last();
+            if prev_char.is_some_and(|c| {
+                matches!(c, 'の' | 'が' | 'を' | 'に' | 'で' | 'と' | 'へ' | 'も' | 'は')
+                    || c.is_ascii_alphanumeric()
+            }) {
+                kana_line.push(' ');
+            }
         }
-        kana_line.push_str(piece);
+
+        if !is_kanji_span {
+            let pchars: Vec<char> = piece.chars().collect();
+            for (pi, &ch) in pchars.iter().enumerate() {
+                // Convert topic particle `は` -> `わ` (`wa`) when immediately following a
+                // kanji noun or nominalizer `の`/`に`/`で`/`と` and followed by a space,
+                // another kanji span, or end of clause.
+                let next_is_boundary = if pi + 1 < pchars.len() {
+                    let nc = pchars[pi + 1];
+                    nc.is_whitespace() || nc.is_ascii_punctuation() || matches!(nc, '、' | '。')
+                } else {
+                    spans
+                        .get(idx + 1)
+                        .is_none_or(|next| next.reading.is_some() || next.surface.starts_with(' '))
+                };
+                let prev_is_topic_host = if pi == 0 {
+                    prev_was_kanji
+                } else {
+                    matches!(pchars[pi - 1], 'の' | 'に' | 'で' | 'と' | 'れ' | 'こ' | 'そ')
+                };
+
+                if ch == 'は' && prev_is_topic_host && next_is_boundary {
+                    if !kana_line.ends_with(' ') && !kana_line.is_empty() {
+                        kana_line.push(' ');
+                    }
+                    kana_line.push('わ');
+                    kana_line.push(' ');
+                } else if matches!(ch, 'を' | 'が' | 'の')
+                    && pi == 0
+                    && prev_was_kanji
+                    && (pi + 1 == pchars.len()
+                        || pchars[pi + 1].is_whitespace()
+                        || spans.get(idx + 1).is_some_and(|n| n.reading.is_some()))
+                {
+                    if !kana_line.ends_with(' ') && !kana_line.is_empty() {
+                        kana_line.push(' ');
+                    }
+                    kana_line.push(ch);
+                } else {
+                    kana_line.push(ch);
+                }
+            }
+        } else {
+            kana_line.push_str(piece);
+        }
+        prev_was_kanji = is_kanji_span;
     }
-    kana_to_hepburn(&kana_line)
+    let rom = kana_to_hepburn(&kana_line);
+    // Collapse any double spaces produced by boundary normalization.
+    let mut cleaned = String::with_capacity(rom.len());
+    let mut last_space = false;
+    for ch in rom.chars() {
+        if ch == ' ' {
+            if !last_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                last_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            last_space = false;
+        }
+    }
+    cleaned.trim().to_string()
 }
 
 /// Converts Hiragana and Katakana text into standard Hepburn romaji.
@@ -322,211 +444,13 @@ fn lookup_kana_single(c: char) -> Option<&'static str> {
         'ま' => "ma", 'み' => "mi", 'む' => "mu", 'め' => "me", 'も' => "mo",
         'や' | 'ゃ' => "ya", 'ゆ' | 'ゅ' => "yu", 'よ' | 'ょ' => "yo",
         'ら' => "ra", 'り' => "ri", 'る' => "ru", 'れ' => "re", 'ろ' => "ro",
-        'わ' | 'ゎ' => "wa", 'ゐ' => "wi", 'ゑ' => "we", 'を' => "wo", 'ん' => "n",
+        'わ' | 'ゎ' => "wa", 'ゐ' => "wi", 'ゑ' => "we", 'を' => "o", 'ん' => "n",
         'が' => "ga", 'ぎ' => "gi", 'ぐ' => "gu", 'げ' => "ge", 'ご' => "go",
         'ざ' => "za", 'じ' => "ji", 'ず' => "zu", 'ぜ' => "ze", 'ぞ' => "zo",
         'だ' => "da", 'ぢ' => "ji", 'づ' => "zu", 'で' => "de", 'ど' => "do",
         'ば' => "ba", 'び' => "bi", 'ぶ' => "bu", 'べ' => "be", 'ぼ' => "bo",
         'ぱ' => "pa", 'ぴ' => "pi", 'ぷ' => "pu", 'ぺ' => "pe", 'ぽ' => "po",
         'ゔ' => "vu",
-        _ => return None,
-    })
-}
-
-/// Compact built-in high-frequency lyrical Japanese Kanji -> Hiragana reading table.
-fn lookup_jp_kanji(word: &str) -> Option<&'static str> {
-    Some(match word {
-        // Common multi-kanji lyric words
-        "世界" => "せかい",
-        "未来" => "みらい",
-        "過去" => "かこ",
-        "現在" => "げんざい",
-        "記憶" => "きおく",
-        "笑顔" => "えがお",
-        "言葉" => "ことば",
-        "約束" => "やくそく",
-        "奇跡" => "きせき",
-        "運命" => "うんめい",
-        "永遠" => "えいえん",
-        "孤独" => "こどく",
-        "希望" => "きぼう",
-        "音楽" => "おんがく",
-        "太陽" => "たいよう",
-        "星空" => "ほしぞら",
-        "夜空" => "よぞら",
-        "青空" => "あおぞら",
-        "夕焼け" => "ゆうやけ",
-        "明日" => "あした",
-        "昨日" => "きのう",
-        "今日" => "きょう",
-        "時間" => "じかん",
-        "瞬間" => "しゅんかん",
-        "季節" => "きせつ",
-        "気持ち" => "きもち",
-        "大切" => "たいせつ",
-        "本当" => "ほんとう",
-        "大丈夫" => "だいじょうぶ",
-        "ありがとう" => "ありがとう",
-        "さよなら" => "さよなら",
-        "一人" => "ひとり",
-        "二人" => "ふたり",
-        "全部" => "ぜんぶ",
-        "一緒" => "いっしょ",
-        "魔法" => "まほう",
-        "物語" => "ものがたり",
-        "感情" => "かんじょう",
-        "鼓動" => "こどう",
-        "呼吸" => "こきゅう",
-        "景色" => "けしき",
-        "東京" => "とうきょう",
-        "青春" => "せいしゅん",
-        "恋愛" => "れんあい",
-        "秘密" => "ひみつ",
-        "理由" => "りゆう",
-        "答え" => "こたえ",
-        "名前" => "なまえ",
-        "場所" => "ばしょ",
-        "部屋" => "へや",
-        "電車" => "でんしゃ",
-        "階段" => "かいだん",
-        "花火" => "はなび",
-        // High-frequency single kanji in lyrics
-        "愛" => "あい",
-        "恋" => "こい",
-        "心" => "こころ",
-        "夢" => "ゆめ",
-        "空" => "そら",
-        "星" => "ほし",
-        "月" => "つき",
-        "夜" => "よる",
-        "朝" => "あさ",
-        "光" => "ひかり",
-        "闇" => "やみ",
-        "影" => "かげ",
-        "風" => "かぜ",
-        "雨" => "あめ",
-        "雪" => "ゆき",
-        "雲" => "くも",
-        "花" => "はな",
-        "桜" => "さくら",
-        "海" => "うみ",
-        "波" => "なみ",
-        "川" => "かわ",
-        "山" => "やま",
-        "森" => "もり",
-        "火" => "ひ",
-        "水" => "みず",
-        "涙" => "なみだ",
-        "声" => "こえ",
-        "歌" => "うた",
-        "音" => "おと",
-        "君" => "きみ",
-        "僕" => "ぼく",
-        "私" => "わたし",
-        "俺" => "おれ",
-        "誰" => "だれ",
-        "何" => "なに",
-        "人" => "ひと",
-        "手" => "て",
-        "目" => "め",
-        "瞳" => "ひとみ",
-        "唇" => "くちびる",
-        "胸" => "むね",
-        "肩" => "かた",
-        "指" => "ゆび",
-        "足" => "あし",
-        "道" => "みち",
-        "街" => "まち",
-        "町" => "まち",
-        "家" => "いえ",
-        "窓" => "まど",
-        "扉" => "とびら",
-        "鍵" => "かぎ",
-        "橋" => "はし",
-        "時" => "とき",
-        "今" => "いま",
-        "日" => "ひ",
-        "春" => "はる",
-        "夏" => "なつ",
-        "秋" => "あき",
-        "冬" => "ふゆ",
-        "白" => "しろ",
-        "黒" => "くろ",
-        "赤" => "あか",
-        "青" => "あお",
-        "色" => "いろ",
-        "虹" => "にじ",
-        "翼" => "つばさ",
-        "鳥" => "とり",
-        "命" => "いのち",
-        "神" => "かみ",
-        "嘘" => "うそ",
-        "罪" => "つみ",
-        "傷" => "きず",
-        "痛" => "いた",
-        "想" => "おも",
-        "思" => "おも",
-        "見" => "み",
-        "聞" => "き",
-        "運ぶ" => "はこぶ",
-        "運" => "はこ",
-        "聴" => "き",
-        "言" => "い",
-        "話" => "はな",
-        "叫" => "さけ",
-        "響" => "ひび",
-        "輝" => "かがや",
-        "咲" => "さ",
-        "散" => "ち",
-        "降" => "ふ",
-        "吹" => "ふ",
-        "流" => "なが",
-        "走" => "はし",
-        "歩" => "ある",
-        "飛" => "と",
-        "落" => "お",
-        "消" => "き",
-        "忘" => "わす",
-        "覚" => "おぼ",
-        "信" => "しん",
-        "守" => "まも",
-        "抱" => "だ",
-        "泣" => "な",
-        "笑" => "わら",
-        "眠" => "ねむ",
-        "目覚" => "めざ",
-        "始" => "はじ",
-        "終" => "お",
-        "続" => "つづ",
-        "変" => "か",
-        "戻" => "もど",
-        "探" => "さが",
-        "待" => "ま",
-        "会" => "あ",
-        "届" => "とど",
-        "越" => "こ",
-        "願" => "ねが",
-        "祈" => "いの",
-        "知" => "し",
-        "好" => "す",
-        "優" => "やさ",
-        "強" => "つよ",
-        "弱" => "よわ",
-        "遠" => "とお",
-        "近" => "ちか",
-        "高" => "たか",
-        "深" => "ふか",
-        "新" => "あたら",
-        "古" => "ふる",
-        "甘" => "あま",
-        "熱" => "あつ",
-        "冷" => "つめ",
-        "寂" => "さみ",
-        "悲" => "かな",
-        "嬉" => "うれ",
-        "楽" => "たの",
-        "美" => "うつく",
-        "静" => "しず",
         _ => return None,
     })
 }
@@ -691,4 +615,42 @@ fn is_han(c: char) -> bool {
 fn is_kana(c: char) -> bool {
     let u = c as u32;
     (0x3040..=0x30FF).contains(&u) || c == 'ー'
+}
+
+fn is_digit_char(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_romanization_leaves_no_raw_kanji_on_real_lyrics() {
+        let samples = [
+            "照らしてって moonlight",
+            "目を奪ってブルーライト",
+            "ネオンサインが呼ぶ表裏",
+            "連れ去って midnight",
+            "血走った red eyes",
+            "なんせ俺達の夜は忙しい",
+            "さぁ鬼の居ぬ間に",
+            "ガキの頃から夜が好きだった",
+            "9時に寝るのは何か嫌だった",
+            "なんと無くただ勿体無かった",
+        ];
+        for line in samples {
+            let rom = romanize_japanese(line);
+            assert!(
+                !rom.chars().any(is_han),
+                "raw Kanji remained in romanization of `{line}` -> `{rom}`"
+            );
+        }
+        assert!(romanize_japanese("照らしてって moonlight").starts_with("terashitette"));
+        assert!(romanize_japanese("目を奪ってブルーライト").contains("ubatte"));
+        assert!(romanize_japanese("ネオンサインが呼ぶ表裏").contains("hyouri"));
+        assert!(romanize_japanese("9時に寝るのは何か嫌だった").contains("9 ji"));
+        assert!(romanize_japanese("なんせ俺達の夜は忙しい").contains("yoru wa isogashii"));
+        assert!(romanize_japanese("なんと無くただ勿体無かった").contains("mottainakatta"));
+    }
 }

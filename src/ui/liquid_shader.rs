@@ -712,9 +712,9 @@ pub fn paint_docked_glass_surface_ex(
     );
 }
 
-/// Lightweight, airy frosted glass pill chrome for the fullscreen Liquid Karaoke
-/// playback capsule: no heavy dark drop shadow and gentle translucency so the capsule
-/// blends organically into the animated album-art backdrop.
+/// Shadow-free frosted glass pill chrome for the fullscreen Liquid Karaoke
+/// playback capsule: opaque enough that scrolling lyrics never ghost through it,
+/// tinted gently with the album accent, and completely free of heavy dark drop shadows.
 pub fn paint_floating_capsule_surface(
     painter: &Painter,
     rect: Rect,
@@ -722,18 +722,18 @@ pub fn paint_floating_capsule_surface(
     tint_accent: Option<Color32>,
 ) {
     let cr = CornerRadius::same(radius.round().clamp(0.0, 32.0) as u8);
-    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(18, 22, 32, 74));
+    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(18, 22, 31, 198));
     if let Some(accent) = tint_accent {
         painter.rect_filled(
             rect,
             cr,
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 14),
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 18),
         );
     }
     painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
         StrokeKind::Inside,
     );
 }
@@ -940,8 +940,8 @@ mod tests {
             "floating karaoke capsule must not emit heavy blurred drop shadow"
         );
         assert!(
-            capsule_rects[0].fill.a() <= 90,
-            "floating karaoke capsule base fill must stay airy/translucent, got alpha {}",
+            capsule_rects[0].fill.a() >= 180 && capsule_rects[0].fill.a() <= 220,
+            "floating karaoke capsule base fill must prevent lyrics bleed-through, got alpha {}",
             capsule_rects[0].fill.a()
         );
     }

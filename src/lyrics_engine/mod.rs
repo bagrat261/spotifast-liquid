@@ -13,6 +13,7 @@
 
 pub mod cache;
 pub mod editor;
+mod jp_kanji;
 pub mod parsers;
 pub mod providers;
 pub mod romanize;

@@ -22,7 +22,7 @@ use egui::{
 };
 
 use crate::app::App;
-use crate::experimental_prefs::{ALLOWED_FPS_CAPS, AdvancedLyricsPrefs};
+use crate::experimental_prefs::{ALLOWED_FPS_CAPS, AdvancedLyricsPrefs, StageControlsPlacement};
 use crate::i18n::gettext;
 use crate::lyrics_engine::{
     DuetSide, LyricLine, LyricWord, LyricsSource, SyncedLyrics, TimingPrecision, VocalRole,
@@ -273,28 +273,120 @@ pub(crate) fn stage_backdrop_params(
     })
 }
 
-fn columns(area: Rect, full: bool) -> (Rect, Rect) {
+const FULLSCREEN_CHROME_IDLE_SECS: f64 = 2.5;
+const FULLSCREEN_CHROME_STATE_ID: &str = "adv-lyrics-fullscreen-chrome-state";
+const FULLSCREEN_CHROME_ALPHA_ID: &str = "adv-lyrics-fullscreen-chrome-alpha";
+
+#[derive(Clone, Copy, Debug)]
+struct FullscreenChromeIdleState {
+    last_pointer: Option<egui::Pos2>,
+    last_activity: f64,
+    last_alpha: f32,
+}
+
+/// Returns the latest computed fullscreen chrome opacity (`0.0..=1.0`) so window
+/// caption buttons fade in sync with the fullscreen karaoke header and capsule.
+pub(crate) fn fullscreen_chrome_alpha(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| {
+        d.get_temp::<FullscreenChromeIdleState>(Id::unique(FULLSCREEN_CHROME_STATE_ID))
+            .map(|s| s.last_alpha)
+            .unwrap_or(1.0)
+    })
+}
+
+/// Computes the smoothly animated opacity (`0.0..=1.0`) of fullscreen karaoke
+/// chrome (header bar, window buttons, bottom capsule): automatically fades out
+/// after `2.5s` of pointer inactivity and reappears immediately when the cursor
+/// moves, hovers over interactive chrome, or a settings popup/dialog is open.
+pub(super) fn fullscreen_chrome_opacity(
+    app: &App,
+    ctx: &egui::Context,
+    settings_open: bool,
+    interactive_zones: &[Rect],
+) -> f32 {
+    let (now, pointer_pos, had_interaction) = ctx.input(|i| {
+        let pos = i.pointer.hover_pos().or(i.pointer.interact_pos());
+        let active = i.pointer.any_down()
+            || i.pointer.any_released()
+            || i.smooth_scroll_delta.length_sq() > 0.25
+            || !i.keys_down.is_empty();
+        (i.time, pos, active)
+    });
+
+    let hovering_chrome = pointer_pos
+        .is_some_and(|p| interactive_zones.iter().any(|zone| zone.contains(p)));
+
+    let id = Id::unique(FULLSCREEN_CHROME_STATE_ID);
+    let mut state = ctx.data(|d| {
+        d.get_temp::<FullscreenChromeIdleState>(id)
+            .unwrap_or(FullscreenChromeIdleState {
+                last_pointer: pointer_pos,
+                last_activity: now,
+                last_alpha: 1.0,
+            })
+    });
+
+    let pointer_moved = match (state.last_pointer, pointer_pos) {
+        (Some(prev), Some(cur)) => prev.distance_sq(cur) > 2.0,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
+    if pointer_moved || had_interaction || hovering_chrome || settings_open || app.dialog.is_some()
+    {
+        state.last_activity = now;
+    }
+    state.last_pointer = pointer_pos;
+
+    let elapsed = (now - state.last_activity).max(0.0);
+    let visible_target = if settings_open
+        || app.dialog.is_some()
+        || hovering_chrome
+        || elapsed < FULLSCREEN_CHROME_IDLE_SECS
+    {
+        1.0
+    } else {
+        0.0
+    };
+
+    if visible_target > 0.5 && !settings_open && app.dialog.is_none() && !hovering_chrome {
+        let remaining = (FULLSCREEN_CHROME_IDLE_SECS - elapsed).max(0.05);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+    }
+
+    let alpha = ctx.animate_value_with_time(
+        Id::unique(FULLSCREEN_CHROME_ALPHA_ID),
+        visible_target,
+        crate::motion::seconds(ctx, 0.28),
+    );
+    state.last_alpha = alpha;
+    ctx.data_mut(|d| d.insert_temp(id, state));
+    alpha
+}
+
+fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
     let w = area.width();
     let wide = full && w >= 950.0;
-    let left = area.left() + w * if wide { 0.035 } else { 0.035 };
-    let side = (w * if wide { 0.28 } else { 0.30 })
+    let footer_h = if under_cover_controls { 124.0 } else { 88.0 };
+    let left = area.left() + w * if wide { 0.05 } else { 0.035 };
+    let side = (w * if wide { 0.26 } else { 0.30 })
         .max(142.0)
-        .min(area.height() - 124.0)
-        .min(if wide { 560.0 } else { 480.0 })
+        .min(area.height() - footer_h)
+        .min(if wide { 480.0 } else { 440.0 })
         .max(0.0);
-    let card_center_y = area.center().y - if full { 16.0 } else { 0.0 };
+    let card_center_y = area.center().y;
     let card = Rect::from_min_size(
-        pos2(left, (card_center_y - (side + 124.0) * 0.5).max(area.top())),
-        vec2(side, side + 124.0),
+        pos2(left, (card_center_y - (side + footer_h) * 0.5).max(area.top())),
+        vec2(side, side + footer_h),
     );
     let gap = if wide {
-        (w * 0.045).clamp(28.0, 72.0)
+        (w * 0.045).clamp(32.0, 68.0)
     } else {
         (w * 0.03).clamp(16.0, 36.0)
     };
     let mut lyrics = area;
     lyrics.min.x = (card.right() + gap).min(area.right() - 160.0);
-    lyrics.max.x -= w * if wide { 0.035 } else { 0.025 };
+    lyrics.max.x -= w * if wide { 0.045 } else { 0.025 };
     (card, lyrics)
 }
 
@@ -336,71 +428,98 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         0.0
     };
     let margin = if full {
-        (rect.width() * 0.03).clamp(16.0, 56.0)
+        (rect.width() * 0.035).clamp(16.0, 56.0)
     } else {
         (rect.width() * 0.04).clamp(12.0, 48.0)
     };
     let mut head = rect.shrink2(vec2(margin, 0.0));
     head.min.y += inset + 8.0;
     head.max.y = head.top() + 38.0;
-    let mut header = ui.new_child(UiBuilder::new().max_rect(head));
-    header.horizontal_centered(|ui| {
-        if ui.available_width() > 300.0 && (app.lyrics_following || ui.available_width() > 440.0) {
-            theme::text(
-                ui,
-                "L I Q U I D   K A R A O K E",
-                theme::bold(11.0),
-                Color32::from_gray(220),
-            );
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if full {
-                ui.add_space(super::lyrics::fullscreen_right_controls_pad(ui));
-            }
-            let mut key = |icon, label: &'static str| {
-                theme::icon_button(
+
+    let show_under_cover = prefs.show_media_controls
+        && prefs.stage_controls == StageControlsPlacement::UnderCover;
+    let show_bottom_rail = full
+        && prefs.show_media_controls
+        && prefs.stage_controls == StageControlsPlacement::Bottom;
+    let bar_rect = panels::floating_capsule_rect(rect);
+
+    let chrome_alpha = if full {
+        let header_zone = Rect::from_min_max(rect.min, pos2(rect.right(), head.bottom() + 8.0));
+        let zones = if show_bottom_rail {
+            vec![header_zone, bar_rect.expand(12.0)]
+        } else {
+            vec![header_zone]
+        };
+        fullscreen_chrome_opacity(app, ui.ctx(), app.lyrics_spring_fullscreen.settings_open, &zones)
+    } else {
+        1.0
+    };
+
+    if chrome_alpha > 0.01 {
+        let mut header = ui.new_child(UiBuilder::new().max_rect(head));
+        header.multiply_opacity(chrome_alpha);
+        header.horizontal_centered(|ui| {
+            if ui.available_width() > 300.0 && (app.lyrics_following || ui.available_width() > 440.0) {
+                theme::text(
                     ui,
-                    icon,
-                    16.0,
-                    Color32::from_gray(205),
-                    Color32::WHITE,
-                    &gettext(app.locale, label),
-                )
-                .clicked()
-            };
-            if !full && key(Icon::X, "Close") {
-                app.actions.push(Action::ToggleLyricsPanel);
+                    "L I Q U I D   K A R A O K E",
+                    theme::bold(11.0),
+                    Color32::from_gray(220),
+                );
             }
-            if key(
-                if full { Icon::Shrink } else { Icon::Expand },
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if full {
-                    "Leave full screen (Esc)"
-                } else {
-                    "Full screen lyrics"
-                },
-            ) {
-                app.actions.push(Action::SetLyricsFullscreen(!full));
-            }
-            if key(Icon::Settings, "Settings") {
-                app.lyrics_spring_fullscreen.settings_open ^= true;
-            }
-            if !app.lyrics_following
-                && small_glass_chip(
-                    ui,
-                    &crate::i18n::pgettext(app.locale, "lyrics", "Follow"),
-                    false,
-                )
-                .clicked()
-            {
-                app.actions.push(Action::FollowLyrics);
-            }
+                    ui.add_space(super::lyrics::fullscreen_right_controls_pad(ui));
+                }
+                let mut key = |icon, label: &'static str| {
+                    theme::icon_button(
+                        ui,
+                        icon,
+                        16.0,
+                        Color32::from_gray(205),
+                        Color32::WHITE,
+                        &gettext(app.locale, label),
+                    )
+                    .clicked()
+                };
+                if !full && key(Icon::X, "Close") {
+                    app.actions.push(Action::ToggleLyricsPanel);
+                }
+                if key(
+                    if full { Icon::Shrink } else { Icon::Expand },
+                    if full {
+                        "Leave full screen (Esc)"
+                    } else {
+                        "Full screen lyrics"
+                    },
+                ) {
+                    app.actions.push(Action::SetLyricsFullscreen(!full));
+                }
+                if key(Icon::Settings, "Settings") {
+                    app.lyrics_spring_fullscreen.settings_open ^= true;
+                }
+                if !app.lyrics_following
+                    && small_glass_chip(
+                        ui,
+                        &crate::i18n::pgettext(app.locale, "lyrics", "Follow"),
+                        false,
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::FollowLyrics);
+                }
+            });
         });
-    });
-    let rail = full && prefs.show_media_controls;
+    }
+
     let mut area = rect;
-    area.min.y = head.bottom() + 4.0;
-    area.max.y -= 8.0;
-    let (card, lyrics) = columns(area, full);
+    area.min.y = head.bottom() + 6.0;
+    area.max.y -= if show_bottom_rail && chrome_alpha > 0.05 {
+        72.0
+    } else {
+        16.0
+    };
+    let (card, lyrics) = columns(area, full, show_under_cover);
     let single = prefs.cinema_mode
         || card.width() < 138.0
         || lyrics.width() < 160.0
@@ -408,7 +527,7 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let body = if single {
         area.shrink2(vec2(margin, 0.0))
     } else {
-        paint_cover_column(app, ui, card, pos_ms);
+        paint_cover_column(app, ui, card, pos_ms, show_under_cover);
         lyrics
     };
     let mut content = ui.new_child(UiBuilder::new().max_rect(body));
@@ -418,9 +537,11 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         content.add_space(10.0);
     }
     let scrolling = render_karaoke_list(app, &mut content, pos_ms, full);
-    if rail {
-        let bar = panels::floating_capsule_rect(rect);
-        panels::paint_floating_media_controls(app, ui, bar, pos_ms);
+    if show_bottom_rail && chrome_alpha > 0.01 {
+        ui.scope(|ui| {
+            ui.multiply_opacity(chrome_alpha);
+            panels::paint_floating_media_controls(app, ui, bar_rect, pos_ms);
+        });
     }
     if app.lyrics_spring_fullscreen.settings_open {
         let mut open = true;
@@ -576,21 +697,29 @@ fn transport(app: &mut App, ui: &egui::Ui, row: Rect, now: &crate::app::NowPlayi
     }
 }
 
-fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect, pos_ms: u32) {
+fn paint_cover_column(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    column: Rect,
+    pos_ms: u32,
+    show_controls: bool,
+) {
     let Some(now) = app.now_playing() else { return };
     let side = column.width();
     let cover = Rect::from_min_size(column.min, vec2(side, side));
     let palette = theme::Palette::dark();
-    liquid_shader::paint_docked_glass_surface_ex(
-        ui.painter(),
-        column,
-        16.0,
-        true,
-        false,
-        0.52,
-        true,
-        None,
-    );
+    if show_controls {
+        liquid_shader::paint_docked_glass_surface_ex(
+            ui.painter(),
+            column,
+            16.0,
+            true,
+            false,
+            0.52,
+            true,
+            None,
+        );
+    }
     widgets::playing_cover(
         ui,
         &palette,
@@ -601,7 +730,7 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect, pos_ms: u3
         15.0,
     );
     ui.painter().rect_stroke(
-        column,
+        if show_controls { column } else { cover },
         16,
         Stroke::new(1.0, Color32::from_white_alpha(44)),
         StrokeKind::Inside,
@@ -642,64 +771,112 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect, pos_ms: u3
             app.actions.push(Action::ToggleSaved(now.uri.clone()));
         }
     }
-    let center = column.center().x;
-    let row = Rect::from_center_size(pos2(center, cover.bottom() + 24.0), vec2(side - 8.0, 36.0));
-    transport(app, ui, row, &now);
-    let y = cover.bottom() + 55.0;
-    let track = Rect::from_center_size(pos2(center, y), vec2(side - 86.0, 20.0));
-    let duration = now.duration_ms;
-    let value = app
-        .seek_preview
-        .unwrap_or(pos_ms as f32 / duration.max(1) as f32)
-        .clamp(0.0, 1.0);
-    match widgets::thin_slider_at(
-        ui,
-        &palette,
-        ui.scope_id().with("stage-seek"),
-        &gettext(app.locale, "Playback position (%)"),
-        value,
-        track,
-        None,
-    ) {
-        widgets::SliderEvent::Dragging(p) => app.seek_preview = Some(p),
-        widgets::SliderEvent::Committed(p) => {
-            app.seek_preview = None;
-            if duration > 0 {
-                let seek = (duration as f32 * p) as u32;
-                app.lyrics_clock.seek(seek, Instant::now());
-                app.actions.push(Action::Seek(seek));
+    if show_controls {
+        let center = column.center().x;
+        let row = Rect::from_center_size(pos2(center, cover.bottom() + 24.0), vec2(side - 8.0, 36.0));
+        transport(app, ui, row, &now);
+        let y = cover.bottom() + 55.0;
+        let track = Rect::from_center_size(pos2(center, y), vec2(side - 86.0, 20.0));
+        let duration = now.duration_ms;
+        let value = app
+            .seek_preview
+            .unwrap_or(pos_ms as f32 / duration.max(1) as f32)
+            .clamp(0.0, 1.0);
+        match widgets::thin_slider_at(
+            ui,
+            &palette,
+            ui.scope_id().with("stage-seek"),
+            &gettext(app.locale, "Playback position (%)"),
+            value,
+            track,
+            None,
+        ) {
+            widgets::SliderEvent::Dragging(p) => app.seek_preview = Some(p),
+            widgets::SliderEvent::Committed(p) => {
+                app.seek_preview = None;
+                if duration > 0 {
+                    let seek = (duration as f32 * p) as u32;
+                    app.lyrics_clock.seek(seek, Instant::now());
+                    app.actions.push(Action::Seek(seek));
+                }
+            }
+            widgets::SliderEvent::None => {}
+        }
+        for (x, time) in [
+            (column.left() + 22.0, (duration as f32 * value) as u32),
+            (column.right() - 22.0, duration),
+        ] {
+            ui.painter().text(
+                pos2(x, y),
+                egui::Align2::CENTER_CENTER,
+                format_mmss(time),
+                theme::regular(10.0),
+                Color32::from_gray(205),
+            );
+        }
+        let meta = Rect::from_min_max(
+            pos2(column.left() + 8.0, y + 14.0),
+            column.max - vec2(8.0, 3.0),
+        );
+        let mut text = ui.new_child(
+            UiBuilder::new()
+                .max_rect(meta)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        text.spacing_mut().item_spacing.y = 2.0;
+        for (label, font, color) in [
+            (&now.title, theme::bold(16.0), Color32::WHITE),
+            (&now.subtitle, theme::medium(13.0), Color32::from_gray(195)),
+        ] {
+            text.add(egui::Label::new(egui::RichText::new(label).font(font).color(color)).truncate())
+                .on_hover_text(label);
+        }
+    } else {
+        let meta = Rect::from_min_max(
+            pos2(column.left() + 4.0, cover.bottom() + 14.0),
+            column.max - vec2(4.0, 0.0),
+        );
+        let mut text = ui.new_child(
+            UiBuilder::new()
+                .max_rect(meta)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        text.spacing_mut().item_spacing.y = 4.0;
+        text.add(
+            egui::Label::new(
+                egui::RichText::new(&now.title)
+                    .font(theme::bold(18.0))
+                    .color(Color32::WHITE),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&now.title);
+        text.add(
+            egui::Label::new(
+                egui::RichText::new(&now.subtitle)
+                    .font(theme::medium(13.5))
+                    .color(Color32::from_gray(195)),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&now.subtitle);
+        if let Some(badge) = lyrics_attribution_badge(app) {
+            text.add_space(4.0);
+            if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app) {
+                text.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                    paint_attribution_pill(ui, &badge);
+                    if small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
+                        .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
+                        .clicked()
+                    {
+                        app.actions.push(Action::SwitchLyricsSource(alt_provider));
+                    }
+                });
+            } else {
+                paint_attribution_pill(&mut text, &badge);
             }
         }
-        widgets::SliderEvent::None => {}
-    }
-    for (x, time) in [
-        (column.left() + 22.0, (duration as f32 * value) as u32),
-        (column.right() - 22.0, duration),
-    ] {
-        ui.painter().text(
-            pos2(x, y),
-            egui::Align2::CENTER_CENTER,
-            format_mmss(time),
-            theme::regular(10.0),
-            Color32::from_gray(205),
-        );
-    }
-    let meta = Rect::from_min_max(
-        pos2(column.left() + 8.0, y + 14.0),
-        column.max - vec2(8.0, 3.0),
-    );
-    let mut text = ui.new_child(
-        UiBuilder::new()
-            .max_rect(meta)
-            .layout(Layout::top_down(Align::Center)),
-    );
-    text.spacing_mut().item_spacing.y = 2.0;
-    for (label, font, color) in [
-        (&now.title, theme::bold(16.0), Color32::WHITE),
-        (&now.subtitle, theme::medium(13.0), Color32::from_gray(195)),
-    ] {
-        text.add(egui::Label::new(egui::RichText::new(label).font(font).color(color)).truncate())
-            .on_hover_text(label);
     }
 }
 
@@ -846,6 +1023,24 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             changed |= ui
                 .checkbox(&mut app.exp_prefs.lyrics.low_power, "Low-Power (30 FPS)")
                 .changed();
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Stage Controls:")
+                    .size(12.0)
+                    .color(Color32::from_gray(200)),
+            );
+            for (placement, label) in [
+                (StageControlsPlacement::Bottom, "Bottom Bar"),
+                (StageControlsPlacement::UnderCover, "Under Cover"),
+            ] {
+                let selected = app.exp_prefs.lyrics.stage_controls == placement;
+                if small_glass_chip(ui, label, selected).clicked() && !selected {
+                    app.exp_prefs.lyrics.stage_controls = placement;
+                    changed = true;
+                }
+            }
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -1072,14 +1267,14 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let gap = (if is_fullscreen { 24.0 } else { 14.0 }) * prefs.line_spacing;
     let top_pad = if lyrics.precision != TimingPrecision::Plain {
         let ratio = match (stage, is_fullscreen) {
-            (true, true) => 0.24,
-            (true, false) => 0.34,
-            (false, true) => 0.16,
+            (true, true) => 0.34,
+            (true, false) => 0.36,
+            (false, true) => 0.28,
             (false, false) => 0.26,
         };
         (viewport.height() * ratio).max(20.0)
     } else {
-        12.0
+        16.0
     };
 
     let scroll_salt = if is_fullscreen {
@@ -1603,6 +1798,41 @@ fn paint_line_synced_text(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Splits unannotated furigana text spans into wrappable tokens (ASCII/Latin words
+/// kept whole, CJK/kana characters individually wrappable) while keeping annotated
+/// Kanji+reading pairs atomic so ruby never separates from its base characters.
+fn tokenize_furigana_spans(spans: &[crate::lyrics_engine::FuriganaSpan]) -> Vec<(String, Option<String>)> {
+    let mut tokens = Vec::with_capacity(spans.len() * 2);
+    for span in spans {
+        if span.reading.is_some() {
+            tokens.push((span.surface.clone(), span.reading.clone()));
+            continue;
+        }
+        let mut latin_buf = String::new();
+        for ch in span.surface.chars() {
+            if ch.is_ascii_whitespace() {
+                if !latin_buf.is_empty() {
+                    latin_buf.push(' ');
+                    tokens.push((std::mem::take(&mut latin_buf), None));
+                } else {
+                    tokens.push((" ".to_string(), None));
+                }
+            } else if ch.is_ascii() {
+                latin_buf.push(ch);
+            } else {
+                if !latin_buf.is_empty() {
+                    tokens.push((std::mem::take(&mut latin_buf), None));
+                }
+                tokens.push((ch.to_string(), None));
+            }
+        }
+        if !latin_buf.is_empty() {
+            tokens.push((latin_buf, None));
+        }
+    }
+    tokens
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_furigana_line(
     ui: &mut egui::Ui,
@@ -1625,37 +1855,77 @@ fn paint_furigana_line(
     let main_font = theme::bold(base_size);
     let furi_font = theme::regular(furi_size);
 
-    let mut total_w = 0.0f32;
-    let mut laid = Vec::with_capacity(line.furigana.len());
-    for span in &line.furigana {
-        let g_main =
+    struct LaidFuri {
+        g_main: std::sync::Arc<egui::Galley>,
+        g_furi: Option<std::sync::Arc<egui::Galley>>,
+        w: f32,
+        is_space_only: bool,
+    }
+
+    let tokens = tokenize_furigana_spans(&line.furigana);
+    let mut rows: Vec<(Vec<LaidFuri>, f32)> = vec![(Vec::new(), 0.0)];
+
+    for (surface, reading) in tokens {
+        let is_space_only = reading.is_none() && surface.trim().is_empty();
+        let g_main = ui
+            .painter()
+            .layout_no_wrap(surface, main_font.clone(), main_color);
+        let g_furi = reading.map(|r| {
             ui.painter()
-                .layout_no_wrap(span.surface.clone(), main_font.clone(), main_color);
-        let g_furi = span.reading.as_ref().map(|r| {
-            ui.painter()
-                .layout_no_wrap(r.clone(), furi_font.clone(), furi_color)
+                .layout_no_wrap(r, furi_font.clone(), furi_color)
         });
         let w = g_main
             .size()
             .x
             .max(g_furi.as_ref().map_or(0.0, |g| g.size().x));
-        total_w += w;
-        laid.push((g_main, g_furi, w));
+
+        let cur = rows.last_mut().unwrap();
+        if !cur.0.is_empty() && cur.1 + w > avail_w {
+            rows.push((Vec::new(), 0.0));
+        }
+        let cur = rows.last_mut().unwrap();
+        // Skip leading whitespace token on a freshly wrapped row so alignment stays flush.
+        if cur.0.is_empty() && is_space_only {
+            continue;
+        }
+        cur.0.push(LaidFuri {
+            g_main,
+            g_furi,
+            w,
+            is_space_only,
+        });
+        cur.1 += w;
     }
 
     let row_h = furi_size + 3.0 + base_size * 1.25;
-    let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::click());
-    let mut x = aligned_row_start_x(rect, total_w, right_aligned, centered);
+    let row_gap = 4.0;
+    let total_h = (rows.len().max(1) as f32) * row_h
+        + (rows.len().saturating_sub(1) as f32) * row_gap;
+    let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, total_h), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(10.0, 4.0)),
+            CornerRadius::same(10),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
+    }
 
-    for (g_main, g_furi, w) in laid {
-        if let Some(gf) = g_furi {
-            let fx = x + (w - gf.size().x) * 0.5;
-            ui.painter().galley(pos2(fx, rect.top()), gf, furi_color);
+    let painter = ui.painter().with_clip_rect(rect.expand2(vec2(2.0, 2.0)));
+    let mut y = rect.top();
+    for (row_items, row_w) in rows {
+        let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
+        for item in row_items {
+            if !item.is_space_only {
+                if let Some(gf) = item.g_furi {
+                    let fx = x + (item.w - gf.size().x) * 0.5;
+                    painter.galley(pos2(fx, y), gf, furi_color);
+                }
+                let mx = x + (item.w - item.g_main.size().x) * 0.5;
+                painter.galley(pos2(mx, y + furi_size + 2.0), item.g_main, main_color);
+            }
+            x += item.w;
         }
-        let mx = x + (w - g_main.size().x) * 0.5;
-        ui.painter()
-            .galley(pos2(mx, rect.top() + furi_size + 2.0), g_main, main_color);
-        x += w;
+        y += row_h + row_gap;
     }
 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1763,11 +2033,13 @@ mod tests {
             (1280., 600., true),
             (1920., 950., true),
         ] {
-            let stage = Rect::from_min_size(pos2(220., 80.), vec2(width, height));
-            let (card, lyrics) = columns(stage, full);
-            assert!(stage.contains_rect(card) && stage.contains_rect(lyrics));
-            assert!(card.width() >= 138. && lyrics.width() >= 160.);
-            assert!(card.right() + 12. <= lyrics.left());
+            for under_cover in [false, true] {
+                let stage = Rect::from_min_size(pos2(220., 80.), vec2(width, height));
+                let (card, lyrics) = columns(stage, full, under_cover);
+                assert!(stage.contains_rect(card) && stage.contains_rect(lyrics));
+                assert!(card.width() >= 138. && lyrics.width() >= 160.);
+                assert!(card.right() + 12. <= lyrics.left());
+            }
         }
     }
 
@@ -1957,5 +2229,33 @@ mod tests {
         // RTL / right-side duet always aligns right regardless of theme.
         assert_eq!(aligned_row_start_x(rect, 120.0, true, false), 300.0);
         assert_eq!(aligned_row_start_x(rect, 120.0, true, true), 300.0);
+    }
+
+    #[test]
+    fn furigana_long_mixed_line_wraps_within_narrow_sidebar_width() {
+        let ctx = egui::Context::default();
+        let text = "俺達の夜は忙しい oh yeah (oh yeah)";
+        let line = LyricLine {
+            text: text.to_string(),
+            furigana: crate::lyrics_engine::furigana_spans(text),
+            ..Default::default()
+        };
+        let avail_w = 240.0;
+        let mut measured_h = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let resp = paint_furigana_line(ui, &line, 1.0, 1.0, 22.0, avail_w, false, false);
+            measured_h = resp.rect.height();
+            assert!(
+                (resp.rect.width() - avail_w).abs() < 0.5,
+                "allocated width should stay inside sidebar ({avail_w}), got {}",
+                resp.rect.width()
+            );
+        });
+        out.textures_delta.clear();
+        let single_row_h = 9.0 + 3.0 + 22.0 * 1.25;
+        assert!(
+            measured_h > single_row_h * 1.5,
+            "long mixed furigana line must wrap into >= 2 rows (height {measured_h} vs single {single_row_h})"
+        );
     }
 }

@@ -17,6 +17,19 @@ use crate::theme::Palette;
 /// Supported refresh-rate caps for animated lyrics and Liquid Glass shader backgrounds.
 pub const ALLOWED_FPS_CAPS: &[u32] = &[30, 60, 120, 144, 240];
 
+/// Where playback controls are shown in the `Liquid Stage` karaoke theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageControlsPlacement {
+    /// Floating bottom capsule in fullscreen (and standard player bar in windowed mode);
+    /// keeps the album cover clean without duplicate buttons.
+    #[default]
+    Bottom,
+    /// Compact playback controls card directly under the album cover (hides the
+    /// floating bottom capsule so controls are never duplicated).
+    UnderCover,
+}
+
 /// Settings for the optional native Apple Music-inspired advanced lyrics renderer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +40,8 @@ pub struct AdvancedLyricsPrefs {
     pub cinema_mode: bool,
     /// Show translucent floating transport controls inside fullscreen/cinema lyrics.
     pub show_media_controls: bool,
+    /// Where playback controls are placed in `Liquid Stage` (`Bottom` vs `UnderCover`).
+    pub stage_controls: StageControlsPlacement,
     /// Display romanized text (Japanese romaji, Korean RR, Chinese Pinyin, Cyrillic) when available.
     pub show_romanization: bool,
     /// Display Japanese furigana readings above Kanji when available.
@@ -61,6 +76,7 @@ impl Default for AdvancedLyricsPrefs {
             enabled: false,
             cinema_mode: false,
             show_media_controls: true,
+            stage_controls: StageControlsPlacement::Bottom,
             show_romanization: true,
             show_furigana: true,
             animated_background: true,
