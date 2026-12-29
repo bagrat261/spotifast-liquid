@@ -16,7 +16,8 @@ use spotifast::lyrics::Query;
 use spotifast::lyrics_engine::providers::{
     AttemptStatus, LyricsLookupInput, LyricsProviderConfig, LyricsProviderKind,
     build_lyrics_http_client, fetch_lrclib_rich, fetch_netease_rich, lyrics_cache_key,
-    resolve_lyrics_unified, resolve_lyrics_unified_with_endpoints, validate_custom_lrclib_url,
+    resolve_lyrics_unified, resolve_lyrics_unified_streaming_with_endpoints,
+    resolve_lyrics_unified_with_endpoints, validate_custom_lrclib_url,
     validate_custom_lrclib_url_async,
 };
 use spotifast::lyrics_engine::{
@@ -476,20 +477,23 @@ async fn cache_invalidates_on_priority_word_sync_tolerance_and_custom_url_change
     let overrides_dir = dir.0.join("overrides");
     let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
 
-    // 1. Mock LRCLIB server returning line-synced lyrics with duration 203s (3s delta vs 200s track)
+    // 1. Mock LRCLIB server returning line-synced lyrics (exact 200s for A/B/C, 203s for D tolerance check)
     let lrc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let lrc_addr = lrc_listener.local_addr().unwrap();
     let lrc_hits = Arc::new(AtomicUsize::new(0));
+    let lrc_duration_secs = Arc::new(AtomicU64::new(200));
     let lrc_hits_srv = lrc_hits.clone();
+    let lrc_dur_srv = lrc_duration_secs.clone();
     let lrc_srv = tokio::spawn(async move {
         while let Ok((mut sock, _)) = lrc_listener.accept().await {
             let _ = read_request_path(&mut sock).await;
             lrc_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let dur = lrc_dur_srv.load(Ordering::SeqCst) as f64;
             let body = serde_json::json!({
                 "trackName": "Starlight",
                 "artistName": "Echoes",
                 "albumName": "Horizon",
-                "duration": 203.0,
+                "duration": dur,
                 "instrumental": false,
                 "syncedLyrics": "[00:05.00]LRCLIB line one\n[00:10.00]LRCLIB line two"
             })
@@ -677,6 +681,7 @@ async fn cache_invalidates_on_priority_word_sync_tolerance_and_custom_url_change
 
     // D. Changing `duration_tolerance_secs` from 1s (rejects 3s-delta LRCLIB -> negative cache)
     //    to 5s (accepts 3s-delta LRCLIB) MUST invalidate cache!
+    lrc_duration_secs.store(203, Ordering::SeqCst);
     let mut tol_cfg = LyricsProviderConfig::default();
     tol_cfg.provider_order = vec![LyricsProviderKind::Lrclib];
     tol_cfg.enabled_providers = vec![LyricsProviderKind::Lrclib];
@@ -857,4 +862,533 @@ async fn cache_invalidates_on_priority_word_sync_tolerance_and_custom_url_change
     ne_srv.abort();
     custom_a_srv.abort();
     custom_b_srv.abort();
+}
+
+#[tokio::test]
+async fn fast_first_result_streams_before_slow_netease_and_upgrades_in_background() {
+    let dir = TempDir::new("fast-first-upgrade");
+    let overrides_dir = dir.0.join("overrides");
+    let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
+
+    // Fast LRCLIB mock (~10ms) returning Line-synced lyrics
+    let lrc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lrc_addr = lrc_listener.local_addr().unwrap();
+    let lrc_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = lrc_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            let body = serde_json::json!({
+                "trackName": "Harbor Drift",
+                "artistName": "Nova Pulse",
+                "albumName": "Night Tide",
+                "duration": 200.0,
+                "instrumental": false,
+                "syncedLyrics": "[00:05.00]Fast LRCLIB line one\n[00:10.00]Fast LRCLIB line two"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // Slow NetEase mock (350ms delay) returning Word-synced YRC lyrics
+    let ne_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ne_addr = ne_listener.local_addr().unwrap();
+    let ne_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ne_listener.accept().await {
+            let path = read_request_path(&mut sock).await;
+            let body = if path.starts_with("/api/search/get/web?") {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                serde_json::json!({
+                    "code": 200,
+                    "result": {
+                        "songs": [{
+                            "id": 9101,
+                            "name": "Harbor Drift",
+                            "artists": [{ "name": "Nova Pulse" }],
+                            "album": { "name": "Night Tide" },
+                            "duration": 200000,
+                            "alias": []
+                        }]
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "code": 200,
+                    "pureMusic": false,
+                    "yrc": {
+                        "lyric": "[5000,3000](5000,1400,0)NetEase (6400,1600,0)karaoke\n"
+                    }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let http = build_lyrics_http_client().unwrap();
+    let mut cfg = LyricsProviderConfig::default();
+    cfg.provider_order = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.enabled_providers = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.prefer_authentic_word_sync = true;
+
+    let query = Query {
+        artist: "Nova Pulse".into(),
+        title: "Harbor Drift".into(),
+        album: "Night Tide".into(),
+        duration_ms: 200_000,
+    };
+
+    let started = Instant::now();
+    let mut progress_events: Vec<(Duration, LyricsProviderKind, TimingPrecision, bool)> = Vec::new();
+    let final_out = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: "spotify:track:fast_first_1".into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir,
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |partial| {
+            progress_events.push((
+                started.elapsed(),
+                partial.report.selected_provider.unwrap(),
+                partial.lyrics.as_ref().unwrap().precision,
+                partial.report.searching_for_better,
+            ));
+        },
+    )
+    .await;
+    let total_elapsed = started.elapsed();
+
+    assert!(
+        !progress_events.is_empty(),
+        "expected provisional LRCLIB callback before slow NetEase completed"
+    );
+    let (first_at, first_prov, first_prec, first_pending) = progress_events[0];
+    assert_eq!(first_prov, LyricsProviderKind::Lrclib);
+    assert_eq!(first_prec, TimingPrecision::Line);
+    assert!(first_pending, "provisional report must indicate searching_for_better");
+    assert!(
+        first_at + Duration::from_millis(120) < total_elapsed,
+        "first result ({first_at:?}) must arrive well before slow background provider finishes ({total_elapsed:?})"
+    );
+
+    assert_eq!(final_out.report.selected_provider, Some(LyricsProviderKind::Netease));
+    assert_eq!(final_out.lyrics.as_ref().unwrap().precision, TimingPrecision::Word);
+    assert!(!final_out.report.searching_for_better);
+    assert_eq!(final_out.alternatives.len(), 2);
+
+    // Verify v5 cache persisted the upgraded NetEase Word result
+    let key = lyrics_cache_key("spotify:track:fast_first_1", &query, None, &cfg);
+    let mut cache = BoundedLyricsCache::new(cache_dir);
+    match cache.lookup(&key) {
+        CacheLookup::Hit(cached) => {
+            assert_eq!(cached.source, LyricsSource::Netease);
+            assert_eq!(cached.precision, TimingPrecision::Word);
+        }
+        other => panic!("expected NetEase Word cached in v5, got {other:?}"),
+    }
+
+    lrc_srv.abort();
+    ne_srv.abort();
+}
+
+#[tokio::test]
+async fn fast_netease_arrives_immediately_when_lrclib_is_delayed_and_errors_and_vice_versa() {
+    let dir = TempDir::new("delayed-error-isolation");
+    let overrides_dir = dir.0.join("overrides");
+    let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
+
+    // Case 1: LRCLIB delayed 350ms + 503 error; NetEase fast (~10ms) with Word YRC
+    let lrc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lrc_addr = lrc_listener.local_addr().unwrap();
+    let lrc_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = lrc_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let resp = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let ne_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ne_addr = ne_listener.local_addr().unwrap();
+    let ne_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ne_listener.accept().await {
+            let path = read_request_path(&mut sock).await;
+            let body = if path.starts_with("/api/search/get/web?") {
+                serde_json::json!({
+                    "code": 200,
+                    "result": {
+                        "songs": [{
+                            "id": 9201,
+                            "name": "Signal Glow",
+                            "artists": [{ "name": "Nova Pulse" }],
+                            "duration": 195000
+                        }]
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "code": 200,
+                    "yrc": {
+                        "lyric": "[4000,2500](4000,1200,0)Fast (5200,1300,0)NetEase\n"
+                    }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let http = build_lyrics_http_client().unwrap();
+    let mut cfg = LyricsProviderConfig::default();
+    cfg.provider_order = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.enabled_providers = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.prefer_authentic_word_sync = true;
+
+    let query = Query {
+        artist: "Nova Pulse".into(),
+        title: "Signal Glow".into(),
+        album: String::new(),
+        duration_ms: 195_000,
+    };
+
+    let started = Instant::now();
+    let mut first_provisional: Option<(Duration, LyricsProviderKind)> = None;
+    let out1 = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: "spotify:track:slow_lrc_fast_ne".into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: true,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |partial| {
+            if first_provisional.is_none() {
+                first_provisional = Some((started.elapsed(), partial.report.selected_provider.unwrap()));
+            }
+        },
+    )
+    .await;
+    let total1 = started.elapsed();
+
+    let (first_at, first_prov) = first_provisional.expect("fast NetEase must emit before slow LRCLIB fails");
+    assert_eq!(first_prov, LyricsProviderKind::Netease);
+    assert!(
+        first_at + Duration::from_millis(120) < total1,
+        "NetEase ({first_at:?}) must not wait for failing LRCLIB ({total1:?})"
+    );
+    assert_eq!(out1.report.selected_provider, Some(LyricsProviderKind::Netease));
+    assert!(out1.fatal_error.is_none());
+    assert!(
+        out1.report.attempts.iter().any(|a| {
+            a.provider == LyricsProviderKind::Lrclib && matches!(a.status, AttemptStatus::Error(_))
+        }),
+        "LRCLIB error must be recorded in diagnostics: {:?}",
+        out1.report.attempts
+    );
+
+    lrc_srv.abort();
+    ne_srv.abort();
+
+    // Case 2: LRCLIB fast (~10ms) Line-synced; NetEase delayed 300ms then returns anti-bot code -460
+    let lrc2_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lrc2_addr = lrc2_listener.local_addr().unwrap();
+    let lrc2_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = lrc2_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            let body = serde_json::json!({
+                "trackName": "Signal Glow",
+                "artistName": "Nova Pulse",
+                "duration": 195.0,
+                "syncedLyrics": "[00:04.00]Fast LRCLIB line"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let ne2_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ne2_addr = ne2_listener.local_addr().unwrap();
+    let ne2_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ne2_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let body = serde_json::json!({ "code": -460, "msg": "Cheating" }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let started2 = Instant::now();
+    let mut first2: Option<Duration> = None;
+    let out2 = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: "spotify:track:fast_lrc_err_ne".into(),
+            query,
+            local_file: None,
+            config: cfg,
+            bypass_cache: true,
+        },
+        Some(&http),
+        overrides_dir,
+        cache_dir,
+        Some(format!("http://{lrc2_addr}/api")),
+        Some(format!("http://{ne2_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {
+            if first2.is_none() {
+                first2 = Some(started2.elapsed());
+            }
+        },
+    )
+    .await;
+    let total2 = started2.elapsed();
+
+    let first2_at = first2.expect("LRCLIB must emit before slow NetEase errors");
+    assert!(first2_at + Duration::from_millis(100) < total2);
+    assert_eq!(out2.report.selected_provider, Some(LyricsProviderKind::Lrclib));
+    assert!(out2.fatal_error.is_none());
+    assert!(
+        out2.report.attempts.iter().any(|a| {
+            a.provider == LyricsProviderKind::Netease
+                && matches!(&a.status, AttemptStatus::Error(msg) if msg.contains("-460") && msg.contains("Cheating"))
+        }),
+        "NetEase anti-bot code and message must appear in diagnostics: {:?}",
+        out2.report.attempts
+    );
+
+    lrc2_srv.abort();
+    ne2_srv.abort();
+}
+
+#[tokio::test]
+async fn netease_synthetic_checks_version_neg_one_null_fields_nolyric_and_abort() {
+    let seen_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mode: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("null_fields_and_yrc"));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let paths_srv = seen_paths.clone();
+    let mode_srv = mode.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let path = read_request_path(&mut sock).await;
+            paths_srv.lock().unwrap().push(path.clone());
+            let cur_mode = *mode_srv.lock().unwrap();
+            let body = if path.starts_with("/api/search/get/web?") {
+                match cur_mode {
+                    "null_songs" => serde_json::json!({
+                        "code": 200,
+                        "result": { "songs": null }
+                    })
+                    .to_string(),
+                    "anti_bot" => serde_json::json!({
+                        "code": -460,
+                        "message": "Cheating"
+                    })
+                    .to_string(),
+                    _ => serde_json::json!({
+                        "code": 200,
+                        "result": {
+                            "songs": [{
+                                "id": 9301,
+                                "name": "Glass Horizon",
+                                "artists": [{ "name": "Nova Pulse" }],
+                                "album": { "name": null },
+                                "duration": 200000,
+                                "alias": null
+                            }]
+                        }
+                    })
+                    .to_string(),
+                }
+            } else {
+                match cur_mode {
+                    "null_fields_and_yrc" => {
+                        // Only return YRC when client sends yv=-1 & lv=-1 (not yv=1!)
+                        if path.contains("yv=-1") && path.contains("lv=-1") {
+                            serde_json::json!({
+                                "code": 200,
+                                "pureMusic": null,
+                                "nolyric": null,
+                                "yrc": { "lyric": "[6000,2200](6000,1100,0)Glass (7100,1100,0)horizon\n" },
+                                "lrc": { "lyric": null }
+                            })
+                            .to_string()
+                        } else {
+                            serde_json::json!({
+                                "code": 200,
+                                "yrc": { "lyric": "" },
+                                "lrc": { "lyric": "" }
+                            })
+                            .to_string()
+                        }
+                    }
+                    "nolyric_only" => serde_json::json!({
+                        "code": 200,
+                        "pureMusic": false,
+                        "nolyric": true
+                    })
+                    .to_string(),
+                    "pure_music" => serde_json::json!({
+                        "code": 200,
+                        "pureMusic": true,
+                        "nolyric": true
+                    })
+                    .to_string(),
+                    _ => serde_json::json!({ "code": 404 }).to_string(),
+                }
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let http = build_lyrics_http_client().unwrap();
+    let api = format!("http://{addr}");
+    let query = Query {
+        artist: "Nova Pulse".into(),
+        title: "Glass Horizon".into(),
+        album: String::new(),
+        duration_ms: 200_000,
+    };
+
+    // 1. Nullable JSON fields + yv=-1/lv=-1 request parameters succeed with authentic Word YRC
+    let (lyrics, _, _) = fetch_netease_rich(&http, &api, &query, 5)
+        .await
+        .expect("nullable JSON fields must decode cleanly")
+        .expect("yv=-1 must retrieve version-1 YRC");
+    assert_eq!(lyrics.precision, TimingPrecision::Word);
+    assert!(
+        seen_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.starts_with("/api/song/lyric?") && p.contains("yv=-1") && p.contains("lv=-1")),
+        "NetEase lyric request must use lv=-1 & yv=-1: {:?}",
+        seen_paths.lock().unwrap()
+    );
+
+    // 2. `nolyric: true` without `pureMusic: true` is a clean Miss (NOT false instrumental!)
+    *mode.lock().unwrap() = "nolyric_only";
+    let res_nolyric = fetch_netease_rich(&http, &api, &query, 5).await.unwrap();
+    assert!(
+        res_nolyric.is_none(),
+        "NetEase nolyric:true without pureMusic:true must be a clean Miss, not instrumental"
+    );
+
+    // 3. `pureMusic: true` IS instrumental
+    *mode.lock().unwrap() = "pure_music";
+    let (inst, _, _) = fetch_netease_rich(&http, &api, &query, 5)
+        .await
+        .unwrap()
+        .expect("pureMusic:true must return instrumental");
+    assert!(inst.instrumental);
+
+    // 4. `result: { songs: null }` is a clean Miss (no JSON decode error)
+    *mode.lock().unwrap() = "null_songs";
+    assert!(fetch_netease_rich(&http, &api, &query, 5).await.unwrap().is_none());
+
+    // 5. Anti-bot `code: -460` surfaces diagnostic reason
+    *mode.lock().unwrap() = "anti_bot";
+    let err = fetch_netease_rich(&http, &api, &query, 5).await.unwrap_err();
+    assert!(err.contains("-460") && err.contains("Cheating"), "got {err}");
+
+    srv.abort();
+
+    // 6. Aborting a slow streaming lookup cancels in-flight tasks cleanly without poisoning cache
+    let dir = TempDir::new("abort-slow-lookup");
+    let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let slow_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = slow_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    let mut cfg = LyricsProviderConfig::default();
+    cfg.provider_order = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.enabled_providers = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
+    let cache_dir_c = cache_dir.clone();
+    let ov_dir = dir.0.join("overrides");
+    let http_c = http.clone();
+    let query_c = query.clone();
+    let cfg_c = cfg.clone();
+
+    let handle = tokio::spawn(async move {
+        resolve_lyrics_unified_streaming_with_endpoints(
+            LyricsLookupInput {
+                uri: "spotify:track:abort_me".into(),
+                query: query_c,
+                local_file: None,
+                config: cfg_c,
+                bypass_cache: false,
+            },
+            Some(&http_c),
+            ov_dir,
+            cache_dir_c,
+            Some(format!("http://{slow_addr}/api")),
+            Some(format!("http://{slow_addr}")),
+            false,
+            |_| async { Err("no-session".into()) },
+            |_| {},
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    handle.abort();
+    let aborted = handle.await;
+    assert!(aborted.is_err() && aborted.unwrap_err().is_cancelled());
+
+    let key = lyrics_cache_key("spotify:track:abort_me", &query, None, &cfg);
+    let mut cache = BoundedLyricsCache::new(cache_dir);
+    assert!(
+        matches!(cache.lookup(&key), CacheLookup::Miss),
+        "aborted lookup must never write partial or negative cache entries"
+    );
+
+    slow_srv.abort();
 }

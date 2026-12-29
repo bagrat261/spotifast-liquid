@@ -1060,6 +1060,16 @@ pub struct App {
     pub softened_covers: crate::images::SoftenedCovers,
     /// The track the lyrics below are for.
     pub lyrics_uri: Option<String>,
+    /// Monotonic id of the latest lyrics lookup request so stale responses (including
+    /// superseded retries for the same track URI) are discarded.
+    lyrics_request_id: u64,
+    /// Request id whose final `Event::RichLyrics` has already been applied.
+    lyrics_rich_final_request_id: u64,
+    /// `true` once the user explicitly chooses a source, saves an editor edit, or imports
+    /// lyrics for the current track so background upgrades never overwrite their choice.
+    lyrics_user_locked: bool,
+    /// `true` once the user adjusts the per-track sync offset for the current track.
+    lyrics_offset_user_set: bool,
     /// How many of `LYRICS_RETRIES` this song has used.
     lyrics_retries: usize,
     /// When to ask again for lyrics a busy service didn't answer for.
@@ -1996,6 +2006,10 @@ impl App {
             lyrics_backdrop: Default::default(),
             softened_covers: Default::default(),
             lyrics_uri: None,
+            lyrics_request_id: 0,
+            lyrics_rich_final_request_id: 0,
+            lyrics_user_locked: false,
+            lyrics_offset_user_set: false,
             lyrics_retries: 0,
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
@@ -3598,6 +3612,7 @@ impl App {
 
     pub fn set_lyrics_offset(&mut self, offset_ms: i32) {
         self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
+        self.lyrics_offset_user_set = true;
         let Some(uri) = self
             .lyrics_uri
             .clone()
@@ -3607,6 +3622,15 @@ impl App {
         };
         self.lyrics_overrides
             .enqueue_offset(uri, self.lyrics_user_offset_ms);
+    }
+
+    fn lyrics_protected_by_user(&self, uri: &str) -> bool {
+        if self.lyrics_user_locked {
+            return true;
+        }
+        self.lyrics_editor.as_ref().is_some_and(|ed| {
+            ed.track_uri == uri && (ed.dirty || matches!(self.dialog, Some(Dialog::LyricsEditor)))
+        })
     }
 
     /// Switches the active displayed lyrics to an already-fetched alternative provider
@@ -3620,6 +3644,7 @@ impl App {
         else {
             return;
         };
+        self.lyrics_user_locked = true;
         let prec = selected.precision;
         let instrumental = selected.instrumental;
         self.lyrics = Loadable::Loaded(Some(selected.to_basic()));
@@ -3682,10 +3707,25 @@ impl App {
         edited.annotate_language();
         let basic = edited.to_basic();
         if self.lyrics_uri.as_deref() == Some(session.track_uri.as_str()) {
+            self.lyrics_user_locked = true;
+            let prec = edited.precision;
+            let instrumental = edited.instrumental;
             self.synced_lyrics = Loadable::Loaded(Some(edited.clone()));
             self.lyrics = Loadable::Loaded(Some(basic));
             self.lyrics_following = true;
             self.lyrics_line_shown = None;
+            let report = self.lyrics_lookup_report.get_or_insert_with(|| {
+                crate::lyrics_engine::LyricsLookupReport {
+                    track_uri: session.track_uri.clone(),
+                    ..Default::default()
+                }
+            });
+            report.selected_provider = Some(crate::lyrics_engine::LyricsProviderKind::UserEdits);
+            report.selected_precision = Some(prec);
+            report.attribution =
+                Some(crate::lyrics_engine::LyricsProviderKind::UserEdits.attribution().into());
+            report.instrumental = instrumental;
+            report.from_cache = false;
         }
         let uri = session.track_uri.clone();
         let off = self.lyrics_user_offset_ms;
@@ -3867,11 +3907,30 @@ impl App {
                 Ok((uri, Ok(imported))) => {
                     self.pending_lyrics_import = None;
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                        self.lyrics_user_locked = true;
+                        let prec = imported.precision;
+                        let instrumental = imported.instrumental;
                         let basic = imported.to_basic();
                         self.lyrics = Loadable::Loaded(Some(basic));
                         self.synced_lyrics = Loadable::Loaded(Some(imported));
                         self.lyrics_following = true;
                         self.lyrics_line_shown = None;
+                        let report = self.lyrics_lookup_report.get_or_insert_with(|| {
+                            crate::lyrics_engine::LyricsLookupReport {
+                                track_uri: uri.clone(),
+                                ..Default::default()
+                            }
+                        });
+                        report.selected_provider =
+                            Some(crate::lyrics_engine::LyricsProviderKind::UserEdits);
+                        report.selected_precision = Some(prec);
+                        report.attribution = Some(
+                            crate::lyrics_engine::LyricsProviderKind::UserEdits
+                                .attribution()
+                                .into(),
+                        );
+                        report.instrumental = instrumental;
+                        report.from_cache = false;
                     }
                     self.toast("Imported lyrics for current track");
                 }
@@ -4413,45 +4472,116 @@ impl App {
                 },
                 Event::Lyrics { uri, result } => {
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
-                        self.lyrics = match result {
-                            Ok(found) => {
-                                // Ensure `synced_lyrics` is populated even when tests/demo emit `Event::Lyrics` directly.
-                                if !matches!(self.synced_lyrics, Loadable::Loaded(Some(_))) {
-                                    self.synced_lyrics = Loadable::Loaded(found.as_ref().map(|b| {
-                                        crate::lyrics_engine::SyncedLyrics::from_basic(
-                                            b,
-                                            crate::lyrics_engine::LyricsSource::Unknown,
-                                        )
-                                    }));
+                        let handled_by_rich = self.lyrics_request_id != 0
+                            && self.lyrics_rich_final_request_id == self.lyrics_request_id;
+                        if !handled_by_rich && !self.lyrics_protected_by_user(&uri) {
+                            self.lyrics = match result {
+                                Ok(found) => {
+                                    // Ensure `synced_lyrics` is populated even when tests/demo emit `Event::Lyrics` directly.
+                                    if !matches!(self.synced_lyrics, Loadable::Loaded(Some(_))) {
+                                        self.synced_lyrics = Loadable::Loaded(found.as_ref().map(|b| {
+                                            crate::lyrics_engine::SyncedLyrics::from_basic(
+                                                b,
+                                                crate::lyrics_engine::LyricsSource::Unknown,
+                                            )
+                                        }));
+                                    }
+                                    Loadable::Loaded(found)
                                 }
-                                Loadable::Loaded(found)
-                            }
-                            Err(error) => {
-                                let next = self.lyrics_failed(error.clone(), Instant::now());
-                                if matches!(next, Loadable::Failed(_)) {
-                                    self.synced_lyrics = Loadable::Failed(error);
+                                Err(error) => {
+                                    let next = self.lyrics_failed(error.clone(), Instant::now());
+                                    match &next {
+                                        Loadable::Failed(e) => {
+                                            self.synced_lyrics = Loadable::Failed(e.clone());
+                                        }
+                                        Loadable::Loading => {
+                                            self.synced_lyrics = Loadable::Loading;
+                                        }
+                                        _ => {}
+                                    }
+                                    next
                                 }
-                                next
-                            }
-                        };
+                            };
+                        }
                     }
                 }
                 Event::RichLyrics {
+                    request_id,
                     uri,
+                    is_final,
                     lyrics,
                     provider_original,
                     alternatives,
                     offset_ms,
                     report,
+                    fatal_error,
                 } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
-                        self.synced_lyrics = Loadable::Loaded(lyrics);
-                        if provider_original.is_some() {
-                            self.lyrics_provider_original = provider_original;
+                    if self.lyrics_uri.as_deref() == Some(uri.as_str())
+                        && self.lyrics_request_id == request_id
+                    {
+                        if !self.lyrics_offset_user_set {
+                            self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
                         }
-                        self.lyrics_alternatives = alternatives;
-                        self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
-                        self.lyrics_lookup_report = Some(report);
+                        if self.lyrics_protected_by_user(&uri) {
+                            // Never overwrite a user's chosen source, local edit, import, or open editor;
+                            // still merge newly discovered alternatives and update background diagnostics.
+                            for (provider, doc) in alternatives {
+                                if let Some(slot) = self
+                                    .lyrics_alternatives
+                                    .iter_mut()
+                                    .find(|(p, _)| *p == provider)
+                                {
+                                    slot.1 = doc;
+                                } else {
+                                    self.lyrics_alternatives.push((provider, doc));
+                                }
+                            }
+                            if self.lyrics_provider_original.is_none()
+                                && provider_original.is_some()
+                            {
+                                self.lyrics_provider_original = provider_original;
+                            }
+                            if let Some(existing) = self.lyrics_lookup_report.as_mut() {
+                                existing.attempts = report.attempts;
+                                existing.searching_for_better = report.searching_for_better;
+                            } else {
+                                self.lyrics_lookup_report = Some(report);
+                            }
+                        } else {
+                            self.lyrics_alternatives = alternatives;
+                            if provider_original.is_some() {
+                                self.lyrics_provider_original = provider_original;
+                            }
+                            self.lyrics_lookup_report = Some(report);
+                            match (lyrics, is_final, fatal_error) {
+                                (Some(rich), _, _) => {
+                                    self.lyrics_retries = 0;
+                                    self.lyrics_retry_at = None;
+                                    self.lyrics = Loadable::Loaded(Some(rich.to_basic()));
+                                    self.synced_lyrics = Loadable::Loaded(Some(rich));
+                                }
+                                (None, true, Some(error)) => {
+                                    if !matches!(self.synced_lyrics, Loadable::Loaded(Some(_))) {
+                                        let next =
+                                            self.lyrics_failed(error.clone(), Instant::now());
+                                        self.synced_lyrics = match &next {
+                                            Loadable::Failed(e) => Loadable::Failed(e.clone()),
+                                            Loadable::Loading => Loadable::Loading,
+                                            _ => Loadable::Loaded(None),
+                                        };
+                                        self.lyrics = next;
+                                    }
+                                }
+                                (None, true, None) => {
+                                    self.lyrics = Loadable::Loaded(None);
+                                    self.synced_lyrics = Loadable::Loaded(None);
+                                }
+                                (None, false, _) => {}
+                            }
+                        }
+                        if is_final {
+                            self.lyrics_rich_final_request_id = request_id;
+                        }
                     }
                 }
                 Event::PlaylistCache {
@@ -6145,10 +6275,14 @@ impl App {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
             self.lyrics_user_offset_ms = 0;
+            self.lyrics_offset_user_set = false;
             self.lyrics_provider_original = None;
             self.lyrics_alternatives.clear();
             self.lyrics_lookup_report = None;
         }
+        self.lyrics_request_id = self.lyrics_request_id.wrapping_add(1).max(1);
+        self.lyrics_rich_final_request_id = 0;
+        self.lyrics_user_locked = false;
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
@@ -6170,6 +6304,7 @@ impl App {
                 .join(", ")
         };
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
+            request_id: self.lyrics_request_id,
             uri: now.uri,
             query: crate::lyrics::Query {
                 artist,
@@ -17794,7 +17929,8 @@ impl App {
             Action::PauseLyricsFollow => self.lyrics_following = false,
             Action::RetryLyrics => {
                 self.lyrics_retries = 0;
-                self.request_lyrics();
+                self.lyrics_retry_at = None;
+                self.request_lyrics_with_options(true);
             }
             Action::SwitchLyricsSource(provider) => self.switch_lyrics_source(provider),
             Action::ToggleDevicesPopup => {
@@ -23231,6 +23367,324 @@ mod tests {
         app.request_lyrics();
         assert!(app.lyrics_retry_at.is_none(), "the next song starts clean");
         assert_eq!(app.lyrics_retries, 0);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn lyrics_progressive_delivery_guards_stale_responses_user_choice_and_editor() {
+        use crate::lyrics_engine::{
+            LyricsLookupReport, LyricsProviderKind, LyricsSource, SyncedLyrics, TimingPrecision,
+            parse_lrc_or_elrc, parse_yrc,
+        };
+
+        let mut app = test_app("lyrics-progressive-guards");
+        app.offline = false;
+        let ctx = egui::Context::default();
+
+        let mk_track = |uri: &str, title: &str| crate::player::LocalTrack {
+            uri: uri.into(),
+            title: title.into(),
+            artists: vec![crate::api::models::ArtistRef {
+                uri: None,
+                id: Some("art1".into()),
+                name: "Nova Pulse".into(),
+            }],
+            duration_ms: 180_000,
+            ..Default::default()
+        };
+
+        let lrclib_line: SyncedLyrics = parse_lrc_or_elrc(
+            "[00:05.00]Fast LRCLIB line one\n[00:10.00]Fast LRCLIB line two\n",
+            LyricsSource::Lrclib,
+        )
+        .unwrap();
+        let local_line: SyncedLyrics = parse_lrc_or_elrc(
+            "[00:05.00]Local file line one\n[00:10.00]Local file line two\n",
+            LyricsSource::LocalSidecarFile,
+        )
+        .unwrap();
+        let netease_word: SyncedLyrics = parse_yrc(
+            "[5000,3000](5000,1500,0)NetEase (6500,1500,0)word\n",
+            LyricsSource::Netease,
+        )
+        .unwrap();
+
+        // 1. Provisional first result displays immediately, then background Word upgrade lands cleanly.
+        app.local.track = Some(mk_track("spotify:track:prog_a", "Harbor Light"));
+        app.local.playback = Playback::Playing;
+        app.request_lyrics();
+        let req1 = app.lyrics_request_id;
+        assert!(req1 >= 1);
+        assert!(matches!(app.lyrics, Loadable::Loading));
+        assert!(matches!(app.synced_lyrics, Loadable::Loading));
+
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req1,
+            uri: "spotify:track:prog_a".into(),
+            is_final: false,
+            lyrics: Some(lrclib_line.clone()),
+            provider_original: Some(lrclib_line.clone()),
+            alternatives: vec![(LyricsProviderKind::Lrclib, lrclib_line.clone())],
+            offset_ms: 150,
+            report: LyricsLookupReport {
+                track_uri: "spotify:track:prog_a".into(),
+                selected_provider: Some(LyricsProviderKind::Lrclib),
+                selected_precision: Some(TimingPrecision::Line),
+                searching_for_better: true,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+
+        assert!(matches!(app.lyrics, Loadable::Loaded(Some(_))));
+        let shown = match &app.synced_lyrics {
+            Loadable::Loaded(Some(s)) => s,
+            other => panic!("expected provisional LRCLIB lyrics, got {other:?}"),
+        };
+        assert_eq!(shown.source, LyricsSource::Lrclib);
+        assert_eq!(shown.precision, TimingPrecision::Line);
+        assert_eq!(app.lyrics_user_offset_ms, 150);
+        assert!(app.lyrics_lookup_report.as_ref().unwrap().searching_for_better);
+
+        // User nudges offset while background upgrade is still running -> must be preserved!
+        app.set_lyrics_offset(300);
+
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: req1,
+                uri: "spotify:track:prog_a".into(),
+                is_final: true,
+                lyrics: Some(netease_word.clone()),
+                provider_original: Some(netease_word.clone()),
+                alternatives: vec![
+                    (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                    (LyricsProviderKind::Netease, netease_word.clone()),
+                ],
+                offset_ms: 150,
+                report: LyricsLookupReport {
+                    track_uri: "spotify:track:prog_a".into(),
+                    selected_provider: Some(LyricsProviderKind::Netease),
+                    selected_precision: Some(TimingPrecision::Word),
+                    searching_for_better: false,
+                    ..Default::default()
+                },
+                fatal_error: None,
+            },
+            // Paired Event::Lyrics must not undo or double-apply
+            Event::Lyrics {
+                uri: "spotify:track:prog_a".into(),
+                result: Ok(None),
+            },
+        ]);
+
+        let upgraded = match &app.synced_lyrics {
+            Loadable::Loaded(Some(s)) => s,
+            other => panic!("expected upgraded NetEase Word lyrics, got {other:?}"),
+        };
+        assert_eq!(upgraded.source, LyricsSource::Netease);
+        assert_eq!(upgraded.precision, TimingPrecision::Word);
+        assert_eq!(app.lyrics_user_offset_ms, 300, "user offset must survive upgrade");
+        assert!(!app.lyrics_lookup_report.as_ref().unwrap().searching_for_better);
+
+        // 2. Stale response for superseded Retry on the SAME track URI is ignored.
+        app.apply(Action::RetryLyrics, &ctx);
+        let req2 = app.lyrics_request_id;
+        assert!(req2 > req1);
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req1,
+            uri: "spotify:track:prog_a".into(),
+            is_final: true,
+            lyrics: Some(lrclib_line.clone()),
+            provider_original: Some(lrclib_line.clone()),
+            alternatives: vec![(LyricsProviderKind::Lrclib, lrclib_line.clone())],
+            offset_ms: 0,
+            report: LyricsLookupReport::default(),
+            fatal_error: None,
+        }]);
+        assert!(
+            matches!(app.synced_lyrics, Loadable::Loading),
+            "stale response from superseded retry must be dropped"
+        );
+
+        // 3. Manual SwitchLyricsSource locks display against later background upgrade.
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req2,
+            uri: "spotify:track:prog_a".into(),
+            is_final: false,
+            lyrics: Some(lrclib_line.clone()),
+            provider_original: Some(lrclib_line.clone()),
+            alternatives: vec![
+                (LyricsProviderKind::LocalFiles, local_line.clone()),
+                (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+            ],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: "spotify:track:prog_a".into(),
+                selected_provider: Some(LyricsProviderKind::Lrclib),
+                selected_precision: Some(TimingPrecision::Line),
+                searching_for_better: true,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        app.apply(Action::SwitchLyricsSource(LyricsProviderKind::LocalFiles), &ctx);
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: req2,
+                uri: "spotify:track:prog_a".into(),
+                is_final: true,
+                lyrics: Some(netease_word.clone()),
+                provider_original: Some(netease_word.clone()),
+                alternatives: vec![
+                    (LyricsProviderKind::LocalFiles, local_line.clone()),
+                    (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                    (LyricsProviderKind::Netease, netease_word.clone()),
+                ],
+                offset_ms: 0,
+                report: LyricsLookupReport {
+                    track_uri: "spotify:track:prog_a".into(),
+                    selected_provider: Some(LyricsProviderKind::Netease),
+                    selected_precision: Some(TimingPrecision::Word),
+                    searching_for_better: false,
+                    ..Default::default()
+                },
+                fatal_error: None,
+            },
+            Event::Lyrics {
+                uri: "spotify:track:prog_a".into(),
+                result: Ok(Some(netease_word.to_basic())),
+            },
+        ]);
+        let kept = match &app.synced_lyrics {
+            Loadable::Loaded(Some(s)) => s,
+            other => panic!("expected LocalFiles choice to remain active, got {other:?}"),
+        };
+        assert_eq!(kept.source, LyricsSource::LocalSidecarFile);
+        assert_eq!(
+            app.lyrics_lookup_report.as_ref().unwrap().selected_provider,
+            Some(LyricsProviderKind::LocalFiles)
+        );
+        assert!(!app.lyrics_lookup_report.as_ref().unwrap().searching_for_better);
+        assert!(
+            app.lyrics_alternatives
+                .iter()
+                .any(|(p, _)| *p == LyricsProviderKind::Netease),
+            "late NetEase alternative should still be merged for optional 1-click switch"
+        );
+
+        // 4. Track change drops stale responses from previous track and protects open LyricsEditor.
+        app.local.track = Some(mk_track("spotify:track:prog_b", "Second Signal"));
+        app.request_lyrics();
+        let req3 = app.lyrics_request_id;
+        assert!(req3 > req2);
+
+        // Late event for Track A must be discarded.
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req2,
+            uri: "spotify:track:prog_a".into(),
+            is_final: true,
+            lyrics: Some(netease_word.clone()),
+            provider_original: Some(netease_word.clone()),
+            alternatives: Vec::new(),
+            offset_ms: 0,
+            report: LyricsLookupReport::default(),
+            fatal_error: None,
+        }]);
+        assert!(matches!(app.synced_lyrics, Loadable::Loading));
+
+        // Provisional arrives on Track B, user opens LyricsEditor, then final arrives.
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req3,
+            uri: "spotify:track:prog_b".into(),
+            is_final: false,
+            lyrics: Some(lrclib_line.clone()),
+            provider_original: Some(lrclib_line.clone()),
+            alternatives: vec![(LyricsProviderKind::Lrclib, lrclib_line.clone())],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: "spotify:track:prog_b".into(),
+                selected_provider: Some(LyricsProviderKind::Lrclib),
+                selected_precision: Some(TimingPrecision::Line),
+                searching_for_better: true,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        app.open_lyrics_editor();
+        app.dialog = Some(Dialog::LyricsEditor);
+        app.lyrics_editor.as_mut().unwrap().working.lines[0].text = "User edited lyric".into();
+        app.lyrics_editor.as_mut().unwrap().dirty = true;
+
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req3,
+            uri: "spotify:track:prog_b".into(),
+            is_final: true,
+            lyrics: Some(netease_word.clone()),
+            provider_original: Some(netease_word.clone()),
+            alternatives: vec![
+                (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                (LyricsProviderKind::Netease, netease_word.clone()),
+            ],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: "spotify:track:prog_b".into(),
+                selected_provider: Some(LyricsProviderKind::Netease),
+                selected_precision: Some(TimingPrecision::Word),
+                searching_for_better: false,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        assert_eq!(
+            app.lyrics_editor.as_ref().unwrap().working.lines[0].text,
+            "User edited lyric",
+            "open lyrics editor session must never be overwritten"
+        );
+        let active_b = match &app.synced_lyrics {
+            Loadable::Loaded(Some(s)) => s,
+            other => panic!("expected LRCLIB lyrics preserved while editor is open, got {other:?}"),
+        };
+        assert_eq!(active_b.source, LyricsSource::Lrclib);
+
+        // Save editor -> remains locked after dialog closes.
+        let mut session = app.lyrics_editor.take().unwrap();
+        app.save_lyrics_editor_session(&mut session);
+        app.dialog = None;
+        let saved_b = match &app.synced_lyrics {
+            Loadable::Loaded(Some(s)) => s,
+            other => panic!("expected saved user edit, got {other:?}"),
+        };
+        assert_eq!(saved_b.source, LyricsSource::UserImport);
+        assert_eq!(saved_b.lines[0].text, "User edited lyric");
+
+        // 5. Final transient error keeps both `lyrics` and `synced_lyrics` in Loading during retry backoff.
+        app.local.track = Some(mk_track("spotify:track:prog_err", "Failing Track"));
+        app.request_lyrics();
+        let req_err = app.lyrics_request_id;
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: req_err,
+                uri: "spotify:track:prog_err".into(),
+                is_final: true,
+                lyrics: None,
+                provider_original: None,
+                alternatives: Vec::new(),
+                offset_ms: 0,
+                report: LyricsLookupReport {
+                    track_uri: "spotify:track:prog_err".into(),
+                    ..Default::default()
+                },
+                fatal_error: Some("503 Service Unavailable".into()),
+            },
+            Event::Lyrics {
+                uri: "spotify:track:prog_err".into(),
+                result: Err("503 Service Unavailable".into()),
+            },
+        ]);
+        assert!(matches!(app.lyrics, Loadable::Loading));
+        assert!(matches!(app.synced_lyrics, Loadable::Loading));
+        assert_eq!(app.lyrics_retries, 1, "paired Event::Lyrics must not double-increment retries");
+
         app.backend.shutdown();
     }
 

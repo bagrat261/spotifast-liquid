@@ -286,6 +286,10 @@ pub struct LyricsLookupReport {
     pub instrumental: bool,
     pub from_cache: bool,
     pub negative_cache_hit: bool,
+    /// `true` while a fast provisional match is displayed and remaining providers are
+    /// still checking for higher-precision timing in the background.
+    #[serde(default)]
+    pub searching_for_better: bool,
     pub attempts: Vec<ProviderAttempt>,
 }
 
@@ -312,7 +316,12 @@ impl LyricsLookupReport {
             TimingPrecision::Plain => "Plain text",
         };
         let cache_tag = if self.from_cache { " (cached)" } else { "" };
-        format!("{prec} · {}{cache_tag}", provider.label())
+        let pending_tag = if self.searching_for_better {
+            " · checking…"
+        } else {
+            ""
+        };
+        format!("{prec} · {}{cache_tag}{pending_tag}", provider.label())
     }
 }
 
@@ -1888,9 +1897,9 @@ pub async fn fetch_lrclib_rich(
                 }
             }
             Ok(None) => {}
-            Err(LrclibHttpError::RateLimited(msg)) => {
-                // Honor Retry-After strictly across the whole lookup: do NOT fall through
-                // to step-2 `/get` or `/search` while rate-limited.
+            Err(LrclibHttpError::RateLimited(msg)) | Err(LrclibHttpError::Transport(msg)) => {
+                // Honor Retry-After strictly and fail fast on transport/timeout errors:
+                // do NOT fall through to step-2 `/get` or `/search` on the same unreachable host.
                 return Err(msg);
             }
             Err(LrclibHttpError::Other(msg)) => {
@@ -1919,8 +1928,9 @@ pub async fn fetch_lrclib_rich(
                 }
             }
             Ok(None) => {}
-            Err(LrclibHttpError::RateLimited(msg)) => {
-                // Honor Retry-After strictly: do NOT fall through to `/search`.
+            Err(LrclibHttpError::RateLimited(msg)) | Err(LrclibHttpError::Transport(msg)) => {
+                // Honor Retry-After strictly and fail fast on transport/timeout errors:
+                // do NOT fall through to `/search`.
                 if let Some(plain) = best_plain {
                     return Ok(Some(plain));
                 }
@@ -2041,55 +2051,87 @@ fn pick_best_lrclib_candidate(
 // NetEase Cloud Music Token-Free Public Lyrics Provider (YRC + LRC)
 // ---------------------------------------------------------------------------
 
+/// Treats explicit JSON `null` values the same as omitted fields so nullable NetEase
+/// fields (`"songs": null`, `"alias": null`, `"lyric": null`, etc.) never fail decode.
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn sanitize_provider_message(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseSearchResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     code: i32,
+    #[serde(default, alias = "message")]
+    msg: Option<String>,
     #[serde(default)]
     result: Option<NeteaseSearchResult>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseSearchResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     songs: Vec<NeteaseSong>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseSong {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     name: String,
-    #[serde(default, alias = "ar")]
+    #[serde(default, alias = "ar", deserialize_with = "deserialize_null_default")]
     artists: Vec<NeteaseArtist>,
     #[serde(default, alias = "al")]
     album: Option<NeteaseAlbum>,
-    #[serde(default, alias = "dt")]
+    #[serde(default, alias = "dt", deserialize_with = "deserialize_null_default")]
     duration: u64,
-    #[serde(default, alias = "alia")]
+    #[serde(default, alias = "alia", deserialize_with = "deserialize_null_default")]
     alias: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseArtist {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     name: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseAlbum {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     name: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseLyricResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     code: i32,
-    #[serde(default, rename = "pureMusic")]
+    #[serde(default, alias = "message")]
+    msg: Option<String>,
+    #[serde(
+        default,
+        rename = "pureMusic",
+        deserialize_with = "deserialize_null_default"
+    )]
     pure_music: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     nolyric: bool,
     #[serde(default)]
     yrc: Option<NeteaseLyricField>,
@@ -2099,7 +2141,7 @@ struct NeteaseLyricResponse {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NeteaseLyricField {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     lyric: String,
 }
 
@@ -2216,7 +2258,10 @@ pub async fn fetch_netease_rich(
             }
         };
         if resp.code != 200 {
-            last_err = Some(format!("NetEase search code {}", resp.code));
+            last_err = Some(match sanitize_provider_message(resp.msg.as_deref()) {
+                Some(reason) => format!("NetEase search code {} ({reason})", resp.code),
+                None => format!("NetEase search code {}", resp.code),
+            });
             break;
         }
         let songs = resp.result.map(|r| r.songs).unwrap_or_default();
@@ -2268,10 +2313,12 @@ pub async fn fetch_netease_rich(
             &lyric_url,
             &[
                 ("id", id_str.as_str()),
-                ("lv", "1"),
-                ("yv", "1"),
-                ("tv", "1"),
-                ("rv", "1"),
+                // Pass `-1` so NetEase returns the latest YRC/LRC unconditionally
+                // instead of skipping version-1 lyrics as "already cached by client".
+                ("lv", "-1"),
+                ("yv", "-1"),
+                ("tv", "-1"),
+                ("rv", "-1"),
             ],
         )
         .await
@@ -2287,7 +2334,10 @@ pub async fn fetch_netease_rich(
         };
         if resp.code != 200 {
             if best.is_none() {
-                last_err = Some(format!("NetEase lyric code {}", resp.code));
+                last_err = Some(match sanitize_provider_message(resp.msg.as_deref()) {
+                    Some(reason) => format!("NetEase lyric code {} ({reason})", resp.code),
+                    None => format!("NetEase lyric code {}", resp.code),
+                });
             }
             continue;
         }
@@ -2337,7 +2387,7 @@ fn parse_netease_lyric_response(
     resp: &NeteaseLyricResponse,
     query: &crate::lyrics::Query,
 ) -> Option<SyncedLyrics> {
-    if resp.pure_music || resp.nolyric {
+    if resp.pure_music {
         return Some(SyncedLyrics {
             lines: Vec::new(),
             interludes: Vec::new(),
@@ -2349,24 +2399,40 @@ fn parse_netease_lyric_response(
         });
     }
     // Priority 1: Authentic YRC word/syllable-synced karaoke
-    if let Some(yrc) = resp.yrc.as_ref().map(|f| f.lyric.as_str())
-        && !yrc.trim().is_empty()
-        && let Some(parsed) = parse_yrc(yrc, LyricsSource::Netease)
+    let yrc_parsed = resp
+        .yrc
+        .as_ref()
+        .map(|f| f.lyric.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|yrc| parse_yrc(yrc, LyricsSource::Netease));
+    if let Some(ref parsed) = yrc_parsed
+        && (parsed.precision >= TimingPrecision::Word || parsed.instrumental)
     {
-        if parsed.precision >= TimingPrecision::Word || parsed.instrumental {
-            return Some(parsed);
-        }
-        // If YRC had line-only content, keep unless LRC offers something better
-        return Some(parsed);
+        return Some(parsed.clone());
     }
     // Priority 2: Standard LRC fallback (filtered of technical lines)
-    if let Some(lrc) = resp.lrc.as_ref().map(|f| f.lyric.as_str())
-        && !lrc.trim().is_empty()
-        && let Some(parsed) = parse_netease_lrc(lrc, &query.title, &query.artist)
-    {
-        return Some(parsed);
+    let lrc_parsed = resp
+        .lrc
+        .as_ref()
+        .map(|f| f.lyric.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|lrc| parse_netease_lrc(lrc, &query.title, &query.artist));
+    match (yrc_parsed, lrc_parsed) {
+        (Some(y), Some(l)) => {
+            if l.precision > y.precision || (l.precision == y.precision && l.lines.len() > y.lines.len()) {
+                Some(l)
+            } else {
+                Some(y)
+            }
+        }
+        (Some(y), None) => Some(y),
+        (None, Some(l)) => Some(l),
+        // `nolyric: true` without `pureMusic: true` means NetEase simply has no lyrics (clean Miss).
+        (None, None) => {
+            let _ = resp.nolyric;
+            None
+        }
     }
-    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2378,13 +2444,14 @@ enum RetryAfterPolicy {
 
 enum LrclibHttpError {
     RateLimited(String),
+    Transport(String),
     Other(String),
 }
 
 impl LrclibHttpError {
     fn into_message(self) -> String {
         match self {
-            Self::RateLimited(msg) | Self::Other(msg) => msg,
+            Self::RateLimited(msg) | Self::Transport(msg) | Self::Other(msg) => msg,
         }
     }
 }
@@ -2478,7 +2545,7 @@ async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
     for attempt in 0..2 {
         let resp = send_safe_lyrics_get(http, url, params, None, false, "LRCLIB")
             .await
-            .map_err(LrclibHttpError::Other)?;
+            .map_err(LrclibHttpError::Transport)?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -2654,13 +2721,45 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
 {
+    resolve_lyrics_unified_streaming(
+        input,
+        http,
+        overrides_dir,
+        rich_cache_dir,
+        lrclib_base_override,
+        allow_local_test_custom_url,
+        spotify_fetcher,
+        |_| {},
+    )
+    .await
+}
+
+/// Streaming variant of [`resolve_lyrics_unified`] that invokes `on_progress` as soon as
+/// the first suitable lyrics match arrives while remaining providers continue checking
+/// for higher-precision timing in the background.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_lyrics_unified_streaming<F, Fut, OnProgress>(
+    input: LyricsLookupInput,
+    http: Option<&reqwest::Client>,
+    overrides_dir: PathBuf,
+    rich_cache_dir: PathBuf,
+    lrclib_base_override: Option<String>,
+    allow_local_test_custom_url: bool,
+    spotify_fetcher: F,
+    on_progress: OnProgress,
+) -> LyricsLookupOutcome
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+    OnProgress: FnMut(LyricsLookupOutcome),
+{
     let netease_endpoint = if lrclib_base_override.is_some() {
         // Offline test harness using only a local LRCLIB mock: do not reach live NetEase.
         Some(String::new())
     } else {
         None
     };
-    resolve_lyrics_unified_with_endpoints(
+    resolve_lyrics_unified_streaming_with_endpoints(
         input,
         http,
         overrides_dir,
@@ -2669,6 +2768,7 @@ where
         netease_endpoint,
         allow_local_test_custom_url,
         spotify_fetcher,
+        on_progress,
     )
     .await
 }
@@ -2689,6 +2789,344 @@ pub async fn resolve_lyrics_unified_with_endpoints<F, Fut>(
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+{
+    resolve_lyrics_unified_streaming_with_endpoints(
+        input,
+        http,
+        overrides_dir,
+        rich_cache_dir,
+        lrclib_base_override,
+        netease_base_override,
+        allow_local_test_custom_url,
+        spotify_fetcher,
+        |_| {},
+    )
+    .await
+}
+
+struct RemoteProviderTaskResult {
+    provider: LyricsProviderKind,
+    attempt: ProviderAttempt,
+    found: Option<(SyncedLyrics, i32, Option<i32>)>,
+    transient_error: Option<String>,
+}
+
+fn is_third_party_http_provider(provider: LyricsProviderKind) -> bool {
+    matches!(
+        provider,
+        LyricsProviderKind::Lrclib
+            | LyricsProviderKind::Netease
+            | LyricsProviderKind::CustomLrclib
+    )
+}
+
+fn provider_is_sufficient(
+    best: &Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)>,
+    next_provider: LyricsProviderKind,
+    prefer_authentic_word_sync: bool,
+) -> bool {
+    let Some((cur_provider, cur, cur_delta, _)) = best else {
+        return false;
+    };
+    let lrclib_has_drift = *cur_provider == LyricsProviderKind::Lrclib
+        && next_provider == LyricsProviderKind::Netease
+        && cur.precision == TimingPrecision::Line
+        && cur_delta.is_some_and(|d| d.unsigned_abs() > 1000);
+    cur.instrumental
+        || cur.precision >= TimingPrecision::Word
+        || (!prefer_authentic_word_sync && !lrclib_has_drift)
+}
+
+fn sort_by_provider_order<T>(
+    items: &mut [T],
+    order: &[LyricsProviderKind],
+    provider_of: impl Fn(&T) -> LyricsProviderKind,
+) {
+    items.sort_by_key(|item| {
+        let p = provider_of(item);
+        order.iter().position(|&o| o == p).unwrap_or(usize::MAX)
+    });
+}
+
+fn build_provisional_outcome(
+    best: &(LyricsProviderKind, SyncedLyrics, Option<i32>, i32),
+    alternatives: &[(LyricsProviderKind, SyncedLyrics)],
+    offset_ms: i32,
+    base_report: &LyricsLookupReport,
+    provider_order: &[LyricsProviderKind],
+) -> LyricsLookupOutcome {
+    let (provider, lyrics, _, _) = best;
+    let mut alts = alternatives.to_vec();
+    sort_by_provider_order(&mut alts, provider_order, |(p, _)| *p);
+    let mut report = base_report.clone();
+    sort_by_provider_order(&mut report.attempts, provider_order, |a| a.provider);
+    report.selected_provider = Some(*provider);
+    report.selected_precision = Some(lyrics.precision);
+    report.attribution = Some(provider.attribution().into());
+    report.instrumental = lyrics.instrumental;
+    report.searching_for_better = true;
+    let provider_original = if *provider == LyricsProviderKind::UserEdits {
+        None
+    } else {
+        Some(lyrics.clone())
+    };
+    LyricsLookupOutcome {
+        lyrics: Some(lyrics.clone()),
+        provider_original,
+        alternatives: alts,
+        offset_ms,
+        report,
+        fatal_error: None,
+    }
+}
+
+async fn run_third_party_http_provider(
+    provider: LyricsProviderKind,
+    client: reqwest::Client,
+    query: crate::lyrics::Query,
+    tolerance_secs: u32,
+    lrclib_base_override: Option<String>,
+    netease_base_override: Option<String>,
+    custom_lrclib_url: Option<String>,
+    allow_local_test_custom_url: bool,
+) -> RemoteProviderTaskResult {
+    let t0 = Instant::now();
+    match provider {
+        LyricsProviderKind::Lrclib => {
+            let api = lrclib_base_override
+                .as_deref()
+                .unwrap_or(DEFAULT_LRCLIB_API);
+            match fetch_lrclib_rich(&client, api, &query, tolerance_secs, LyricsSource::Lrclib)
+                .await
+            {
+                Ok(Some((lyrics, score, delta))) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: if lyrics.instrumental {
+                            AttemptStatus::Instrumental
+                        } else {
+                            AttemptStatus::Hit(lyrics.precision)
+                        },
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: Some(score),
+                        duration_delta_ms: delta,
+                        note: Some(format!("LRCLIB match score {score}")),
+                    },
+                    found: Some((lyrics, score, delta)),
+                    transient_error: None,
+                },
+                Ok(None) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Miss,
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: None,
+                },
+                Err(err) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Error(err.clone()),
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: Some(err),
+                },
+            }
+        }
+        LyricsProviderKind::Netease => {
+            let api = netease_base_override
+                .as_deref()
+                .unwrap_or(DEFAULT_NETEASE_API);
+            match fetch_netease_rich(&client, api, &query, tolerance_secs).await {
+                Ok(Some((lyrics, score, delta))) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: if lyrics.instrumental {
+                            AttemptStatus::Instrumental
+                        } else {
+                            AttemptStatus::Hit(lyrics.precision)
+                        },
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: Some(score),
+                        duration_delta_ms: delta,
+                        note: Some(format!("NetEase match score {score}")),
+                    },
+                    found: Some((lyrics, score, delta)),
+                    transient_error: None,
+                },
+                Ok(None) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Miss,
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: None,
+                },
+                Err(err) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Error(err.clone()),
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: Some(err),
+                },
+            }
+        }
+        LyricsProviderKind::CustomLrclib => {
+            let Some(raw_url) = custom_lrclib_url.as_deref() else {
+                return RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Skipped("no custom URL configured".into()),
+                        latency_ms: 0,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: None,
+                };
+            };
+            let validated =
+                match validate_custom_lrclib_url_async(raw_url, allow_local_test_custom_url).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let transient = e.contains("timed out").then(|| e.clone());
+                        return RemoteProviderTaskResult {
+                            provider,
+                            attempt: ProviderAttempt {
+                                provider,
+                                status: AttemptStatus::Error(e),
+                                latency_ms: t0.elapsed().as_millis() as u32,
+                                match_score: None,
+                                duration_delta_ms: None,
+                                note: None,
+                            },
+                            found: None,
+                            transient_error: transient,
+                        };
+                    }
+                };
+            match fetch_lrclib_rich(
+                &client,
+                &validated,
+                &query,
+                tolerance_secs,
+                LyricsSource::CustomLrclib,
+            )
+            .await
+            {
+                Ok(Some((lyrics, score, delta))) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: if lyrics.instrumental {
+                            AttemptStatus::Instrumental
+                        } else {
+                            AttemptStatus::Hit(lyrics.precision)
+                        },
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: Some(score),
+                        duration_delta_ms: delta,
+                        note: Some(format!("Custom LRCLIB score {score}")),
+                    },
+                    found: Some((lyrics, score, delta)),
+                    transient_error: None,
+                },
+                Ok(None) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Miss,
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: None,
+                },
+                Err(err) => RemoteProviderTaskResult {
+                    provider,
+                    attempt: ProviderAttempt {
+                        provider,
+                        status: AttemptStatus::Error(err.clone()),
+                        latency_ms: t0.elapsed().as_millis() as u32,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: None,
+                    },
+                    found: None,
+                    transient_error: Some(err),
+                },
+            }
+        }
+        _ => RemoteProviderTaskResult {
+            provider,
+            attempt: ProviderAttempt {
+                provider,
+                status: AttemptStatus::Skipped("non-HTTP provider".into()),
+                latency_ms: 0,
+                match_score: None,
+                duration_delta_ms: None,
+                note: None,
+            },
+            found: None,
+            transient_error: None,
+        },
+    }
+}
+
+/// Full streaming multi-provider orchestrator accepting optional endpoint overrides for both
+/// LRCLIB and NetEase Cloud Music.
+///
+/// Behavior:
+/// - Serves instant cache / `UserEdits` fast paths without network calls.
+/// - Emits `on_progress` as soon as the first suitable lyrics match arrives while higher-precision
+///   providers continue checking in the background.
+/// - Fans out consecutive enabled third-party HTTP providers concurrently when
+///   `prefer_authentic_word_sync` is active so slow or timing-out providers never delay the
+///   first visible lyrics.
+/// - Drops spawned provider tasks automatically if the caller aborts this future (e.g. track change).
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_lyrics_unified_streaming_with_endpoints<F, Fut, OnProgress>(
+    input: LyricsLookupInput,
+    http: Option<&reqwest::Client>,
+    overrides_dir: PathBuf,
+    rich_cache_dir: PathBuf,
+    lrclib_base_override: Option<String>,
+    netease_base_override: Option<String>,
+    allow_local_test_custom_url: bool,
+    spotify_fetcher: F,
+    mut on_progress: OnProgress,
+) -> LyricsLookupOutcome
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+    OnProgress: FnMut(LyricsLookupOutcome),
 {
     let mut cfg = input.config.clone();
     cfg.sanitize();
@@ -2831,15 +3269,20 @@ where
         }
     }
 
-    // Execute enabled providers in configured priority order.
+    // Execute enabled providers in configured priority order, fanning out consecutive
+    // third-party HTTP providers concurrently when authentic word-sync upgrades are desired.
+    let order = cfg.provider_order.clone();
     let mut best: Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)> = None;
     let mut alternatives: Vec<(LyricsProviderKind, SyncedLyrics)> = Vec::new();
     let mut had_transient_error = false;
     let mut had_unavailable_remote = false;
     let mut last_error: Option<String> = None;
     let mut spotify_fetcher = Some(spotify_fetcher);
+    let mut last_emitted: Option<(LyricsProviderKind, TimingPrecision)> = None;
 
-    for provider in cfg.provider_order.clone() {
+    let mut idx = 0usize;
+    while idx < order.len() {
+        let provider = order[idx];
         if !cfg.is_enabled(provider) {
             report.attempts.push(ProviderAttempt {
                 provider,
@@ -2849,28 +3292,159 @@ where
                 duration_delta_ms: None,
                 note: None,
             });
+            idx += 1;
             continue;
         }
-        // If we already found authentic Word/Syllable timing (or prefer_authentic_word_sync is off
-        // and we have any match), stop querying lower-priority providers immediately — EXCEPT
-        // still query NetEase when LRCLIB returned Line-synced lyrics with >1s duration drift.
-        if let Some((cur_provider, ref cur, cur_delta, _)) = best {
-            let lrclib_has_drift = cur_provider == LyricsProviderKind::Lrclib
-                && provider == LyricsProviderKind::Netease
-                && cur.precision == TimingPrecision::Line
-                && cur_delta.is_some_and(|d| d.unsigned_abs() > 1000);
-            let sufficient = cur.instrumental
-                || cur.precision >= TimingPrecision::Word
-                || (!cfg.prefer_authentic_word_sync && !lrclib_has_drift);
-            if sufficient {
-                report.attempts.push(ProviderAttempt {
-                    provider,
-                    status: AttemptStatus::Skipped("satisfied by higher-priority provider".into()),
-                    latency_ms: 0,
-                    match_score: None,
-                    duration_delta_ms: None,
-                    note: None,
-                });
+        if provider_is_sufficient(&best, provider, cfg.prefer_authentic_word_sync) {
+            report.attempts.push(ProviderAttempt {
+                provider,
+                status: AttemptStatus::Skipped("satisfied by higher-priority provider".into()),
+                latency_ms: 0,
+                match_score: None,
+                duration_delta_ms: None,
+                note: None,
+            });
+            idx += 1;
+            continue;
+        }
+
+        // Concurrent fan-out for consecutive enabled third-party HTTP providers when
+        // looking for authentic word-level sync so slow/failing providers never delay
+        // the first valid lyrics match.
+        if cfg.prefer_authentic_word_sync
+            && is_third_party_http_provider(provider)
+            && let Some(client) = http
+        {
+            let mut batch_end = idx;
+            let mut runnable: Vec<LyricsProviderKind> = Vec::new();
+            while batch_end < order.len() {
+                let p = order[batch_end];
+                if !cfg.is_enabled(p) {
+                    batch_end += 1;
+                    continue;
+                }
+                if !is_third_party_http_provider(p) {
+                    break;
+                }
+                let can_run = match p {
+                    LyricsProviderKind::Netease => {
+                        !matches!(netease_base_override.as_deref(), Some(""))
+                    }
+                    LyricsProviderKind::CustomLrclib => cfg.custom_lrclib_url.is_some(),
+                    _ => true,
+                };
+                if can_run {
+                    runnable.push(p);
+                }
+                batch_end += 1;
+            }
+
+            if runnable.len() >= 2 {
+                // Record skipped/disabled entries inside the spanned slice right away.
+                for &p in &order[idx..batch_end] {
+                    if !cfg.is_enabled(p) {
+                        report.attempts.push(ProviderAttempt {
+                            provider: p,
+                            status: AttemptStatus::Skipped("disabled".into()),
+                            latency_ms: 0,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                    } else if p == LyricsProviderKind::Netease
+                        && matches!(netease_base_override.as_deref(), Some(""))
+                    {
+                        report.attempts.push(ProviderAttempt {
+                            provider: p,
+                            status: AttemptStatus::Skipped("mock endpoint disabled".into()),
+                            latency_ms: 0,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                    } else if p == LyricsProviderKind::CustomLrclib
+                        && cfg.custom_lrclib_url.is_none()
+                    {
+                        report.attempts.push(ProviderAttempt {
+                            provider: p,
+                            status: AttemptStatus::Skipped("no custom URL configured".into()),
+                            latency_ms: 0,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                    }
+                }
+
+                let mut join_set = tokio::task::JoinSet::new();
+                for p in runnable {
+                    let client_c = client.clone();
+                    let query_c = input.query.clone();
+                    let tol = cfg.duration_tolerance_secs;
+                    let lrc_override = lrclib_base_override.clone();
+                    let ne_override = netease_base_override.clone();
+                    let custom_url = cfg.custom_lrclib_url.clone();
+                    join_set.spawn(async move {
+                        run_third_party_http_provider(
+                            p,
+                            client_c,
+                            query_c,
+                            tol,
+                            lrc_override,
+                            ne_override,
+                            custom_url,
+                            allow_local_test_custom_url,
+                        )
+                        .await
+                    });
+                }
+
+                while let Some(joined) = join_set.join_next().await {
+                    let Ok(task_res) = joined else {
+                        continue;
+                    };
+                    report.attempts.push(task_res.attempt);
+                    if let Some(err) = task_res.transient_error {
+                        had_transient_error = true;
+                        last_error = Some(err);
+                    }
+                    if let Some((lyrics, score, delta)) = task_res.found {
+                        if !alternatives.iter().any(|(p, _)| *p == task_res.provider) {
+                            alternatives.push((task_res.provider, lyrics.clone()));
+                        }
+                        if should_replace_best(&best, &lyrics, delta) {
+                            best = Some((task_res.provider, lyrics, delta, score));
+                        }
+                    }
+
+                    // Emit provisional result immediately when a better match is available
+                    // and other providers are still running or queued after this batch.
+                    if let Some(ref cur_best) = best {
+                        let sig = (cur_best.0, cur_best.1.precision);
+                        let more_pending = !join_set.is_empty()
+                            || order[batch_end..].iter().any(|&rem| {
+                                cfg.is_enabled(rem)
+                                    && !provider_is_sufficient(
+                                        &best,
+                                        rem,
+                                        cfg.prefer_authentic_word_sync,
+                                    )
+                            });
+                        if more_pending && last_emitted != Some(sig) {
+                            last_emitted = Some(sig);
+                            let provisional = build_provisional_outcome(
+                                cur_best,
+                                &alternatives,
+                                offset_ms,
+                                &report,
+                                &order,
+                            );
+                            on_progress(provisional);
+                        }
+                    }
+                }
+
+                idx = batch_end;
                 continue;
             }
         }
@@ -2969,6 +3543,7 @@ where
             }
             LyricsProviderKind::SpotifySession => {
                 let Some(fetcher) = spotify_fetcher.take() else {
+                    idx += 1;
                     continue;
                 };
                 match fetcher(input.uri.clone()).await {
@@ -3036,89 +3611,12 @@ where
                     }
                 }
             }
-            LyricsProviderKind::Lrclib => {
-                let Some(client) = http else {
-                    had_unavailable_remote = true;
-                    report.attempts.push(ProviderAttempt {
-                        provider,
-                        status: AttemptStatus::Skipped("HTTP client unavailable".into()),
-                        latency_ms: 0,
-                        match_score: None,
-                        duration_delta_ms: None,
-                        note: None,
-                    });
-                    continue;
-                };
-                let api = lrclib_base_override
-                    .as_deref()
-                    .unwrap_or(DEFAULT_LRCLIB_API);
-                match fetch_lrclib_rich(
-                    client,
-                    api,
-                    &input.query,
-                    cfg.duration_tolerance_secs,
-                    LyricsSource::Lrclib,
-                )
-                .await
+            LyricsProviderKind::Lrclib
+            | LyricsProviderKind::Netease
+            | LyricsProviderKind::CustomLrclib => {
+                if provider == LyricsProviderKind::Netease
+                    && matches!(netease_base_override.as_deref(), Some(""))
                 {
-                    Ok(Some((lyrics, score, delta))) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: if lyrics.instrumental {
-                                AttemptStatus::Instrumental
-                            } else {
-                                AttemptStatus::Hit(lyrics.precision)
-                            },
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: Some(score),
-                            duration_delta_ms: delta,
-                            note: Some(format!("LRCLIB match score {score}")),
-                        });
-                        if !alternatives.iter().any(|(p, _)| *p == provider) {
-                            alternatives.push((provider, lyrics.clone()));
-                        }
-                        if should_replace_best(&best, &lyrics, delta) {
-                            best = Some((provider, lyrics, delta, score));
-                        }
-                    }
-                    Ok(None) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Miss,
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                    }
-                    Err(err) => {
-                        had_transient_error = true;
-                        last_error = Some(err.clone());
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Error(err),
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                    }
-                }
-            }
-            LyricsProviderKind::Netease => {
-                let Some(client) = http else {
-                    had_unavailable_remote = true;
-                    report.attempts.push(ProviderAttempt {
-                        provider,
-                        status: AttemptStatus::Skipped("HTTP client unavailable".into()),
-                        latency_ms: 0,
-                        match_score: None,
-                        duration_delta_ms: None,
-                        note: None,
-                    });
-                    continue;
-                };
-                if matches!(netease_base_override.as_deref(), Some("")) {
                     report.attempts.push(ProviderAttempt {
                         provider,
                         status: AttemptStatus::Skipped("mock endpoint disabled".into()),
@@ -3127,65 +3625,10 @@ where
                         duration_delta_ms: None,
                         note: None,
                     });
+                    idx += 1;
                     continue;
                 }
-                let api = netease_base_override
-                    .as_deref()
-                    .unwrap_or(DEFAULT_NETEASE_API);
-                match fetch_netease_rich(
-                    client,
-                    api,
-                    &input.query,
-                    cfg.duration_tolerance_secs,
-                )
-                .await
-                {
-                    Ok(Some((lyrics, score, delta))) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: if lyrics.instrumental {
-                                AttemptStatus::Instrumental
-                            } else {
-                                AttemptStatus::Hit(lyrics.precision)
-                            },
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: Some(score),
-                            duration_delta_ms: delta,
-                            note: Some(format!("NetEase match score {score}")),
-                        });
-                        if !alternatives.iter().any(|(p, _)| *p == provider) {
-                            alternatives.push((provider, lyrics.clone()));
-                        }
-                        if should_replace_best(&best, &lyrics, delta) {
-                            best = Some((provider, lyrics, delta, score));
-                        }
-                    }
-                    Ok(None) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Miss,
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                    }
-                    Err(err) => {
-                        had_transient_error = true;
-                        last_error = Some(err.clone());
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Error(err),
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                    }
-                }
-            }
-            LyricsProviderKind::CustomLrclib => {
-                let Some(raw_url) = cfg.custom_lrclib_url.as_deref() else {
+                if provider == LyricsProviderKind::CustomLrclib && cfg.custom_lrclib_url.is_none() {
                     report.attempts.push(ProviderAttempt {
                         provider,
                         status: AttemptStatus::Skipped("no custom URL configured".into()),
@@ -3194,29 +3637,33 @@ where
                         duration_delta_ms: None,
                         note: None,
                     });
+                    idx += 1;
                     continue;
-                };
-                let validated =
-                    match validate_custom_lrclib_url_async(raw_url, allow_local_test_custom_url)
-                        .await
+                }
+                if provider == LyricsProviderKind::CustomLrclib
+                    && let Some(raw_url) = cfg.custom_lrclib_url.as_deref()
+                    && http.is_none()
+                {
+                    // Validate URL even if HTTP client is missing so SSRF errors stay diagnostic.
+                    if let Err(e) =
+                        validate_custom_lrclib_url_async(raw_url, allow_local_test_custom_url).await
                     {
-                        Ok(u) => u,
-                        Err(e) => {
-                            if e.contains("timed out") {
-                                had_transient_error = true;
-                                last_error = Some(e.clone());
-                            }
-                            report.attempts.push(ProviderAttempt {
-                                provider,
-                                status: AttemptStatus::Error(e),
-                                latency_ms: t0.elapsed().as_millis() as u32,
-                                match_score: None,
-                                duration_delta_ms: None,
-                                note: None,
-                            });
-                            continue;
+                        if e.contains("timed out") {
+                            had_transient_error = true;
+                            last_error = Some(e.clone());
                         }
-                    };
+                        report.attempts.push(ProviderAttempt {
+                            provider,
+                            status: AttemptStatus::Error(e),
+                            latency_ms: t0.elapsed().as_millis() as u32,
+                            match_score: None,
+                            duration_delta_ms: None,
+                            note: None,
+                        });
+                        idx += 1;
+                        continue;
+                    }
+                }
                 let Some(client) = http else {
                     had_unavailable_remote = true;
                     report.attempts.push(ProviderAttempt {
@@ -3227,69 +3674,66 @@ where
                         duration_delta_ms: None,
                         note: None,
                     });
+                    idx += 1;
                     continue;
                 };
-                match fetch_lrclib_rich(
-                    client,
-                    &validated,
-                    &input.query,
+                let task_res = run_third_party_http_provider(
+                    provider,
+                    client.clone(),
+                    input.query.clone(),
                     cfg.duration_tolerance_secs,
-                    LyricsSource::CustomLrclib,
+                    lrclib_base_override.clone(),
+                    netease_base_override.clone(),
+                    cfg.custom_lrclib_url.clone(),
+                    allow_local_test_custom_url,
                 )
-                .await
-                {
-                    Ok(Some((lyrics, score, delta))) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: if lyrics.instrumental {
-                                AttemptStatus::Instrumental
-                            } else {
-                                AttemptStatus::Hit(lyrics.precision)
-                            },
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: Some(score),
-                            duration_delta_ms: delta,
-                            note: Some(format!("Custom LRCLIB score {score}")),
-                        });
-                        if !alternatives.iter().any(|(p, _)| *p == provider) {
-                            alternatives.push((provider, lyrics.clone()));
-                        }
-                        if should_replace_best(&best, &lyrics, delta) {
-                            best = Some((provider, lyrics, delta, score));
-                        }
+                .await;
+                report.attempts.push(task_res.attempt);
+                if let Some(err) = task_res.transient_error {
+                    had_transient_error = true;
+                    last_error = Some(err);
+                }
+                if let Some((lyrics, score, delta)) = task_res.found {
+                    if !alternatives.iter().any(|(p, _)| *p == provider) {
+                        alternatives.push((provider, lyrics.clone()));
                     }
-                    Ok(None) => {
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Miss,
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
-                    }
-                    Err(err) => {
-                        had_transient_error = true;
-                        last_error = Some(err.clone());
-                        report.attempts.push(ProviderAttempt {
-                            provider,
-                            status: AttemptStatus::Error(err),
-                            latency_ms: t0.elapsed().as_millis() as u32,
-                            match_score: None,
-                            duration_delta_ms: None,
-                            note: None,
-                        });
+                    if should_replace_best(&best, &lyrics, delta) {
+                        best = Some((provider, lyrics, delta, score));
                     }
                 }
             }
         }
+
+        // Emit provisional result immediately when a valid match arrived and at least one
+        // subsequent enabled provider will still be queried for higher precision / better timing.
+        if let Some(ref cur_best) = best {
+            let sig = (cur_best.0, cur_best.1.precision);
+            let more_pending = order[idx + 1..].iter().any(|&rem| {
+                cfg.is_enabled(rem)
+                    && !provider_is_sufficient(&best, rem, cfg.prefer_authentic_word_sync)
+            });
+            if more_pending && last_emitted != Some(sig) {
+                last_emitted = Some(sig);
+                let provisional =
+                    build_provisional_outcome(cur_best, &alternatives, offset_ms, &report, &order);
+                on_progress(provisional);
+            }
+        }
+
+        idx += 1;
     }
+
+    sort_by_provider_order(&mut alternatives, &order, |(p, _)| *p);
+    sort_by_provider_order(&mut report.attempts, &order, |a| a.provider);
+    report.searching_for_better = false;
 
     if let Some((provider, lyrics, _, _)) = best {
         report.selected_provider = Some(provider);
         report.selected_precision = Some(lyrics.precision);
         report.attribution = Some(provider.attribution().into());
         report.instrumental = lyrics.instrumental;
+
+        log_lookup_diagnostics(&report);
 
         // Cache provider-sourced results (never overwrite provider cache with UserEdits!)
         if provider != LyricsProviderKind::UserEdits {
@@ -3317,6 +3761,8 @@ where
             fatal_error: None,
         }
     } else {
+        log_lookup_diagnostics(&report);
+
         // Cache negative result ONLY when there were zero transient network/service errors
         // and no enabled remote provider was skipped due to a temporarily unavailable HTTP client.
         if !had_transient_error && !had_unavailable_remote {
@@ -3345,6 +3791,37 @@ where
             fatal_error: if had_transient_error { last_error } else { None },
         }
     }
+}
+
+fn log_lookup_diagnostics(report: &LyricsLookupReport) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let summary = report
+        .attempts
+        .iter()
+        .map(|a| {
+            let st = match &a.status {
+                AttemptStatus::Hit(p) => format!("Hit({p:?})"),
+                AttemptStatus::Instrumental => "Instrumental".to_string(),
+                AttemptStatus::Miss => "Miss".to_string(),
+                AttemptStatus::Skipped(r) => format!("Skipped({r})"),
+                AttemptStatus::Error(e) => format!("Error({e})"),
+            };
+            match a.duration_delta_ms {
+                Some(d) => format!("{:?}={st} {}ms Δ{d:+}ms", a.provider, a.latency_ms),
+                None => format!("{:?}={st} {}ms", a.provider, a.latency_ms),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    log::debug!(
+        "lyrics lookup {}: selected={:?}({:?}) [{}]",
+        report.track_uri,
+        report.selected_provider,
+        report.selected_precision,
+        summary
+    );
 }
 
 fn should_replace_best(

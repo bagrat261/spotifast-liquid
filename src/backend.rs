@@ -1127,6 +1127,9 @@ pub enum Command {
 }
 
 pub struct LyricsRequest {
+    /// Monotonic request identifier from `App` so stale answers for an older
+    /// track or superseded retry are always ignored.
+    pub request_id: u64,
     /// The track the answer is for, so a stale one is ignored.
     pub uri: String,
     pub query: crate::lyrics::Query,
@@ -1250,7 +1253,11 @@ pub enum Event {
     /// Universal rich synchronized lyrics (TTML, ELRC, LRC, plain, user-imported, sidecar)
     /// plus per-track offset metadata, preserved original provider lyrics, and attribution report.
     RichLyrics {
+        request_id: u64,
         uri: String,
+        /// `false` when delivering the first suitable result early while remaining
+        /// providers continue checking for higher-precision timing in the background.
+        is_final: bool,
         lyrics: Option<crate::lyrics_engine::SyncedLyrics>,
         provider_original: Option<crate::lyrics_engine::SyncedLyrics>,
         alternatives: Vec<(
@@ -1259,6 +1266,7 @@ pub enum Event {
         )>,
         offset_ms: i32,
         report: crate::lyrics_engine::LyricsLookupReport,
+        fatal_error: Option<String>,
     },
     /// The account's playlist tree, folders and all, and which of its
     /// playlists take songs from this account.
@@ -5862,7 +5870,11 @@ impl Worker {
                 config: request.provider_config.clone(),
                 bypass_cache: request.bypass_cache,
             };
-            let outcome = crate::lyrics_engine::resolve_lyrics_unified(
+            let request_id = request.request_id;
+            let progress_uri = request.uri.clone();
+            let progress_events = events.clone();
+            let progress_waker = waker.clone();
+            let outcome = crate::lyrics_engine::resolve_lyrics_unified_streaming(
                 input,
                 lyrics_http.as_ref(),
                 overrides_dir,
@@ -5878,6 +5890,20 @@ impl Worker {
                         .await
                         .map_err(|e| format!("{e:#}"))
                 },
+                move |partial| {
+                    let _ = progress_events.send(Event::RichLyrics {
+                        request_id,
+                        uri: progress_uri.clone(),
+                        is_final: false,
+                        lyrics: partial.lyrics,
+                        provider_original: partial.provider_original,
+                        alternatives: partial.alternatives,
+                        offset_ms: partial.offset_ms,
+                        report: partial.report,
+                        fatal_error: None,
+                    });
+                    progress_waker.wake();
+                },
             )
             .await;
 
@@ -5889,12 +5915,15 @@ impl Worker {
                 };
 
             let _ = events.send(Event::RichLyrics {
+                request_id,
                 uri: request.uri.clone(),
+                is_final: true,
                 lyrics: outcome.lyrics,
                 provider_original: outcome.provider_original,
                 alternatives: outcome.alternatives,
                 offset_ms: outcome.offset_ms,
                 report: outcome.report,
+                fatal_error: outcome.fatal_error,
             });
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
@@ -9634,6 +9663,7 @@ mod authorization_tests {
         cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::CustomLrclib, false);
 
         worker.fetch_lyrics(LyricsRequest {
+            request_id: 1,
             uri: "spotify:track:soloist_lyrics_check".into(),
             query: crate::lyrics::Query {
                 artist: "Nova Pulse".into(),
@@ -9693,6 +9723,7 @@ mod authorization_tests {
         cfg.custom_lrclib_url = Some(format!("https://alice:{secret}@lyrics.example/api"));
 
         worker.fetch_lyrics(LyricsRequest {
+            request_id: 1,
             uri: "spotify:track:soloist_secret_check".into(),
             query: crate::lyrics::Query {
                 artist: "Nova Pulse".into(),
