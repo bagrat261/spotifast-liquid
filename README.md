@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Быстрый нативный форк <a href="https://github.com/crmne/spotifast">Spotifast</a> на Rust (egui + OpenGL).</strong><br>
-  Встроенный Liquid Karaoke, Liquid Glass, выборочный SNI-маршрут без VPN/WARP, app-only SOCKS5/HTTP прокси и строгий режим Soloist-only.
+  Встроенный Liquid Karaoke, полнооконный Liquid Glass, выборочный SNI-маршрут без VPN/WARP, app-only SOCKS5/HTTP прокси и штатная поддержка Soloist + `librespot`.
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-1ed760" alt="Built with Rust"></a>
-  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.2-blue" alt="Pre-release 0.19.0-liquid.2"></a>
+  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.5-blue" alt="Pre-release 0.19.0-liquid.5"></a>
   <a href="https://github.com/crmne/spotifast"><img src="https://img.shields.io/badge/Forked_from-crmne%2Fspotifast-24292f" alt="Forked from crmne/spotifast"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
 </p>
@@ -49,11 +49,11 @@
 ## Быстрый старт (Windows x64)
 
 ### 1. Установка (рекомендуется) или портативная версия
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.2-x86_64-pc-windows-msvc-setup.exe`**.
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.5-x86_64-pc-windows-msvc-setup.exe`**.
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.2-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для режима Soloist с SNI. При запуске самого EXE эти параметры не добавляются.
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.5-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. При запуске самого EXE параметры SNI не добавляются.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI-режим)
@@ -158,7 +158,7 @@ Spotifast Liquid строится на работе замечательных �
 - [**Cloudflare WARP**](https://developers.cloudflare.com/warp-client/) — поддерживаемый локальный SOCKS5-прокси (`warp-cli mode proxy`) как альтернатива SNI.
 - [**LRCLIB**](https://lrclib.net) и публичное token-free API [**NetEase Cloud Music**](https://music.163.com) — внешние источники метаданных синхронизации текстов песен (через non-Spotify клиент без токенов).
 - [**egui**](https://www.egui.rs) и [**fastframe**](https://fastframe.dev) — нативный GUI и системная интеграция на Rust.
-- [**librespot**](https://github.com/librespot-org/librespot) — присутствует в базовом апстриме Spotifast (в режиме Soloist-only / `--no-librespot` полностью заблокирован).
+- [**librespot**](https://github.com/librespot-org/librespot) — присутствует в базовом апстриме Spotifast для встроенного плеера и доступа к библиотеке (при желании отключается флагом `--no-librespot`).
 - [**Inter**](https://rsms.me/inter/) (OFL) и [**Lucide**](https://lucide.dev) (ISC) — шрифт и иконки.
 
 Spotifast Liquid является независимым проектом и не связан со Spotify AB. Spotify — торговая марка Spotify AB.

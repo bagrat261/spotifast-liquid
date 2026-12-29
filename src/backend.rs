@@ -9769,8 +9769,8 @@ mod authorization_tests {
     }
 
     #[test]
-    fn command_soloist_enabled_blocks_librespot_and_clears_pending_restart() {
-        let (runtime, mut worker, events) = worker("command-soloist-halts-librespot");
+    fn command_soloist_enabled_preserves_librespot_session_by_default() {
+        let (runtime, mut worker, events) = worker("command-soloist-preserves-librespot");
         let _guard = runtime.enter();
         worker.signed_in = true;
         worker.engine_busy = true;

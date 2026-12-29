@@ -191,6 +191,7 @@ pub fn sync_album_colors(app: &mut App, ctx: &egui::Context) -> bool {
     let lyrics_visible = app.exp_prefs.lyrics.enabled
         && (app.show_lyrics_panel || app.lyrics_fullscreen.is_some());
     if !(lg_on || sync_track || lyrics_visible) {
+        app.frame_pacer.idle();
         return false;
     }
 
