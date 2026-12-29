@@ -35,12 +35,11 @@ const SEARCH_FLOOR: f32 = 130.0;
 // Keep the original 80-point minimum inside the page's own toolbar.
 const SEARCH_MIN: f32 = 80.0;
 /// Everything at the right end whose width never changes: the page padding,
-/// the avatar, the gap the account menu leaves, the three icon buttons, and
-/// the spacing between them. The cursor stops at the left edge of the last
-/// button, so this counts three gaps, not four. The spinner and the badges
-/// are measured on top of it because they come and go.
+/// the avatar, the gap the account menu leaves, the three icon buttons
+/// (Settings, Friends, Liquid Glass), and the spacing between them. The
+/// spinner and the badges are measured on top of it because they come and go.
 const RIGHT_CONTROLS_WIDTH: f32 =
-    super::widgets::PAGE_PADDING + AVATAR_SIZE + 4.0 + 3.0 * ICON_BUTTON_SIZE + 3.0 * ITEM_SPACING;
+    super::widgets::PAGE_PADDING + AVATAR_SIZE + 4.0 + 3.0 * ICON_BUTTON_SIZE + 4.0 * ITEM_SPACING;
 
 /// What precedes the field until the bar has drawn once: the page padding,
 /// the back and forward buttons and the gaps after them.
@@ -117,11 +116,12 @@ fn topbar_fit(room: f32, controls: f32, labelled: f32, icons: f32) -> TopbarFit 
 
 /// The controls at the right end that make way, one at a time in this order,
 /// when a window held narrow by its monitor leaves less than `least_width`.
-/// Most are within reach elsewhere: Settings in the account menu, the device
-/// in the player bar. Listening activity is not, so it is the last of the
-/// buttons to go. The offline sign goes after everything: without it the pages
-/// still say so.
-const YIELDING: [Yielding; 6] = [
+/// Most are within reach elsewhere: Liquid Glass and Settings in the account
+/// menu, the device in the player bar. Listening activity is not, so it is the
+/// last of the buttons to go. The offline sign goes after everything: without
+/// it the pages still say so.
+const YIELDING: [Yielding; 7] = [
+    Yielding::LiquidGlass,
     Yielding::Settings,
     Yielding::Friends,
     Yielding::Spinner,
@@ -132,6 +132,7 @@ const YIELDING: [Yielding; 6] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Yielding {
+    LiquidGlass,
     Settings,
     Friends,
     Spinner,
@@ -393,8 +394,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 ICON_BUTTON_SIZE + 4.0
             };
-            // The visualizer is gone, but the field still needs its trailing gap.
-            let controls = RIGHT_CONTROLS_WIDTH - ICON_BUTTON_SIZE
+            let controls = RIGHT_CONTROLS_WIDTH
                 + offline_width
                 + if busy {
                     SPINNER_SIZE + ITEM_SPACING
@@ -410,7 +410,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
             let button = ICON_BUTTON_SIZE + ITEM_SPACING;
             let widths = YIELDING.map(|control| match control {
-                Yielding::Settings | Yielding::Friends => button,
+                Yielding::LiquidGlass | Yielding::Settings | Yielding::Friends => button,
                 Yielding::Spinner if busy => SPINNER_SIZE + ITEM_SPACING,
                 Yielding::Spinner => 0.0,
                 Yielding::Device => device_width(false),
@@ -676,6 +676,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::ToggleFriendsPanel);
                 }
+                if shows(Yielding::LiquidGlass)
+                    && theme::icon_button(
+                        ui,
+                        Icon::Sparkles,
+                        ICON_BUTTON_ICON,
+                        if app.exp_prefs.liquid_glass.enabled {
+                            palette.accent
+                        } else {
+                            palette.secondary
+                        },
+                        palette.text,
+                        &gettext(locale, "Liquid Glass animated backdrop"),
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::ToggleLiquidGlass);
+                }
                 // A quiet spinner once the app has been at something in the
                 // background for a while, long enough that fast requests
                 // never flash it.
@@ -817,22 +834,22 @@ mod topbar_fit_tests {
     fn a_bar_below_its_least_width_leaves_out_what_does_not_fit() {
         let button = ICON_BUTTON_SIZE + ITEM_SPACING;
         let spinner = SPINNER_SIZE + ITEM_SPACING;
-        let widths = [button, button, spinner, CHIP, CHIP, 0.0];
+        let widths = [button, button, button, spinner, CHIP, CHIP, 0.0];
         let all: f32 = widths.iter().sum();
         let needed = least_width_after(0.0);
         assert_eq!(controls_to_drop(needed, needed, widths), 0);
         assert_eq!(controls_to_drop(needed - 1.0, needed, widths), 1);
         assert_eq!(controls_to_drop(needed - 40.0, needed, widths), 2);
         // A control that is away gives nothing back.
-        let no_friends = [button, 0.0, spinner, CHIP, CHIP, 0.0];
-        assert_eq!(controls_to_drop(needed - 40.0, needed, no_friends), 3);
+        let no_settings = [button, 0.0, button, spinner, CHIP, CHIP, 0.0];
+        assert_eq!(controls_to_drop(needed - 40.0, needed, no_settings), 3);
         // The offline sign stays while leaving out the rest is enough.
         assert_eq!(
             controls_to_drop(needed - all + ITEM_SPACING, needed, widths),
-            5
+            6
         );
-        assert_eq!(controls_to_drop(needed - all, needed, widths), 6);
-        assert_eq!(controls_to_drop(0.0, needed, widths), 6);
+        assert_eq!(controls_to_drop(needed - all, needed, widths), 7);
+        assert_eq!(controls_to_drop(0.0, needed, widths), 7);
     }
 
     #[test]

@@ -1584,6 +1584,8 @@ pub enum Action {
     ToggleLyricsPanel,
     /// Show or hide what friends are listening to, in the right panel.
     ToggleFriendsPanel,
+    /// Toggle full-window animated Liquid Glass backdrop and translucent panels.
+    ToggleLiquidGlass,
     SetLyricsFullscreen(bool),
     LyricsLineShown(LyricsPosition),
     FollowLyrics,

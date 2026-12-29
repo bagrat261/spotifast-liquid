@@ -548,6 +548,7 @@ pub enum ApiResponse {
     MyPlaylists {
         offset: u32,
         generation: u64,
+        from_session: bool,
         result: ApiResult<Page<Playlist>>,
     },
     Playlist {
@@ -6935,6 +6936,7 @@ async fn handle(
         ApiRequest::MyPlaylists { offset, generation } => ApiResponse::MyPlaylists {
             offset,
             generation,
+            from_session: false,
             result: routed!(my_playlists(offset, 50)),
         },
         ApiRequest::Playlist { id, generation } => ApiResponse::Playlist {
@@ -7687,6 +7689,7 @@ fn session_response(request: &ApiRequest, answer: SessionAnswer) -> Option<ApiRe
             ApiResponse::MyPlaylists {
                 offset: 0,
                 generation: *generation,
+                from_session: true,
                 result: result.map(Page::whole),
             }
         }
@@ -11783,6 +11786,7 @@ mod session_tests {
             let Some(ApiResponse::MyPlaylists {
                 offset: 0,
                 generation: 7,
+                from_session: true,
                 result: Ok(page),
             }) = session_response(&request, answer)
             else {

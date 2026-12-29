@@ -65,6 +65,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 bottom: 10,
             })
             .inner_margin(Margin::symmetric(16, 4))
+    } else if glass {
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .inner_margin(Margin::symmetric(16, 0))
     } else {
         Frame::new()
             .fill(fill)
@@ -100,7 +104,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if empty.as_ref().is_some_and(egui::Response::clicked) {
                 app.actions.push(Action::CyclePlayerBarVis);
             }
-            if !floating {
+            if !glass {
                 ui.painter().hline(
                     rect.x_range(),
                     rect.top() + 0.5,

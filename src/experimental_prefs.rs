@@ -153,7 +153,7 @@ impl Default for LiquidGlassPrefs {
         Self {
             enabled: false,
             variant: LiquidGlassVariant::FollowPalette,
-            transparency: 0.72,
+            transparency: 0.56,
             corner_radius: 16.0,
             floating_player_bar: true,
             animated_background: true,

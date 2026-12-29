@@ -8153,7 +8153,10 @@ impl App {
             return;
         }
         let library = &mut self.library;
-        library.playlists_over_session = self.local_ready;
+        // Wait for the response to report whether it actually came from the
+        // playback session so a Web API fallback never skips keeping Spotify's
+        // own playlists (DJ, Blends, Your Top Songs).
+        library.playlists_over_session = false;
         if library.playlists.get().is_some() {
             library.playlists_incoming = Some(Vec::new());
         } else {
@@ -11234,10 +11237,18 @@ impl App {
                 offset, generation, ..
             } if generation != self.library.playlists_generation
                 || (offset > 0 && self.library.playlists_asked != Some(offset)) => {}
-            ApiResponse::MyPlaylists { offset, result, .. } => match result {
+            ApiResponse::MyPlaylists {
+                offset,
+                from_session,
+                result,
+                ..
+            } => match result {
                 Ok(page) => {
                     self.library.playlists_asked = None;
                     let next_offset = page.next_offset();
+                    if offset == 0 && !from_session {
+                        self.library.playlists_over_session = false;
+                    }
                     let shown = match &mut self.library.playlists_incoming {
                         Some(incoming) => {
                             incoming.extend(page.items);
@@ -11269,13 +11280,14 @@ impl App {
                         let generation = self.library.playlists_generation;
                         let library = &mut self.library;
                         if let Some(mut incoming) = library.playlists_incoming.take() {
-                            if !library.playlists_over_session
+                            if !from_session
                                 && let Some(shown) = library.playlists.get()
                             {
                                 keep_spotify_playlists(shown, &mut incoming);
                             }
                             library.playlists = Loadable::Loaded(incoming);
                         }
+                        library.playlists_over_session = from_session;
                         library.playlists_whole = true;
                         library.playlists_loading_since = None;
                         // This load was asked for after these changes were
@@ -17720,6 +17732,15 @@ impl App {
                     self.refresh_friends();
                 }
             }
+            Action::ToggleLiquidGlass => {
+                let next = !self.exp_prefs.liquid_glass.enabled;
+                self.exp_prefs.liquid_glass.enabled = next;
+                if next {
+                    self.exp_prefs.liquid_glass.animated_background = true;
+                }
+                self.save_experimental_prefs();
+                self.apply_theme(ctx);
+            }
             Action::SetLyricsFullscreen(fullscreen) => {
                 if fullscreen && self.lyrics_fullscreen.is_none() {
                     self.lyrics_fullscreen =
@@ -20521,6 +20542,94 @@ mod tests {
     }
 
     #[test]
+    fn sync_album_colors_updates_when_lyrics_closed_and_glass_off() {
+        let mut app = headless_app();
+        app.show_lyrics_panel = false;
+        app.lyrics_fullscreen = None;
+        app.exp_prefs.liquid_glass.enabled = false;
+        app.exp_prefs.liquid_glass.sync_ui_colors_with_track = true;
+        app.palette = Palette::dark();
+
+        let red_url = "https://i.scdn.co/image/red-cover".to_string();
+        let blue_url = "https://i.scdn.co/image/blue-cover".to_string();
+        app.art_palettes
+            .insert(red_url.clone(), vec![[220, 40, 45], [140, 20, 25], [60, 15, 18]]);
+        app.art_palettes.insert(
+            blue_url.clone(),
+            vec![[72, 74, 58], [24, 96, 218], [52, 54, 48]],
+        );
+
+        let ctx = egui::Context::default();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:red".into(),
+            art_small_url: Some(red_url),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let mut output = ctx.run_ui(egui::RawInput { time: Some(1.0), ..Default::default() }, |ui| {
+            let _ = crate::ui::liquid_glass::sync_album_colors(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+        for step in 1..60 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(1.0 + step as f64 / 30.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = crate::ui::liquid_glass::sync_album_colors(&mut app, ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let red_tint = crate::ui::advanced_lyrics::primary_album_tint(&app);
+        assert!(red_tint.r() > red_tint.b(), "expected red tint, got {red_tint:?}");
+
+        // Switch tracks with Lyrics closed and Liquid Glass disabled.
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:school-days".into(),
+            art_small_url: Some(blue_url),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        for step in 60..140 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(1.0 + step as f64 / 30.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = crate::ui::liquid_glass::sync_album_colors(&mut app, ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let blue_tint = crate::ui::advanced_lyrics::primary_album_tint(&app);
+        assert!(
+            blue_tint.b() > blue_tint.r() + 40 && blue_tint.b() > blue_tint.g() + 20,
+            "expected vibrant sapphire blue tint after track switch, got {blue_tint:?}"
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn toggle_liquid_glass_action_flips_enabled_and_preserves_animation() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        app.exp_prefs.liquid_glass.enabled = false;
+        app.exp_prefs.liquid_glass.animated_background = false;
+
+        app.apply(Action::ToggleLiquidGlass, &ctx);
+        assert!(app.exp_prefs.liquid_glass.enabled);
+        assert!(app.exp_prefs.liquid_glass.animated_background);
+
+        app.apply(Action::ToggleLiquidGlass, &ctx);
+        assert!(!app.exp_prefs.liquid_glass.enabled);
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn sleep_timer_waits_while_a_track_is_loading_after_its_deadline() {
         let now = Instant::now();
         let end = now - Duration::from_secs(1);
@@ -23308,6 +23417,7 @@ mod tests {
         // The list can arrive after the header: the page takes the flag
         // then, and a flag Spotify already gave stays.
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(crate::api::models::Page {
@@ -23401,6 +23511,7 @@ mod tests {
             })
         };
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: listed(),
@@ -23446,6 +23557,7 @@ mod tests {
         app.load_playlists();
         app.playlist_headers_requested.clear();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: listed(),
@@ -23642,6 +23754,7 @@ mod tests {
         app.load_playlists();
         let old = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: old,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
@@ -23657,6 +23770,7 @@ mod tests {
         let new = app.library.playlists_generation;
         assert_ne!(new, old, "a reload is a new load");
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation: old,
             result: Ok(playlist_page(&["c"], 2, 3)),
@@ -23669,6 +23783,7 @@ mod tests {
         assert_eq!(app.library.playlists_next, None, "and asks for nothing");
 
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: new,
             result: Ok(playlist_page(&["new", "a"], 0, 4)),
@@ -23679,6 +23794,7 @@ mod tests {
             "the reloaded list replaces it only once whole"
         );
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation: new,
             result: Ok(playlist_page(&["b", "c"], 2, 4)),
@@ -23687,6 +23803,7 @@ mod tests {
         assert_eq!(listed_playlists(&app), whole);
         // Another answer for a page already taken adds nothing.
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation: new,
             result: Ok(playlist_page(&["b", "c"], 2, 4)),
@@ -23706,6 +23823,7 @@ mod tests {
         app.load_playlists();
         let old = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: old,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
@@ -23718,6 +23836,7 @@ mod tests {
         });
         let new = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: new,
             result: Ok(playlist_page(&["new", "a"], 0, 4)),
@@ -23729,6 +23848,7 @@ mod tests {
         );
 
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation: old,
             result: Ok(playlist_page(&["c"], 2, 3)),
@@ -23745,6 +23865,7 @@ mod tests {
         );
 
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation: new,
             result: Ok(playlist_page(&["b", "c"], 2, 4)),
@@ -23765,17 +23886,20 @@ mod tests {
         app.load_playlists();
         let generation = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
         });
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation,
             result: Err(crate::api::ApiError::RateLimited),
         });
         assert_eq!(app.library.playlists_asked, None);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation,
             result: Ok(playlist_page(&["c"], 2, 3)),
@@ -23797,6 +23921,7 @@ mod tests {
         app.load_playlists();
         assert_ne!(app.library.playlists_generation, old);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: old,
             result: Ok(playlist_page(&["theirs"], 0, 1)),
@@ -23890,6 +24015,7 @@ mod tests {
 
         let generation = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
@@ -23897,6 +24023,7 @@ mod tests {
         assert_eq!(listed_playlists(&app), playlist_ids(&["x", "y"]));
         assert!(stored_playlists(&app).is_empty(), "nothing whole to save");
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation,
             result: Ok(playlist_page(&["c"], 2, 3)),
@@ -23918,6 +24045,7 @@ mod tests {
         let mut app = listener_app();
         app.load_playlists();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a"], 0, 1)),
@@ -23934,6 +24062,7 @@ mod tests {
         let mut app = listener_app();
         app.load_playlists();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Err(crate::api::ApiError::RateLimited),
@@ -23946,6 +24075,7 @@ mod tests {
         app.load_playlists();
         assert_eq!(app.library.playlists_retry_at, None);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Err(crate::api::ApiError::Network("offline".into())),
@@ -23956,6 +24086,7 @@ mod tests {
 
         app.load_playlists();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Err(crate::api::ApiError::Status {
@@ -23988,6 +24119,7 @@ mod tests {
         assert_eq!(listed_playlists(&app), playlist_ids(&["n", "b"]));
 
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: before,
             result: Ok(playlist_page(&["a", "b"], 0, 2)),
@@ -24005,6 +24137,7 @@ mod tests {
             result: Ok(()),
         });
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["n", "b"], 0, 2)),
@@ -24029,6 +24162,7 @@ mod tests {
         app.receive_account_caches("alice", 7, cached_playlists(&["x"]), None);
         app.load_playlists();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Err(crate::api::ApiError::Network("offline".into())),
@@ -24079,6 +24213,7 @@ mod tests {
         assert_eq!(listed_playlists(&app), playlist_ids(&["a"]));
 
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: reread,
             result: Ok(crate::api::models::Page::whole(
@@ -24092,6 +24227,7 @@ mod tests {
         assert_eq!(shown.owner_name(), "Bob");
         assert_eq!(shown.images, cached[0].images);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: waiting,
             result: Ok(playlist_page(&["a"], 0, 1)),
@@ -24131,6 +24267,7 @@ mod tests {
         app.load_playlists();
         let before_session = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: before_session,
             result: Ok(crate::api::models::Page::whole(
@@ -24152,6 +24289,7 @@ mod tests {
         spotify_owned(&mut page, "daily");
         spotify_owned(&mut page, "radar");
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: true,
             offset: 0,
             generation: over_session,
             result: Ok(crate::api::models::Page::whole(page)),
@@ -24166,6 +24304,49 @@ mod tests {
         assert_eq!(
             app.library.playlists_generation, over_session,
             "a list read over the session is not read again"
+        );
+    }
+
+    #[test]
+    fn a_web_api_fallback_never_wipes_spotify_owned_playlists_even_when_local_ready() {
+        let mut app = listener_app();
+        app.local_ready = true;
+        app.network_reachable = true;
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        let mut cached = cached_playlists(&["mine", "dj", "blend", "top2026"]).unwrap();
+        for p in &mut cached {
+            if p.id != "mine" {
+                p.owner.id = Some("spotify".into());
+            }
+        }
+        app.receive_account_caches("alice", 7, Some(cached), None);
+
+        app.load_playlists();
+        let fallback_gen = app.library.playlists_generation;
+        app.handle_api(ApiResponse::MyPlaylists {
+            offset: 0,
+            generation: fallback_gen,
+            from_session: false,
+            result: Ok(crate::api::models::Page::whole(
+                playlist_page(&["mine"], 0, 1).items,
+            )),
+        });
+        assert_eq!(
+            listed_playlists(&app),
+            playlist_ids(&["mine", "dj", "blend", "top2026"]),
+            "Web API fallback must preserve Spotify-owned playlists (DJ, Blends, Top Songs)"
+        );
+        assert!(
+            !app.library.playlists_over_session,
+            "playlists_over_session must remain false after Web API fallback"
+        );
+
+        app.reread_playlists_over_session();
+        assert_ne!(
+            app.library.playlists_generation, fallback_gen,
+            "a fallback list must remain eligible to be reread over the session"
         );
     }
 
@@ -24478,6 +24659,7 @@ mod tests {
         assert!(app.library.playlists_edits.is_empty());
         app.load_playlists();
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a", "b"], 0, 2)),
@@ -25275,6 +25457,7 @@ mod tests {
         app.load_playlists();
         app.handle_backend_events(vec![Event::NetworkStatus(false)]);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
@@ -25299,6 +25482,7 @@ mod tests {
         app.load_playlists();
         app.handle_backend_events(vec![Event::NetworkStatus(false)]);
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
@@ -25318,6 +25502,7 @@ mod tests {
             "the pages shown stay while the list is read again"
         );
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a", "b", "c"], 0, 3)),
@@ -25378,11 +25563,13 @@ mod tests {
         app.load_playlists();
         let generation = app.library.playlists_generation;
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation,
             result: Ok(playlist_page(&["a", "b"], 0, 3)),
         });
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 2,
             generation,
             result: Err(crate::api::ApiError::Status {
@@ -25507,6 +25694,7 @@ mod tests {
         app.library.playlists_loading_since = a_while_ago();
         assert_eq!(app.background_activity(), Some(BackgroundActivity::Library));
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(playlist_page(&["a"], 0, 1)),
@@ -25601,6 +25789,7 @@ mod tests {
         // then, and a name Spotify already gave stays.
         app.handle_api(header("pl2", owned_by("other", Some("Molly"))));
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(crate::api::models::Page {
@@ -25842,6 +26031,7 @@ mod tests {
         // The list can arrive after the header: the page takes the cover
         // then, and one the header carried stays.
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(crate::api::models::Page {
@@ -26116,6 +26306,7 @@ mod tests {
             }),
         });
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(ApiPage {
@@ -31977,6 +32168,7 @@ mod tests {
         );
         assert!(app.uploaded_covers.contains_key("pl1"));
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(crate::api::models::Page {
@@ -32074,6 +32266,7 @@ mod tests {
             });
         }
         app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
             offset: 0,
             generation: app.library.playlists_generation,
             result: Ok(crate::api::models::Page {
@@ -32170,6 +32363,7 @@ mod tests {
             for url in ["old", "confirmed", "changed-elsewhere"] {
                 if confirm_from_library {
                     app.handle_api(ApiResponse::MyPlaylists {
+            from_session: false,
                         offset: 0,
                         generation: app.library.playlists_generation,
                         result: Ok(crate::api::models::Page {

@@ -22,6 +22,10 @@ use crate::ui::liquid_shader::{self, FluidShaderParams};
 /// Shared crossfade duration matching the player bar tint transition.
 const TRACK_TINT_FADE_SECONDS: f32 = 0.45;
 const TRACK_TINT_SESSION_ID: &str = "ui-track-tint-session";
+const ALBUM_COLORS_SYNC_PASS_ID: &str = "ui-album-colors-sync-pass";
+/// Scales user transparency so translucent glass panels cleanly reveal the
+/// animated album-art fluid backdrop while preserving crisp readability.
+const GLASS_PANEL_ALPHA_SCALE: f32 = 0.78;
 
 /// Returns whether the experimental Liquid Glass theme is currently active.
 #[inline]
@@ -136,53 +140,128 @@ pub fn effective_palette_from_base(
         Palette::light()
     };
 
-    let fill_alpha = (lg.transparency.clamp(0.35, 0.92) * 255.0).round() as u8;
+    let raw_alpha = lg.transparency.clamp(0.35, 0.92);
+    let fill_alpha = (raw_alpha * GLASS_PANEL_ALPHA_SCALE * 255.0).round() as u8;
     if lg.is_oled() {
-        p.window = Color32::from_rgba_unmultiplied(0, 0, 0, fill_alpha.max(210));
-        p.panel = Color32::from_rgba_unmultiplied(5, 7, 11, fill_alpha.max(200));
-        p.surface = Color32::from_rgba_unmultiplied(14, 18, 26, (fill_alpha + 28).min(242));
-        p.surface_hover = Color32::from_rgba_unmultiplied(24, 30, 42, 246);
-        p.surface_active = Color32::from_rgba_unmultiplied(36, 44, 62, 250);
-        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 34);
-        p.overlay = Color32::from_rgba_unmultiplied(8, 10, 16, 246);
+        p.window = Color32::from_rgba_unmultiplied(0, 0, 0, fill_alpha.max(190));
+        p.panel = Color32::from_rgba_unmultiplied(5, 7, 11, fill_alpha.max(175));
+        p.surface = Color32::from_rgba_unmultiplied(14, 18, 26, (fill_alpha + 36).min(238));
+        p.surface_hover = Color32::from_rgba_unmultiplied(24, 30, 42, 244);
+        p.surface_active = Color32::from_rgba_unmultiplied(36, 44, 62, 248);
+        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 36);
+        p.overlay = Color32::from_rgba_unmultiplied(8, 10, 16, 244);
     } else if dark {
-        p.window = Color32::from_rgba_unmultiplied(14, 18, 26, fill_alpha.saturating_sub(18));
+        p.window = Color32::from_rgba_unmultiplied(14, 18, 26, fill_alpha.saturating_sub(14));
         p.panel = Color32::from_rgba_unmultiplied(18, 23, 33, fill_alpha);
-        p.surface = Color32::from_rgba_unmultiplied(32, 40, 54, (fill_alpha + 24).min(235));
-        p.surface_hover = Color32::from_rgba_unmultiplied(46, 56, 74, (fill_alpha + 34).min(245));
-        p.surface_active = Color32::from_rgba_unmultiplied(58, 70, 92, 245);
-        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 42);
-        p.overlay = Color32::from_rgba_unmultiplied(20, 25, 36, 238);
+        p.surface = Color32::from_rgba_unmultiplied(32, 40, 54, (fill_alpha + 34).min(228));
+        p.surface_hover = Color32::from_rgba_unmultiplied(46, 56, 74, (fill_alpha + 48).min(242));
+        p.surface_active = Color32::from_rgba_unmultiplied(58, 70, 92, 244);
+        p.outline = Color32::from_rgba_unmultiplied(255, 255, 255, 44);
+        p.overlay = Color32::from_rgba_unmultiplied(20, 25, 36, 236);
     } else {
-        p.window = Color32::from_rgba_unmultiplied(246, 249, 254, fill_alpha.saturating_sub(14));
+        p.window = Color32::from_rgba_unmultiplied(246, 249, 254, fill_alpha.saturating_sub(10));
         p.panel = Color32::from_rgba_unmultiplied(252, 253, 255, fill_alpha);
-        p.surface = Color32::from_rgba_unmultiplied(255, 255, 255, (fill_alpha + 26).min(245));
-        p.surface_hover = Color32::from_rgba_unmultiplied(238, 243, 250, 245);
+        p.surface = Color32::from_rgba_unmultiplied(255, 255, 255, (fill_alpha + 38).min(240));
+        p.surface_hover = Color32::from_rgba_unmultiplied(238, 243, 250, 244);
         p.surface_active = Color32::from_rgba_unmultiplied(224, 232, 244, 248);
-        p.outline = Color32::from_rgba_unmultiplied(15, 23, 42, 30);
-        p.overlay = Color32::from_rgba_unmultiplied(252, 253, 255, 242);
+        p.outline = Color32::from_rgba_unmultiplied(15, 23, 42, 32);
+        p.overlay = Color32::from_rgba_unmultiplied(252, 253, 255, 240);
     }
     p
 }
 
-/// Paints the full-window GPU Liquid Glass animated backdrop onto the root `Ui`'s
-/// painter before panels are drawn so every translucent panel renders cleanly on top.
-/// Automatically halts animations when paused, minimized, or occluded.
-pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
-    if !app.exp_prefs.liquid_glass.enabled {
-        if !(app.show_lyrics_panel && app.exp_prefs.lyrics.enabled) {
-            app.frame_pacer.idle();
-        }
-        return;
+/// Synchronizes `app.album_colors` once per egui pass regardless of whether
+/// Liquid Glass is enabled or the Lyrics side panel is open.
+///
+/// Triggers async artwork palette extraction immediately on track changes so
+/// the main UI, side panels, player bar, and lyrics panel always share one
+/// unified vibrant album color without stalling on the previous track.
+/// Returns `true` when colors are still crossfading toward the target.
+pub fn sync_album_colors(app: &mut App, ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    if let Some((stamped_pass, moving)) =
+        ctx.data(|d| d.get_temp::<(u64, bool)>(egui::Id::unique(ALBUM_COLORS_SYNC_PASS_ID)))
+        && stamped_pass == pass
+    {
+        return moving;
     }
-    let ctx = ui.ctx();
-    if !window_is_visible(app, ctx) {
-        app.frame_pacer.idle();
-        return;
-    }
-    let lg = app.exp_prefs.liquid_glass.clone();
-    let dark = lg.is_dark(app.palette.dark);
 
+    let lg_on = app.exp_prefs.liquid_glass.enabled;
+    let sync_track = app.exp_prefs.liquid_glass.sync_ui_colors_with_track;
+    let lyrics_visible = app.exp_prefs.lyrics.enabled
+        && (app.show_lyrics_panel || app.lyrics_fullscreen.is_some());
+    if !(lg_on || sync_track || lyrics_visible) {
+        return false;
+    }
+
+    let dark = if lyrics_visible && !lg_on {
+        true
+    } else {
+        app.exp_prefs.liquid_glass.is_dark(app.palette.dark)
+    };
+    let need_art = sync_track || lyrics_visible || (lg_on && app.exp_prefs.liquid_glass.dynamic_album_colors);
+    let lg_anim = lg_on && app.exp_prefs.liquid_glass.animated_background;
+    let lyrics_anim = lyrics_visible && app.exp_prefs.lyrics.animated_background;
+    let (moving, animate_motion) = step_album_colors(app, ctx, dark, need_art, lg_anim || lyrics_anim);
+
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(ALBUM_COLORS_SYNC_PASS_ID),
+            (pass, moving),
+        );
+    });
+
+    let visible = window_is_visible(app, ctx);
+    let reduced = crate::motion::reduced(ctx);
+    if visible && !reduced && (animate_motion || moving) {
+        let fps = if app.exp_prefs.lyrics.low_power {
+            30
+        } else if lyrics_visible {
+            app.exp_prefs.lyrics.effective_fps()
+        } else {
+            app.exp_prefs.lyrics.fps_cap.min(60)
+        };
+        let screen_hz = app.screen_hz;
+        app.frame_pacer.request_frame(ctx, fps, screen_hz);
+    } else if !lyrics_visible {
+        app.frame_pacer.idle();
+    }
+    moving
+}
+
+/// Fallback sync entry point for `advanced_lyrics::prepare_playback_and_colors`:
+/// reuses this pass's `sync_album_colors` result when `ui::show` already ran,
+/// and steps directly in standalone unit tests.
+pub(crate) fn sync_album_colors_if_needed(
+    app: &mut App,
+    ctx: &egui::Context,
+    dark: bool,
+) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    if let Some((stamped_pass, moving)) =
+        ctx.data(|d| d.get_temp::<(u64, bool)>(egui::Id::unique(ALBUM_COLORS_SYNC_PASS_ID)))
+        && stamped_pass == pass
+    {
+        return moving;
+    }
+    let animate = app.exp_prefs.lyrics.animated_background;
+    let (moving, _) = step_album_colors(app, ctx, dark, true, animate);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(ALBUM_COLORS_SYNC_PASS_ID),
+            (pass, moving),
+        );
+    });
+    moving
+}
+
+fn step_album_colors(
+    app: &mut App,
+    ctx: &egui::Context,
+    dark: bool,
+    fetch_art: bool,
+    allow_motion: bool,
+) -> (bool, bool) {
     let (art_key, playing) = match app.now_playing() {
         Some(now) => (
             now.art_small
@@ -193,13 +272,14 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
         ),
         None => (String::new(), false),
     };
-
-    let extracted = if lg.dynamic_album_colors {
+    let extracted = if fetch_art {
         app.playing_art_colors()
     } else {
         None
     };
-    let accent = lg
+    let accent = app
+        .exp_prefs
+        .liquid_glass
         .imported_palette
         .map(|p| p.accent)
         .unwrap_or(app.palette.accent);
@@ -208,12 +288,30 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
 
     let visible = window_is_visible(app, ctx);
     let reduced = crate::motion::reduced(ctx);
-    let animate = visible && playing && !reduced && lg.animated_background;
-    let colors_moving = app.album_colors.step(
+    let animate_motion = visible && playing && !reduced && allow_motion;
+    let moving = app.album_colors.step(
         ctx.input(|i| i.time),
-        animate,
+        animate_motion,
         app.exp_prefs.lyrics.low_power,
     );
+    (moving, animate_motion)
+}
+
+/// Paints the full-window GPU Liquid Glass animated backdrop onto the root `Ui`'s
+/// painter before panels are drawn so every translucent panel renders cleanly on top.
+/// Automatically halts animations when paused, minimized, or occluded.
+pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
+    if !app.exp_prefs.liquid_glass.enabled {
+        return;
+    }
+    let ctx = ui.ctx();
+    if !window_is_visible(app, ctx) {
+        app.frame_pacer.idle();
+        return;
+    }
+    let _ = sync_album_colors(app, ctx);
+    let lg = app.exp_prefs.liquid_glass.clone();
+    let dark = lg.is_dark(app.palette.dark);
 
     let rect = ctx.viewport_rect();
     liquid_shader::paint_fluid_backdrop(
@@ -234,27 +332,12 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
             } else if app.exp_prefs.lyrics.low_power {
                 0.35
             } else {
-                0.70
+                0.72
             },
-            brightness: if dark { 0.86 } else { 0.96 },
+            brightness: if dark { 0.88 } else { 0.96 },
             frost: lg.blur_strength,
         },
     );
-
-    if visible && !reduced && (animate || colors_moving) {
-        let sidebar_adv_lyrics = app.show_lyrics_panel && app.exp_prefs.lyrics.enabled;
-        let fps = if app.exp_prefs.lyrics.low_power {
-            30
-        } else if sidebar_adv_lyrics {
-            app.exp_prefs.lyrics.effective_fps()
-        } else {
-            app.exp_prefs.lyrics.fps_cap.min(60)
-        };
-        let screen_hz = app.screen_hz;
-        app.frame_pacer.request_frame(ctx, fps, screen_hz);
-    } else if !(app.show_lyrics_panel && app.exp_prefs.lyrics.enabled) {
-        app.frame_pacer.idle();
-    }
 }
 
 /// Paints a Liquid Glass rounded surface behind an `egui` panel rect when enabled.
@@ -268,13 +351,18 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
     let tint = lg
         .dynamic_album_colors
         .then(|| crate::ui::advanced_lyrics::primary_album_tint(app));
+    let effective_alpha = if oled {
+        lg.transparency
+    } else {
+        (lg.transparency.clamp(0.35, 0.92) * GLASS_PANEL_ALPHA_SCALE).clamp(0.32, 0.78)
+    };
     liquid_shader::paint_glass_surface_ex(
         ui.painter(),
         rect,
         lg.corner_radius,
         dark,
         oled,
-        lg.transparency,
+        effective_alpha,
         lg.refraction_highlights,
         tint,
     );

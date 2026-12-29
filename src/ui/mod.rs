@@ -89,6 +89,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    liquid_glass::sync_album_colors(app, ctx);
     if app.lyrics_fullscreen.is_none() {
         liquid_glass::paint_window_backdrop(app, ui);
     }
@@ -293,7 +294,7 @@ where
     }
 }
 
-fn page_tint(app: &mut App) -> Option<Color32> {
+fn page_tint(app: &mut App, ctx: &egui::Context) -> Option<Color32> {
     let page = app.page().clone();
     let image = match &page {
         Page::Playlist(id) => app
@@ -340,14 +341,16 @@ fn page_tint(app: &mut App) -> Option<Color32> {
     match image {
         Some(url) => app
             .tint_for(Some(&url))
-            .or_else(|| sync_track.then(|| app.now_playing_tint()).flatten()),
-        None => sync_track.then(|| app.now_playing_tint()).flatten(),
+            .or_else(|| sync_track.then(|| liquid_glass::active_track_tint(app, ctx)).flatten()),
+        None => sync_track
+            .then(|| liquid_glass::active_track_tint(app, ctx))
+            .flatten(),
     }
 }
 
 fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let tint = page_tint(app);
+    let tint = page_tint(app, ui.ctx());
     let glass = liquid_glass::is_enabled(app);
     let track_tint = (!glass)
         .then(|| liquid_glass::active_track_tint(app, ui.ctx()))

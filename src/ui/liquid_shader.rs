@@ -139,6 +139,40 @@ impl AlbumColorAnimator {
     }
 }
 
+/// Selects the most expressive chromatic color from the leading three buckets
+/// of [`AlbumColorAnimator`] so saturated focal hues (for example a bright blue
+/// subject on a dark greyish-olive background) beat muddy low-saturation tones.
+pub fn select_vibrant_album_rgb(colors: &[[f32; 3]; 4]) -> [f32; 3] {
+    let mut best_idx = 0usize;
+    let mut best_score = f32::NEG_INFINITY;
+    for (idx, &rgb) in colors[..3].iter().enumerate() {
+        let hsv = egui::ecolor::Hsva::from_rgb([
+            rgb[0].clamp(0.0, 1.0),
+            rgb[1].clamp(0.0, 1.0),
+            rgb[2].clamp(0.0, 1.0),
+        ]);
+        let s = hsv.s.clamp(0.0, 1.0);
+        let v = hsv.v.clamp(0.0, 1.0);
+        let mut score = s * (0.45 + 0.55 * v);
+        // Penalize dull muddy olive/brown hues so a genuinely vibrant secondary hue wins.
+        let hue_deg = hsv.h * 360.0;
+        if (28.0..=88.0).contains(&hue_deg) && s < 0.45 {
+            score *= 0.60;
+        }
+        // Gentle tie-breaker favoring index 0 when saturations are close.
+        score += match idx {
+            0 => 0.08,
+            1 => 0.03,
+            _ => 0.0,
+        };
+        if score > best_score {
+            best_score = score;
+            best_idx = idx;
+        }
+    }
+    colors[best_idx]
+}
+
 /// Converts a normalized RGB triplet `[0.0, 1.0]` from [`AlbumColorAnimator`]
 /// into a vibrant, readable tint color while preserving its dominant hue.
 pub fn rgb_to_vibrant_tint(rgb: [f32; 3], dark: bool) -> Color32 {
@@ -146,14 +180,28 @@ pub fn rgb_to_vibrant_tint(rgb: [f32; 3], dark: bool) -> Color32 {
     let g = rgb[1].clamp(0.0, 1.0);
     let b = rgb[2].clamp(0.0, 1.0);
     let mut hsv = egui::ecolor::Hsva::from_rgb([r, g, b]);
-    if hsv.s > 0.08 {
+    if hsv.s >= 0.28 {
         hsv.s = hsv.s.clamp(0.45, 0.88);
-    }
-    hsv.v = if dark {
-        hsv.v.clamp(0.68, 0.96)
+        hsv.v = if dark {
+            hsv.v.clamp(0.68, 0.96)
+        } else {
+            hsv.v.clamp(0.45, 0.80)
+        };
+    } else if hsv.s > 0.08 {
+        // Keep muted/neutral tones restrained instead of turning grey-olive muddy brown.
+        hsv.s = hsv.s.min(0.26);
+        hsv.v = if dark {
+            hsv.v.clamp(0.48, 0.72)
+        } else {
+            hsv.v.clamp(0.42, 0.72)
+        };
     } else {
-        hsv.v.clamp(0.45, 0.80)
-    };
+        hsv.v = if dark {
+            hsv.v.clamp(0.48, 0.72)
+        } else {
+            hsv.v.clamp(0.45, 0.72)
+        };
+    }
     hsv.a = 1.0;
     Color32::from(hsv)
 }
@@ -704,5 +752,30 @@ mod tests {
                 "paint_glass_surface_ex must not emit straight horizontal Shape::LineSegment"
             );
         }
+    }
+
+    #[test]
+    fn select_vibrant_album_rgb_prefers_sapphire_blue_over_olive_grey() {
+        // Reproduces covers like "School Days (From Persona)":
+        // dominant dark greyish-olive background in bucket 0, bright sapphire blue in bucket 1.
+        let colors = [
+            [0.28, 0.29, 0.23], // dull olive-grey
+            [0.09, 0.36, 0.84], // sapphire blue
+            [0.22, 0.23, 0.20], // dark grey
+            [0.06, 0.07, 0.09],
+        ];
+        assert_eq!(select_vibrant_album_rgb(&colors), colors[1]);
+
+        // When bucket 0 is already saturated, the gentle tie-breaker keeps bucket 0.
+        let already_vibrant = [
+            [0.82, 0.18, 0.20], // strong red
+            [0.18, 0.22, 0.84], // comparable blue
+            [0.12, 0.14, 0.18],
+            [0.05, 0.06, 0.08],
+        ];
+        assert_eq!(
+            select_vibrant_album_rgb(&already_vibrant),
+            already_vibrant[0]
+        );
     }
 }

@@ -1294,6 +1294,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "Sync interface colors with playing track",
             "Harmonize the sidebar, top bar, central view, side panels, and player bar with the playing cover.",
         ),
+        RowText::new(
+            "Liquid Glass (animated backdrop)",
+            "Fill the entire window with the animated album-art Liquid shader and translucent glass panels, matching the Lyrics panel.",
+        ),
     ];
     for index in [8, 9, 10] {
         appearance_rows[index].available &= visualizers;
@@ -1457,6 +1461,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.exp_prefs.liquid_glass.sync_ui_colors_with_track = sync_ui;
                         app.save_experimental_prefs();
                     }
+                },
+            );
+            let customize_label = "Customize…";
+            let lg_controls_width =
+                theme::soft_button_width(ui, customize_label) + 8.0 + 44.0;
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &appearance,
+                &appearance_rows[14],
+                lg_controls_width,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if theme::soft_button(ui, &palette, None, customize_label, false).clicked()
+                        {
+                            app.actions
+                                .push(Action::ShowDialog(crate::model::Dialog::LiquidGlass));
+                        }
+                        let mut lg_on = app.exp_prefs.liquid_glass.enabled;
+                        if widgets::switch(
+                            ui,
+                            &palette,
+                            "Liquid Glass (animated backdrop)",
+                            &mut lg_on,
+                        )
+                        .changed()
+                        {
+                            app.actions.push(Action::ToggleLiquidGlass);
+                        }
+                    });
                 },
             );
             {

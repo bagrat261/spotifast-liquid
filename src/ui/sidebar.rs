@@ -613,7 +613,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .frame(frame);
     let response = panel.show(ui, |ui| {
         if glass {
-            let card = ui.max_rect().expand2(vec2(10.0, 6.0));
+            let card = Rect::from_min_max(
+                pos2(
+                    ui.max_rect().left() - 12.0,
+                    ui.max_rect().top() - f32::from(top),
+                ),
+                pos2(
+                    ui.max_rect().right() + 8.0,
+                    ui.max_rect().bottom() + if expanded_art { 0.0 } else { 8.0 },
+                ),
+            );
             super::liquid_glass::paint_panel_chrome(app, ui, card);
         } else if let Some(tint) = track_tint {
             let full = Rect::from_min_max(

@@ -132,7 +132,8 @@ pub(crate) fn primary_album_tint_from(
     fallback_accent: Color32,
 ) -> Color32 {
     if album_colors.has_extracted() {
-        liquid_shader::rgb_to_vibrant_tint(album_colors.colors()[0], true)
+        let vibrant = liquid_shader::select_vibrant_album_rgb(&album_colors.colors());
+        liquid_shader::rgb_to_vibrant_tint(vibrant, true)
     } else if let Some(tint) = now_playing_tint {
         tint
     } else {
@@ -141,8 +142,9 @@ pub(crate) fn primary_album_tint_from(
 }
 
 /// Derives the active track's smoothly interpolated dominant album tint color
-/// from `app.album_colors.colors()[0]`, falling back to `app.now_playing_tint()`
-/// and then `app.palette.accent` only when no track art colors are loaded.
+/// using the most expressive chromatic bucket of `app.album_colors`, falling back
+/// to `app.now_playing_tint()` and then `app.palette.accent` only when no track
+/// art colors are loaded.
 pub fn primary_album_tint(app: &App) -> Color32 {
     primary_album_tint_from(&app.album_colors, app.now_playing_tint(), app.palette.accent)
 }
@@ -165,34 +167,22 @@ pub(crate) fn clamp_volume_percent(value: f32) -> u8 {
 /// Syncs `app.lyrics_clock` and dynamic album-art color target for the current frame.
 fn prepare_playback_and_colors(app: &mut App, ctx: &egui::Context, dark: bool) -> (u32, bool, bool) {
     let now_inst = Instant::now();
-    let (uri, pos_ms, dur_ms, playing, art_key) = match app.now_playing() {
+    let (uri, pos_ms, dur_ms, playing) = match app.now_playing() {
         Some(now) => (
             now.uri.clone(),
             now.position_ms,
             now.duration_ms,
             now.playing,
-            now.art_small
-                .clone()
-                .or(now.art_url.clone())
-                .unwrap_or_else(|| now.uri.clone()),
         ),
-        None => (String::new(), 0, 0, false, String::new()),
+        None => (String::new(), 0, 0, false),
     };
 
     app.lyrics_clock.sync(&uri, pos_ms, dur_ms, playing, now_inst);
     let interp_pos = app.lyrics_clock.position_at(now_inst);
 
-    // Pull extracted album colors from Spotifast's existing art palette cache.
-    let extracted = app.playing_art_colors();
-    app.album_colors
-        .set_target_palette(&art_key, extracted.as_deref(), app.palette.accent, dark);
-
-    let visible = window_is_visible(app, ctx);
-    let reduced = crate::motion::reduced(ctx);
-    let animate_bg = visible && playing && !reduced && app.exp_prefs.lyrics.animated_background;
-    let colors_moving = app
-        .album_colors
-        .step(ctx.input(|i| i.time), animate_bg, app.exp_prefs.lyrics.low_power);
+    // Reuse the once-per-frame sync from `ui::show` so `album_colors.step` never
+    // runs twice in one frame; still sync directly in standalone unit tests.
+    let colors_moving = crate::ui::liquid_glass::sync_album_colors_if_needed(app, ctx, dark);
 
     (interp_pos, playing, colors_moving)
 }
@@ -220,17 +210,28 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     } else {
         theme::Palette::dark().window
     };
+    let panel_frame = if glass_on {
+        Frame::new()
+            .fill(panel_fill)
+            .outer_margin(Margin {
+                left: 4,
+                right: 8,
+                top: 8,
+                bottom: 6,
+            })
+            .inner_margin(Margin::symmetric(14, 12))
+    } else {
+        Frame::new()
+            .fill(panel_fill)
+            .inner_margin(Margin::symmetric(14, 12))
+    };
 
     let panel = egui::Panel::right("lyrics-panel")
         .resizable(true)
         .default_size(desired)
         .size_range(fit.range.clone())
         .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(panel_fill)
-                .inner_margin(Margin::symmetric(14, 12)),
-        );
+        .frame(panel_frame);
 
     let response = panel.show(ui, |ui| {
         let rect = ui.max_rect().expand2(vec2(14.0, 12.0));
@@ -243,8 +244,37 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         }
         let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
 
-        // Background: GPU fluid album-art shader or frosted dark glass surface
-        if prefs.animated_background {
+        // Background: when full-window Liquid Glass is active, blend seamlessly
+        // over the shared animated backdrop with frosted glass chrome and a soft
+        // contrast scrim instead of drawing a second mismatched shader seam.
+        if glass_on {
+            let lg = &app.exp_prefs.liquid_glass;
+            let painter = ui.painter().with_clip_rect(rect);
+            let dark_glass = lg.is_dark(app.palette.dark);
+            let effective_alpha = if lg.is_oled() {
+                lg.transparency.max(0.68)
+            } else {
+                (lg.transparency.clamp(0.35, 0.92) * 0.72).clamp(0.32, 0.70)
+            };
+            liquid_shader::paint_glass_surface_ex(
+                &painter,
+                rect,
+                lg.corner_radius,
+                true,
+                lg.is_oled(),
+                effective_alpha,
+                lg.refraction_highlights,
+                Some(primary_album_tint(app)),
+            );
+            if !dark_glass {
+                // Keep white karaoke text legible over the Light Liquid Glass backdrop.
+                painter.rect_filled(
+                    rect,
+                    CornerRadius::same(lg.corner_radius.round().clamp(0.0, 32.0) as u8),
+                    Color32::from_rgba_unmultiplied(10, 14, 24, 96),
+                );
+            }
+        } else if prefs.animated_background {
             liquid_shader::paint_fluid_backdrop(
                 &ui.painter().with_clip_rect(rect),
                 rect,
@@ -256,16 +286,6 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                     brightness: 0.68,
                     frost: 0.70,
                 },
-            );
-        } else if glass_on {
-            liquid_shader::paint_glass_surface(
-                &ui.painter().with_clip_rect(rect),
-                rect,
-                app.exp_prefs.liquid_glass.corner_radius,
-                true,
-                app.exp_prefs.liquid_glass.transparency,
-                app.exp_prefs.liquid_glass.refraction_highlights,
-                Some(primary_album_tint(app)),
             );
         }
 
@@ -1911,6 +1931,30 @@ mod tests {
         assert!(
             tint.b() > tint.g() && tint.b() > tint.r(),
             "expected blue tint for blue album cover, got {tint:?}"
+        );
+    }
+
+    #[test]
+    fn primary_album_tint_prefers_vibrant_secondary_over_dull_olive() {
+        let mut animator = liquid_shader::AlbumColorAnimator::default();
+        let fallback_green = Color32::from_rgb(0x1E, 0xD7, 0x60);
+        animator.set_target_palette(
+            "track:school-days",
+            Some(&[
+                [72, 74, 58],   // dull greyish-olive background
+                [24, 96, 218],  // bright sapphire-blue focal butterfly
+                [52, 54, 48],   // shadow grey
+            ]),
+            fallback_green,
+            true,
+        );
+        for i in 0..120 {
+            animator.step(i as f64 * (1.0 / 60.0), false, false);
+        }
+        let tint = primary_album_tint_from(&animator, None, fallback_green);
+        assert!(
+            tint.b() > tint.r() + 40 && tint.b() > tint.g() + 20,
+            "expected sapphire blue tint instead of olive-grey, got {tint:?}"
         );
     }
 
