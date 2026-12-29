@@ -169,6 +169,44 @@ begin
   Result := True;
 end;
 
+// Remove the Moscow REG.RU SNI entry (31.31.207.68) from existing user lists on
+// upgrade because Spotify returns HTTP 403 on authenticated Web API /v1/me calls
+// through it, while preserving any custom IPs the user added.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ListPath: String;
+  Lines: TArrayOfString;
+  Kept: TArrayOfString;
+  Index, OutCount: Integer;
+  Trimmed: String;
+  Changed: Boolean;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  ListPath := ExpandConstant('{app}\sni-proxies.txt');
+  if not FileExists(ListPath) then
+    Exit;
+  if not LoadStringsFromFile(ListPath, Lines) then
+    Exit;
+  SetArrayLength(Kept, GetArrayLength(Lines));
+  OutCount := 0;
+  Changed := False;
+  for Index := 0 to GetArrayLength(Lines) - 1 do begin
+    Trimmed := Trim(Lines[Index]);
+    if Trimmed = '31.31.207.68' then begin
+      Changed := True;
+    end else begin
+      Kept[OutCount] := Lines[Index];
+      OutCount := OutCount + 1;
+    end;
+  end;
+  if Changed then begin
+    SetArrayLength(Kept, OutCount);
+    SaveStringsToFile(ListPath, Kept, False);
+    Log('Removed blocked Moscow SNI IP 31.31.207.68 from existing sni-proxies.txt');
+  end;
+end;
+
 // The spotify: scheme key is shared with whatever else opens the links, so
 // uninstalling takes it away only while it still names this program.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

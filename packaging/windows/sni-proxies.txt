@@ -4,7 +4,6 @@
 # TLS certificate verification (rustls + Windows roots) stays enabled.
 # Edit freely in Notepad and run Check-SNI.cmd to test which addresses respond.
 
-31.31.207.68
 31.58.216.201
 143.20.64.192
 217.144.190.216

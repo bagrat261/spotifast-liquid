@@ -486,7 +486,7 @@ mod tests {
             fastframe_update::Prereleases::WhenRunningPrerelease
         );
         assert_eq!(
-            offer("0.19.0-liquid.3", true, Some(VERSION)),
+            offer("0.19.0-liquid.4", true, Some(VERSION)),
             Offer::Automatic
         );
     }
