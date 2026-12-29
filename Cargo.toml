@@ -113,20 +113,12 @@ directories = "6"
 # Windows, Now Playing on macOS. The media keys and those panels send
 # commands back, and closing the window keeps the music playing.
 fastframe-now-playing = { git = "https://github.com/crmne/fastframe", rev = "efeb8a9e03af6c82b6d2220e87515e6b378279dd" }
-# The desktop entry name a Flatpak exports, which the window's app id matches.
-fastframe-desktop = { git = "https://github.com/crmne/fastframe", rev = "efeb8a9e03af6c82b6d2220e87515e6b378279dd" }
 # Reading installed fonts for MilkDrop's overlays, the Winamp playlist's
-# pixel text, and the playlist face. skrifa is the parser epaint already
-# rasterizes with, and the version has to track epaint's or the binary
-# compiles two copies of it; memmap2 keeps the search for the playlist face
-# to the few pages of each font that name it. fastframe-fonts uses both.
+# pixel text, and the playlist face. Must match harfrust's read-fonts version.
 skrifa = "0.44"
 memmap2 = "0.9"
 # Shaping for that pixel text (src/ui/winamp/pixel_text.rs): joining Arabic
-# letters and forming their ligatures before the line is rasterized. It is
-# the shaper epaint draws with, at the version epaint is built against, so
-# the playlist joins letters the way every other view does. Already compiled
-# for epaint and fastframe-emoji, so it adds no code to the build.
+# letters and forming their ligatures before the line is rasterized.
 harfrust = "0.12"
 # bmp is for Winamp skins, whose bitmaps are BMP files; gif is for Windows
 # Media Player skins, which are often drawn as GIFs. webp is for cover
@@ -137,9 +129,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # compiled for reqwest's gzip support, so this adds no code to the build.
 flate2 = "1"
 # Filling glyph outlines with no anti-aliasing for the Winamp playlist's
-# text (src/ui/winamp/pixel_text.rs). Already compiled for the SVG icons
-# through egui_extras and resvg, so this adds no code to the build.
-tiny-skia = "0.11"
+# text (src/ui/winamp/pixel_text.rs). Tracks resvg's tiny-skia 0.12 already
+# in Cargo.lock through egui_extras so this adds no extra copy to the build.
+tiny-skia = "0.12"
 # MilkDrop, as libprojectM reimplements it, for the MilkDrop window
 # (src/milkdrop.rs). Built into the binary, so it stays one file.
 projectm-sys = { version = "1.2.2", default-features = false, features = ["static"], optional = true }
@@ -266,6 +258,8 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The desktop entry name a Flatpak exports, which the window's app id matches.
+fastframe-desktop = { git = "https://github.com/crmne/fastframe", rev = "efeb8a9e03af6c82b6d2220e87515e6b378279dd" }
 # Routes only the owned Soloist player through EQ and visualizers. Already
 # compiled by cpal; the bridge uses native streams, without external commands.
 pipewire = "0.10.1"
@@ -312,7 +306,7 @@ milkdrop = ["dep:projectm-sys", "dep:winit", "dep:glutin", "dep:glutin-winit"]
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 8
 strip = true
 panic = "abort"
 
