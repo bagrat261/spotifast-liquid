@@ -6760,23 +6760,19 @@ impl App {
         (now < mode.controls_until).then_some(mode.controls_until - now)
     }
 
-    /// Everything back as it was, the backdrop included.
+    /// Everything back as it was, keeping the disabled MilkDrop backdrop off.
     fn end_immersive(&mut self) {
         if let Some(mode) = self.immersive.take() {
-            self.milkdrop_backdrop = mode.backdrop_was;
+            let _ = mode.backdrop_was;
+            self.milkdrop_backdrop = false;
         }
     }
 
-    /// Whether the plain MilkDrop window should be open. Not beside a classic
-    /// skin, whose panel has it; not on a trip to full screen from a skin,
-    /// which took it along; and not while MilkDrop is behind the lyrics. One
-    /// child draws at a time, and the window comes back when that ends.
+    /// Whether the plain MilkDrop window should be open. Disabled in Spotifast
+    /// Liquid so Nix/default builds with `feature = "milkdrop"` never spawn it.
     #[cfg(feature = "milkdrop")]
     fn plain_milkdrop_wanted(&self) -> bool {
-        self.settings.milkdrop_open
-            && !self.milkdrop_framed()
-            && !self.skin_return
-            && !self.milkdrop_behind_lyrics()
+        false
     }
 
     /// Whether full screen lyrics want MilkDrop behind them.
@@ -16588,9 +16584,8 @@ impl App {
             self.lyrics_fullscreen_seen = false;
             self.lyrics_line_shown = None;
             if std::mem::take(&mut self.skin_return) {
-                self.milkdrop_backdrop = self.settings.lyrics_milkdrop;
-                self.keep_skin = true;
-                self.actions.push(Action::ToggleWinampWindow);
+                self.milkdrop_backdrop = false;
+                self.keep_skin = false;
             }
         }
     }
@@ -16689,8 +16684,8 @@ impl App {
             // These all ask for a window of their own, so a trip from a skin
             // ends here rather than going back.
             if self.lyrics_fullscreen.is_some() && std::mem::take(&mut self.skin_return) {
-                self.milkdrop_backdrop = self.settings.lyrics_milkdrop;
-                self.keep_skin = matches!(action, Action::ToggleWinampWindow);
+                self.milkdrop_backdrop = false;
+                self.keep_skin = false;
             }
             self.leave_lyrics_fullscreen(ctx);
         }
@@ -18149,10 +18144,15 @@ impl App {
             }
             Action::ToggleWinampWindow => {
                 // Mini-player / Winamp / WMP skin modes are disabled in Spotifast Liquid.
-                self.settings.winamp_window = false;
-                self.settings.milkdrop_open = false;
+                if self.settings.winamp_window || self.settings.milkdrop_open {
+                    self.settings.winamp_window = false;
+                    self.settings.milkdrop_open = false;
+                    self.settings_dirty = true;
+                }
                 self.milkdrop_backdrop = false;
                 self.immersive = None;
+                self.skin_return = false;
+                self.lyrics_after_switch = false;
             }
             Action::SetSkin(name) => {
                 self.settings.skin = name;
@@ -18338,15 +18338,24 @@ impl App {
             }
             Action::ToggleWinampMilkdrop => {
                 // MilkDrop is disabled in Spotifast Liquid.
-                self.settings.milkdrop_open = false;
+                if self.settings.milkdrop_open {
+                    self.settings.milkdrop_open = false;
+                    self.settings_dirty = true;
+                }
                 self.milkdrop_backdrop = false;
                 self.immersive = None;
             }
             Action::MilkdropEffect(_by) => {}
             Action::MilkdropFullscreen => {
-                self.settings.milkdrop_open = false;
+                if self.settings.winamp_window || self.settings.milkdrop_open {
+                    self.settings.winamp_window = false;
+                    self.settings.milkdrop_open = false;
+                    self.settings_dirty = true;
+                }
                 self.milkdrop_backdrop = false;
                 self.immersive = None;
+                self.skin_return = false;
+                self.lyrics_after_switch = false;
             }
             Action::EnterImmersive => {
                 self.immersive = None;
@@ -19510,10 +19519,13 @@ impl App {
 
     /// Final teardown at real quit.
     pub fn shutdown(&mut self) {
-        // Quit on a trip from a skin: the next start opens the mini player,
-        // not the main window the trip borrowed.
-        if std::mem::take(&mut self.skin_return) {
-            self.settings.winamp_window = true;
+        // Mini-player / skin trips are disabled in Spotifast Liquid: never
+        // persist `winamp_window = true` on quit even if a legacy flag was set.
+        self.skin_return = false;
+        self.lyrics_after_switch = false;
+        if self.settings.winamp_window || self.settings.milkdrop_open {
+            self.settings.winamp_window = false;
+            self.settings.milkdrop_open = false;
             self.settings_dirty = true;
         }
         self.discord_rpc.shutdown();
@@ -26239,19 +26251,27 @@ mod tests {
 
         let main_ctx = egui::Context::default();
         app.apply(Action::ToggleWinampWindow, &main_ctx);
+        assert!(
+            !app.settings.winamp_window,
+            "mini player stays disabled in Liquid"
+        );
+        assert!(!app.switch_intent);
         app.attach(&main_ctx);
         app.apply(Action::ToggleWinampWindow, &main_ctx);
+        assert!(!app.settings.winamp_window);
+        assert!(!app.switch_intent);
 
-        let mini_ctx = egui::Context::default();
-        let mut output = mini_ctx.run_ui(Default::default(), |_ui| app.attach(&mini_ctx));
+        let next_ctx = egui::Context::default();
+        let mut output = next_ctx.run_ui(Default::default(), |_ui| app.attach(&next_ctx));
         output.textures_delta.clear();
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
-        assert!(app.settings.winamp_window);
-        assert!(app.settings.winamp_shaded);
-        assert!(commands.contains(&egui::ViewportCommand::Fullscreen(false)));
-        assert!(commands.contains(&egui::ViewportCommand::Maximized(false)));
-        // The position goes to the window's builder before it exists
-        // (entrypoint's native_options), not after it in a command.
+        assert!(!app.settings.winamp_window);
+        assert!(
+            app.settings.winamp_shaded,
+            "saved mini-player preference is preserved"
+        );
+        // The main window opens from native_options, never re-sending an
+        // OuterPosition command after creation, and keeps saved geometry intact.
         assert!(
             !commands
                 .iter()
@@ -34069,9 +34089,10 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// The mini player and full screen buttons end the player bar, and give
-    /// way in that order in a narrow window before the bar crowds Repeat.
-    /// Listening activity sits in the top bar, however narrow the window.
+    /// Full screen lyrics ends the player bar and gives way in a narrow window
+    /// before the bar crowds Repeat; the mini player button stays hidden in
+    /// Spotifast Liquid. Listening activity sits in the top bar, however narrow
+    /// the window.
     #[cfg(feature = "demo")]
     #[test]
     fn the_window_buttons_never_crowd_the_transport() {
@@ -34080,7 +34101,6 @@ mod tests {
         let mut app = test_app("window-buttons-room");
         app.attach(&ctx);
         crate::demo::populate(&mut app);
-        let mut shown_at = None;
         let mut button_at = None;
         for width in (760..=1600).step_by(8) {
             let width = width as f32;
@@ -34109,8 +34129,8 @@ mod tests {
             };
             let repeat = button("Repeat").expect("Repeat");
             let lyrics = button("Lyrics").expect("Lyrics");
-            // The full screen button is the last on the right, keeps clear
-            // of Repeat, and outlasts the mini player's as it narrows.
+            // The full screen button is the last on the right and keeps clear
+            // of Repeat.
             if let Some(full) = button("Full screen lyrics") {
                 button_at.get_or_insert(width);
                 assert!(full.x1 <= f64::from(width), "inside the bar at {width}");
@@ -34119,20 +34139,14 @@ mod tests {
             } else {
                 assert!(button_at.is_none(), "it stays once shown, gone at {width}");
             }
-            if let Some(mini) = button("Mini player") {
-                shown_at.get_or_insert(width);
-                assert!(mini.y0 > 700.0, "in the player bar at {width}");
-                assert!(lyrics.x1 < mini.x0, "right of the rest at {width}");
-                let full = button("Full screen lyrics").expect("full screen outlasts it");
-                assert!(mini.x1 <= full.x0, "before full screen at {width}");
-            } else {
-                assert!(shown_at.is_none(), "it stays once shown, gone at {width}");
-            }
+            assert!(
+                button("Mini player").is_none(),
+                "mini player button stays hidden in Liquid at {width}"
+            );
             let friends = button("Listening activity").expect("Listening activity");
             assert!(friends.y1 < 100.0, "in the top bar at {width}");
         }
         assert!(button_at.is_some_and(|width| width > 760.0 && width <= 840.0));
-        assert!(shown_at.is_some_and(|width| Some(width) > button_at && width <= 920.0));
         app.backend.shutdown();
     }
 
@@ -34681,8 +34695,9 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// With Random on, each switch to the mini player shows a skin other
-    /// than the last one, and choosing a skin turns Random off.
+    /// In Spotifast Liquid, ToggleWinampWindow never opens the mini player or
+    /// rotates skins even when Random is enabled and skins exist on disk, while
+    /// skin settings still update cleanly without activating the mini player.
     #[test]
     fn a_random_skin_changes_each_time_the_mini_player_opens() {
         let ctx = egui::Context::default();
@@ -34694,33 +34709,39 @@ mod tests {
         }
         app.settings.skin = None;
         app.apply(Action::SetRandomSkin(true), &ctx);
+        assert!(app.settings.random_skin);
         app.settings.winamp_window = false;
         app.switch_intent = false;
         app.apply(Action::ToggleWinampWindow, &ctx);
-        assert_eq!(app.settings.skin, None, "nothing to pick from until listed");
+        assert!(!app.settings.winamp_window, "mini player stays disabled");
+        assert!(!app.switch_intent);
+        assert_eq!(app.settings.skin, None, "no skin is rotated");
+
+        // Even once skins on disk are known, ToggleWinampWindow stays a no-op
+        // for the mini player and never rotates the saved skin.
+        app.winamp.refresh_choices(&skins, &ctx);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !app.winamp.choices_known() {
             assert!(Instant::now() < deadline, "the listing never came back");
             app.winamp.poll_choices();
             std::thread::sleep(Duration::from_millis(5));
         }
-        for _ in 0..6 {
-            let before = app.settings.skin.clone();
-            app.settings.winamp_window = false;
-            app.switch_intent = false;
+        for _ in 0..3 {
             app.apply(Action::ToggleWinampWindow, &ctx);
-            assert!(app.settings.winamp_window);
-            assert_ne!(app.settings.skin, before, "never the same twice in a row");
+            assert!(!app.settings.winamp_window);
+            assert!(!app.switch_intent);
+            assert_eq!(app.settings.skin, None);
         }
         app.apply(Action::SetSkin(Some("B.wsz".into())), &ctx);
         assert!(!app.settings.random_skin);
-        app.settings.winamp_window = false;
         app.apply(Action::ToggleWinampWindow, &ctx);
+        assert!(!app.settings.winamp_window);
         assert_eq!(
             app.settings.skin.as_deref(),
             Some("B.wsz"),
-            "a chosen skin stays"
+            "a chosen skin stays preserved in settings"
         );
+        app.backend.shutdown();
     }
 
     /// A change of colours keeps the old ones until the window's picture of
@@ -37098,11 +37119,9 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// Beside a classic skin MilkDrop opens in the frame, and only there;
-    /// full screen hands it to the plain window until that leaves it.
-    /// The way to full screen from a skin: the mini player's window goes,
-    /// the main one comes, the lyrics take the screen with MilkDrop behind
-    /// them, and leaving goes back to the same skin, not to a random pick.
+    /// In Spotifast Liquid, MilkdropFullscreen disables legacy Winamp/MilkDrop
+    /// state without scheduling a skin trip, while normal full screen lyrics
+    /// still enter and exit cleanly in the main window.
     #[test]
     fn full_screen_from_a_skin_goes_there_and_back() {
         let ctx = egui::Context::default();
@@ -37114,37 +37133,56 @@ mod tests {
         app.actions.push(Action::MilkdropFullscreen);
         app.apply_actions(&ctx);
         assert!(!app.settings.winamp_window);
-        assert!(app.skin_return);
-        assert!(app.lyrics_after_switch);
-        assert!(app.settings.milkdrop_open, "still open for the way back");
+        assert!(!app.settings.milkdrop_open);
+        assert!(!app.skin_return);
+        assert!(!app.lyrics_after_switch);
+        assert!(!app.milkdrop_backdrop);
+        assert!(!app.milkdrop_framed());
+        assert!(!app.milkdrop_behind_lyrics());
         assert!(!app.settings.lyrics_milkdrop, "the default is not changed");
 
-        // The new window's first frame.
-        app.switch_intent = false;
-        app.lyrics_after_switch = false;
+        // Regular full screen lyrics still work in the main window without MilkDrop.
         app.actions.push(Action::SetLyricsFullscreen(true));
         app.apply_actions(&ctx);
-        assert!(app.milkdrop_behind_lyrics());
+        assert!(app.lyrics_fullscreen.is_some());
+        assert!(app.show_lyrics_panel);
+        assert!(!app.milkdrop_behind_lyrics());
+        assert!(!app.immersive());
 
         app.actions.push(Action::SetLyricsFullscreen(false));
         app.apply_actions(&ctx);
-        assert!(app.settings.winamp_window, "back in the mini player");
+        assert!(app.lyrics_fullscreen.is_none());
+        assert!(!app.settings.winamp_window, "stays in the main window");
         assert!(!app.skin_return);
         assert_eq!(app.settings.skin.as_deref(), Some("mine"));
-        assert!(!app.milkdrop_backdrop, "and the art is the default again");
+        assert!(!app.milkdrop_backdrop, "MilkDrop backdrop stays off");
+        app.backend.shutdown();
     }
 
-    /// Quitting in the middle of the trip counts as having gone home.
+    /// Quitting never re-enables the disabled mini player, even after
+    /// MilkdropFullscreen or with a stale `skin_return` flag.
     #[test]
     fn quitting_on_a_trip_from_a_skin_opens_the_mini_player_next() {
         let ctx = egui::Context::default();
         let mut app = test_app("milkdrop-trip-quit");
         app.settings.winamp_window = true;
+        app.settings.milkdrop_open = true;
         app.actions.push(Action::MilkdropFullscreen);
         app.apply_actions(&ctx);
         assert!(!app.settings.winamp_window);
+        assert!(!app.settings.milkdrop_open);
+        assert!(!app.skin_return);
+
+        // Even if a stale skin_return flag were present at shutdown, it must
+        // never persist `winamp_window = true`.
+        app.skin_return = true;
         app.shutdown();
-        assert!(app.settings.winamp_window);
+        assert!(!app.settings.winamp_window);
+        assert!(!app.settings.milkdrop_open);
+        assert!(!app.skin_return);
+        let saved = Settings::load(&app.dirs.settings_file());
+        assert!(!saved.winamp_window);
+        assert!(!saved.milkdrop_open);
     }
 
     /// A skin's pane, opened first, fetches the preset packs as MilkDrop's
@@ -37169,28 +37207,32 @@ mod tests {
         assert!(!app.settings.milkdrop_open, "and no window of its own");
     }
 
-    /// One child at a time: the plain window waits out the backdrop, and its
-    /// being open is not forgotten.
+    /// In Spotifast Liquid, neither the standalone MilkDrop window nor the
+    /// lyrics MilkDrop backdrop activates, even when legacy settings enable
+    /// them and the binary is compiled with `feature = "milkdrop"`.
     #[cfg(feature = "milkdrop")]
     #[test]
     fn the_plain_milkdrop_window_steps_aside_for_the_backdrop() {
         let ctx = egui::Context::default();
         let mut app = test_app("milkdrop-one-child");
         app.settings.milkdrop_open = true;
-        assert!(app.plain_milkdrop_wanted());
+        assert!(!app.plain_milkdrop_wanted());
         app.lyrics_fullscreen = Some(false);
-        assert!(app.plain_milkdrop_wanted(), "art behind the lyrics");
+        assert!(!app.plain_milkdrop_wanted(), "disabled behind fullscreen lyrics");
         app.actions.push(Action::ToggleLyricsMilkdrop);
         app.apply_actions(&ctx);
         assert!(!app.plain_milkdrop_wanted());
-        assert!(app.settings.milkdrop_open);
+        assert!(!app.milkdrop_behind_lyrics());
         app.actions.push(Action::SetLyricsFullscreen(false));
         app.apply_actions(&ctx);
-        assert!(app.plain_milkdrop_wanted(), "back with the backdrop gone");
+        assert!(app.lyrics_fullscreen.is_none());
+        assert!(!app.plain_milkdrop_wanted(), "stays disabled after leaving fullscreen");
+        app.backend.shutdown();
     }
 
-    /// In the main window the key flips the backdrop and it is remembered; a
-    /// page opened from full screen ends a trip from a skin where it is.
+    /// In Spotifast Liquid, ToggleLyricsMilkdrop never activates a MilkDrop
+    /// backdrop, and opening a page from full screen leaves full screen in the
+    /// main window without restoring a legacy MilkDrop backdrop or skin trip.
     #[test]
     fn the_lyrics_backdrop_is_remembered_and_a_page_ends_the_trip() {
         let ctx = egui::Context::default();
@@ -37199,45 +37241,60 @@ mod tests {
         app.actions.push(Action::SetLyricsFullscreen(true));
         app.actions.push(Action::ToggleLyricsMilkdrop);
         app.apply_actions(&ctx);
-        assert!(app.milkdrop_behind_lyrics());
-        assert!(app.settings.lyrics_milkdrop);
+        assert!(app.lyrics_fullscreen.is_some());
+        assert!(!app.milkdrop_behind_lyrics());
+        assert!(!app.milkdrop_backdrop);
+        assert!(!app.settings.lyrics_milkdrop);
         app.actions.push(Action::SetLyricsFullscreen(false));
         app.apply_actions(&ctx);
-        assert!(!app.milkdrop_behind_lyrics(), "only in full screen");
-        assert!(app.settings.lyrics_milkdrop, "and kept for next time");
+        assert!(app.lyrics_fullscreen.is_none());
+        assert!(!app.milkdrop_behind_lyrics());
 
-        app.settings.lyrics_milkdrop = false;
+        // Even with a legacy `lyrics_milkdrop = true` setting and a stale
+        // `skin_return`, navigating to a page leaves fullscreen cleanly with
+        // MilkDrop backdrop and Winamp window both off.
+        app.settings.lyrics_milkdrop = true;
         app.milkdrop_backdrop = true;
         app.skin_return = true;
         app.lyrics_fullscreen = Some(false);
         app.actions.push(Action::Open(Page::Home));
         app.apply_actions(&ctx);
+        assert_eq!(*app.page(), Page::Home);
+        assert!(app.lyrics_fullscreen.is_none());
         assert!(
             !app.settings.winamp_window,
             "the page is in the main window"
         );
         assert!(!app.skin_return);
         assert!(!app.milkdrop_backdrop);
+        assert!(!app.milkdrop_behind_lyrics());
+        app.backend.shutdown();
     }
 
     #[test]
     fn milkdrop_opens_framed_beside_a_classic_skin() {
+        let ctx = egui::Context::default();
         let mut app = test_app("milkdrop-framed");
+        for (milkdrop_open, winamp_window) in [
+            (true, false),
+            (true, true),
+            (false, false),
+            (false, true),
+        ] {
+            app.settings.milkdrop_open = milkdrop_open;
+            app.settings.winamp_window = winamp_window;
+            assert!(
+                !app.milkdrop_framed(),
+                "framed MilkDrop stays disabled in Liquid ({milkdrop_open}, {winamp_window})"
+            );
+            assert!(!app.milkdrop_behind_lyrics());
+        }
         app.settings.milkdrop_open = true;
-        assert!(
-            !app.milkdrop_framed(),
-            "the main window keeps the plain one"
-        );
-        app.settings.winamp_window = true;
-        assert!(app.milkdrop_framed());
-        app.settings.winamp_window = false;
-        assert!(
-            !app.milkdrop_framed(),
-            "the frame goes with the mini player"
-        );
-        app.settings.winamp_window = true;
-        app.settings.milkdrop_open = false;
-        assert!(!app.milkdrop_framed(), "and closed is closed");
+        app.apply(Action::ToggleWinampMilkdrop, &ctx);
+        assert!(!app.settings.milkdrop_open);
+        assert!(!app.milkdrop_backdrop);
+        assert!(!app.immersive());
+        app.backend.shutdown();
     }
 
     /// A skin's next-visualisation button goes through the bars and the wave
@@ -50071,12 +50128,23 @@ mod tests {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         app.attach(&ctx);
+
+        // ToggleWinampWindow is disabled in Liquid and must neither activate
+        // the mini player nor trigger a window switch.
         app.actions.push(Action::ToggleWinampWindow);
         app.apply_actions(&ctx);
-        assert!(app.switch_intent && app.settings.winamp_window);
+        assert!(!app.switch_intent && !app.settings.winamp_window);
 
-        // Native close events may leave another UI frame to draw. It still
-        // belongs to the main window, whose geometry eframe will save.
+        // A real main-window replacement (such as switching custom titlebar
+        // decorations off) sets `switch_intent` without toggling global
+        // titlebar state on for parallel tests; native close events may still
+        // deliver one retiring UI frame, which must never emit size/maximize
+        // commands that would corrupt the saved main window geometry.
+        app.settings.custom_titlebar = true;
+        app.actions.push(Action::SetCustomTitlebar(false));
+        app.apply_actions(&ctx);
+        assert!(app.switch_intent && !app.settings.winamp_window);
+
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
         output.textures_delta.clear();
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
@@ -50090,11 +50158,12 @@ mod tests {
             )),
             "the retiring main window must keep its geometry: {commands:?}"
         );
+        app.backend.shutdown();
     }
 
-    /// Switching from Winamp back to the main window preserves the main
-    /// window's size and position across the closing mini-window frame,
-    /// and the mini player's position across the main window's.
+    /// Toggling the disabled mini player leaves main-window geometry untouched,
+    /// and a closing frame during a real main-window replacement never
+    /// overwrites the saved main window geometry.
     #[test]
     fn closing_winamp_frame_does_not_overwrite_main_window_geometry() {
         let mut app = headless_app();
@@ -50119,42 +50188,35 @@ mod tests {
             output.textures_delta.clear();
         };
 
-        // Toggle from main window to Winamp window
+        // ToggleWinampWindow stays disabled in Liquid without switching windows.
         let ctx = egui::Context::default();
         app.actions.push(Action::ToggleWinampWindow);
         app.apply_actions(&ctx);
-        assert!(app.settings.winamp_window);
-        assert!(app.switch_intent);
-
-        // The main window's closing frame is not the mini player's position.
-        let big = egui::Rect::from_min_size(egui::pos2(100.0, 150.0), egui::vec2(1024.0, 768.0));
-        frame(&mut app, &ctx, big);
-        assert_eq!(app.winamp.geometry.position, None);
-
-        // Attach the Winamp window, which follows its own position.
-        let mini_ctx = egui::Context::default();
-        app.attach(&mini_ctx);
-        assert!(!app.switch_intent);
-        let mini_rect = egui::Rect::from_min_size(egui::pos2(50.0, 50.0), egui::vec2(275.0, 116.0));
-        frame(&mut app, &mini_ctx, mini_rect);
-        assert_eq!(app.winamp.geometry.position, Some([50.0, 50.0]));
-        assert_eq!(app.window_geometry, main);
-
-        // Switch back: the closing mini frame arms switch_intent, which
-        // keeps its tiny rectangle out of the main window's geometry.
-        app.actions.push(Action::ToggleWinampWindow);
-        frame(&mut app, &mini_ctx, mini_rect);
         assert!(!app.settings.winamp_window);
-        assert!(app.switch_intent);
+        assert!(!app.switch_intent);
+        assert_eq!(app.winamp.geometry.position, None);
         assert_eq!(app.window_geometry, main);
 
-        // The new main window opens from it (entrypoint's native_options),
-        // so attaching sends no size or position after the fact.
+        // During a real main-window replacement (`SetCustomTitlebar`),
+        // `switch_intent` keeps a tiny closing frame out of `window_geometry`.
+        app.settings.custom_titlebar = true;
+        app.actions.push(Action::SetCustomTitlebar(false));
+        app.apply_actions(&ctx);
+        assert!(app.switch_intent);
+        let tiny_rect = egui::Rect::from_min_size(egui::pos2(50.0, 50.0), egui::vec2(275.0, 116.0));
+        frame(&mut app, &ctx, tiny_rect);
+        assert_eq!(app.winamp.geometry.position, None);
+        assert_eq!(app.window_geometry, main);
+
+        // The replacement main window opens from `window_geometry`
+        // (entrypoint's native_options), so attaching clears `switch_intent`
+        // and sends no size or position after the fact.
         let main_ctx = egui::Context::default();
         let mut output = main_ctx.run_ui(Default::default(), |_ui| {
             app.attach(&main_ctx);
         });
         output.textures_delta.clear();
+        assert!(!app.switch_intent);
         let commands = &output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -50168,6 +50230,12 @@ mod tests {
             "{commands:?}"
         );
         assert_eq!(app.window_geometry, main);
+
+        // Once attached, normal main-window frames record updated geometry again.
+        let resized = egui::Rect::from_min_size(egui::pos2(120.0, 180.0), egui::vec2(1100.0, 800.0));
+        frame(&mut app, &main_ctx, resized);
+        assert_eq!(app.window_geometry.size, Some([1100.0, 800.0]));
+        assert_eq!(app.window_geometry.position, Some([120.0, 180.0]));
         app.backend.shutdown();
     }
 

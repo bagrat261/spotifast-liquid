@@ -393,7 +393,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 ICON_BUTTON_SIZE + 4.0
             };
-            let controls = RIGHT_CONTROLS_WIDTH - (ICON_BUTTON_SIZE + ITEM_SPACING)
+            // The visualizer is gone, but the field still needs its trailing gap.
+            let controls = RIGHT_CONTROLS_WIDTH - ICON_BUTTON_SIZE
                 + offline_width
                 + if busy {
                     SPINNER_SIZE + ITEM_SPACING

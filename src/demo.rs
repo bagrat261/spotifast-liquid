@@ -5048,8 +5048,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A Windows Media Player skin is listed under its own title, even from
-    /// a `.zip`, and choosing one says what it lacks before it has loaded.
+    /// In Spotifast Liquid, Winamp / Windows Media Player / Mini player and
+    /// MilkDrop settings are hidden even when skins exist on disk, and
+    /// `InstallSkin` refuses to install new skins.
     #[test]
     fn the_mini_player_settings_give_each_kind_of_skin_its_own_source() {
         let (ctx, mut app) = accessible_app("settings-media-player-skin");
@@ -5060,27 +5061,35 @@ mod tests {
             br#"<VIEW width="30" height="20"/>"#.as_slice(),
             false,
         )]);
-        std::fs::write(folder.join("chrome.zip"), archive).unwrap();
-        // The folder is listed on another thread.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut text = settings_text(&ctx, &mut app, "Mini player");
-        while !text.iter().any(|text| text == "chrome") {
+        std::fs::write(folder.join("chrome.zip"), &archive).unwrap();
+
+        for query in ["Mini player", "Winamp", "Windows Media Player", "MilkDrop"] {
+            let text = settings_text(&ctx, &mut app, query);
             assert!(
-                std::time::Instant::now() < deadline,
-                "the skins were not listed: {text:?}"
+                text.iter().any(|label| label.starts_with("No settings for")),
+                "{query} should show no settings in Liquid: {text:?}"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            text = settings_text(&ctx, &mut app, "Mini player");
+            for hidden in [
+                "chrome",
+                "Skin Museum",
+                "Windows Media Player Skins Collection",
+                "Skins folder",
+            ] {
+                assert!(
+                    !text.iter().any(|label| label == hidden),
+                    "{hidden} must stay hidden for query {query:?}: {text:?}"
+                );
+            }
         }
-        let count = |wanted: &str| text.iter().filter(|text| *text == wanted).count();
-        assert_eq!(count("Winamp"), 1);
-        assert_eq!(count("Windows Media Player"), 1);
-        assert_eq!(count("chrome"), 1);
-        assert_eq!(count("Skin Museum"), 1);
-        assert_eq!(count("Windows Media Player Skins Collection"), 1);
-        // One folder holds both kinds, so one button opens it, on its own row.
-        assert_eq!(count("Skins folder"), 1);
-        assert_eq!(count("Open folder"), 1);
+
+        // Installing a new skin archive is disabled in Liquid.
+        let extra = folder.parent().unwrap().join("extra.wsz");
+        std::fs::write(&extra, &archive).unwrap();
+        app.apply(Action::InstallSkin(extra), &ctx);
+        assert!(!folder.join("extra.wsz").exists());
+        assert!(!app.settings.winamp_window);
+
+        app.backend.shutdown();
         let _ = std::fs::remove_dir_all(folder.parent().unwrap().parent().unwrap());
     }
 
@@ -5166,15 +5175,26 @@ mod tests {
     #[test]
     fn settings_search_never_shows_a_section_for_an_unavailable_row() {
         let (ctx, mut app) = accessible_app("settings-search-availability");
-        let text = settings_text(&ctx, &mut app, "Show in taskbar");
-        assert_eq!(text.iter().any(|text| text == "Mini player"), cfg!(windows));
-        if !cfg!(windows) {
+        // Mini player settings are permanently hidden in Liquid, even with
+        // Windows controls enabled.
+        for demo_windows in [false, true] {
+            app.demo_windows_controls = demo_windows;
+            let text = settings_text(&ctx, &mut app, "Show in taskbar");
+            assert!(!text.iter().any(|text| text == "Mini player"));
             assert!(text.iter().any(|text| text.starts_with("No settings for")));
         }
-        app.demo_windows_controls = true;
-        let text = settings_text(&ctx, &mut app, "Show in taskbar");
-        assert!(text.iter().any(|text| text == "Mini player"));
-        assert!(text.iter().any(|text| text == "Show in taskbar"));
+
+        // An active availability-gated row hides its section when unavailable
+        // and reappears once available.
+        app.settings.soloist_enabled = true;
+        app.soloist_audio = false;
+        let text = settings_text(&ctx, &mut app, "Player bar visualizer");
+        assert!(!text.iter().any(|text| text == "Appearance"));
+        assert!(text.iter().any(|text| text.starts_with("No settings for")));
+        app.soloist_audio = true;
+        let text = settings_text(&ctx, &mut app, "Player bar visualizer");
+        assert!(text.iter().any(|text| text == "Appearance"));
+        assert!(text.iter().filter(|text| *text == "Player bar visualizer").count() > 1);
 
         app.settings.web_client_id = None;
         app.web_app = None;
@@ -5650,34 +5670,24 @@ mod tests {
 
     #[test]
     fn the_windows_taskbar_setting_keeps_its_choice_without_closing_settings() {
-        use egui::accesskit::Role;
         let (ctx, mut app) = accessible_app("winamp-taskbar-setting");
         app.open(Page::Settings);
-        accessible_frame(&ctx, &mut app, vec![]);
-        let tree = accessible_frame(&ctx, &mut app, vec![]);
-        if !cfg!(windows) {
-            assert!(
-                !tree
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.label() == Some("Show the mini player in taskbar"))
-            );
-        }
         app.demo_windows_controls = true;
         for _ in 0..4 {
             accessible_frame(&ctx, &mut app, vec![]);
         }
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        let control = accessible_node(&tree, "Show the mini player in taskbar", Role::CheckBox);
-        accessible_frame(
-            &ctx,
-            &mut app,
-            vec![accessible_action(
-                control,
-                egui::accesskit::Action::Click,
-                None,
-            )],
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Show the mini player in taskbar")),
+            "mini player taskbar setting stays hidden in Liquid"
         );
+        // Setting the legacy preference directly keeps Settings open and
+        // round-trips cleanly without activating a window switch.
+        app.apply(Action::SetWinampTaskbar(false), &ctx);
+        assert_eq!(*app.page(), Page::Settings);
         assert!(!app.settings.winamp_show_taskbar);
         assert!(!app.settings.winamp_window && !app.switch_intent);
         let path = app.dirs.config.join("winamp-taskbar-choice.json");
@@ -5732,44 +5742,44 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// X11 can hide the mini player's taskbar entry, so it gets the same row
-    /// and menu item as Windows; Wayland and macOS never show them.
+    /// In Spotifast Liquid, Mini player taskbar settings remain hidden
+    /// regardless of window backend capability.
     #[test]
     fn the_taskbar_setting_follows_the_window_backend() {
         let (ctx, mut app) = accessible_app("x11-taskbar-setting");
-        app.taskbar_hiding_supported = true;
-        let text = settings_text(&ctx, &mut app, "Show in taskbar");
-        assert!(text.iter().any(|text| text == "Mini player"));
-        assert!(text.iter().any(|text| text == "Show in taskbar"));
-
-        app.taskbar_hiding_supported = false;
-        let text = settings_text(&ctx, &mut app, "Show in taskbar");
-        assert_eq!(text.iter().any(|text| text == "Mini player"), cfg!(windows));
+        for (supported, demo_windows) in [(true, false), (false, false), (true, true)] {
+            app.taskbar_hiding_supported = supported;
+            app.demo_windows_controls = demo_windows;
+            let text = settings_text(&ctx, &mut app, "Show in taskbar");
+            assert!(!text.iter().any(|text| text == "Mini player"));
+            assert!(text.iter().any(|text| text.starts_with("No settings for")));
+        }
         app.backend.shutdown();
     }
 
     #[test]
     fn wayland_on_top_setting_is_disabled_and_does_not_look_active() {
-        use egui::accesskit::{Role, Toggled};
         let (ctx, mut app) = accessible_app("wayland-on-top");
         app.window_level_supported = false;
         app.settings.winamp_on_top = true;
         app.open(Page::Settings);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        let id = accessible_node(&tree, "Always on top", Role::CheckBox);
-        let node = &tree
-            .nodes
-            .iter()
-            .find(|(node_id, _)| *node_id == id)
-            .unwrap()
-            .1;
-        assert!(node.is_disabled());
-        assert_eq!(node.toggled(), Some(Toggled::False));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Always on top")),
+            "mini player always-on-top setting stays hidden in Liquid"
+        );
+        // When the window backend does not support always-on-top, toggling it
+        // leaves the saved preference untouched.
+        app.apply(Action::ToggleWinampOnTop, &ctx);
         assert!(
             app.settings.winamp_on_top,
             "the saved preference is preserved"
         );
+        assert!(!app.settings.winamp_window);
         app.backend.shutdown();
     }
 
@@ -5778,7 +5788,6 @@ mod tests {
     }
 
     /// Where a line of lyrics was drawn, in a frame of full screen lyrics.
-    #[cfg(feature = "milkdrop")]
     fn lyric_at(ctx: &egui::Context, app: &mut App, line: &str) -> egui::Pos2 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -5860,14 +5869,14 @@ mod tests {
         (ctx, app)
     }
 
-    /// The cover opens MilkDrop alone; any click brings back just what was
-    /// there; the controls come with the mouse and go again.
+    /// In Spotifast Liquid, clicking the cover or invoking MilkDrop/immersive
+    /// actions or keys keeps fullscreen lyrics visible, while Esc still leaves
+    /// full screen cleanly.
     #[cfg(feature = "milkdrop")]
     #[test]
     fn the_cover_opens_milkdrop_alone_and_any_click_comes_back() {
         use egui::PointerButton::Primary;
         const LINE: &str = "Streetlights blinking down the river road";
-        const BAR: &str = "1:23";
         let (ctx, mut app) = immersive_app("immersive");
         let cover = egui::pos2(288.0, 300.0);
         let mut t = 10.0;
@@ -5883,76 +5892,23 @@ mod tests {
             !app.settings.lyrics_milkdrop,
             "the backdrop's memory is safe"
         );
-        assert!(app.milkdrop_behind_lyrics(), "MilkDrop comes on");
+        assert!(!app.milkdrop_behind_lyrics(), "MilkDrop stays disabled");
         step(&ctx, &mut app, Vec::new());
         let (text, cursor) = step(&ctx, &mut app, Vec::new());
-        assert!(app.immersive());
-        assert!(text.is_empty(), "nothing but the picture: {text:?}");
-        assert_eq!(cursor, egui::CursorIcon::None, "and no cursor while idle");
+        assert!(!app.immersive(), "cover click does not enter immersive mode");
+        assert!(text.iter().any(|text| text == LINE), "lyrics stay visible: {text:?}");
+        assert_ne!(cursor, egui::CursorIcon::None, "cursor stays visible");
 
-        // The mouse brings the controls over the picture, and they leave.
-        let (text, cursor) = step(
-            &ctx,
-            &mut app,
-            vec![egui::Event::PointerMoved(cover + egui::vec2(9.0, 0.0))],
-        );
-        assert!(text.iter().any(|text| text.contains(BAR)), "{text:?}");
-        assert_ne!(cursor, egui::CursorIcon::None);
-        let (text, _) = timed_output(&ctx, &mut app, 40.0, Vec::new());
-        assert!(text.is_empty(), "gone again: {text:?}");
-
-        // Any click: lyrics again, and the backdrop off as it was.
-        let far = egui::pos2(1000.0, 100.0);
-        timed(&ctx, &mut app, 41.0, vec![egui::Event::PointerMoved(far)]);
-        timed(&ctx, &mut app, 41.1, pointer_click(far, Primary));
+        // Direct MilkDrop / immersive actions stay disabled too.
+        app.actions.push(Action::EnterImmersive);
+        app.actions.push(Action::ToggleLyricsMilkdrop);
+        let text = timed(&ctx, &mut app, 41.0, Vec::new());
         assert!(!app.immersive());
-        assert!(!app.milkdrop_behind_lyrics(), "off as it was, not toggled");
-        let text = timed(&ctx, &mut app, 41.2, Vec::new());
+        assert!(!app.milkdrop_behind_lyrics());
+        assert!(!app.settings.lyrics_milkdrop);
         assert!(text.iter().any(|text| text == LINE));
 
-        // With the backdrop on, it stays on.
-        app.actions.push(Action::ToggleLyricsMilkdrop);
-        timed(&ctx, &mut app, 45.0, vec![egui::Event::PointerMoved(cover)]);
-        timed(&ctx, &mut app, 45.1, Vec::new());
-        timed(&ctx, &mut app, 45.2, pointer_click(cover, Primary));
-        timed(&ctx, &mut app, 45.3, Vec::new());
-        timed(&ctx, &mut app, 45.4, Vec::new());
-        assert!(app.immersive());
-        timed(&ctx, &mut app, 45.5, pointer_click(far, Primary));
-        assert!(app.milkdrop_behind_lyrics(), "on as it was");
-        assert!(app.settings.lyrics_milkdrop);
-        app.actions.push(Action::ToggleLyricsMilkdrop);
-        timed(&ctx, &mut app, 45.6, Vec::new());
-
-        // Esc leaves full screen as ever, and the backdrop as it was.
-        timed(&ctx, &mut app, 49.8, vec![egui::Event::PointerMoved(cover)]);
-        timed(&ctx, &mut app, 49.9, Vec::new());
-        timed(&ctx, &mut app, 50.0, pointer_click(cover, Primary));
-        timed(&ctx, &mut app, 50.1, Vec::new());
-        timed(&ctx, &mut app, 50.2, Vec::new());
-        assert!(app.immersive());
-        let esc = egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        timed(&ctx, &mut app, 50.3, vec![esc]);
-        assert!(app.lyrics_fullscreen.is_none());
-        assert!(!app.immersive());
-        app.actions.push(Action::SetLyricsFullscreen(true));
-        timed(&ctx, &mut app, 50.4, Vec::new());
-        assert!(!app.milkdrop_behind_lyrics());
-        app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
-
-        // V stays a choice of its own: MilkDrop off, and remembered.
-        timed(&ctx, &mut app, 54.8, vec![egui::Event::PointerMoved(cover)]);
-        timed(&ctx, &mut app, 54.9, Vec::new());
-        timed(&ctx, &mut app, 55.0, pointer_click(cover, Primary));
-        timed(&ctx, &mut app, 55.1, Vec::new());
-        timed(&ctx, &mut app, 55.2, Vec::new());
-        assert!(app.immersive());
+        // N and V no longer toggle MilkDrop presets or backdrop in fullscreen lyrics.
         let key = |key| egui::Event::Key {
             key,
             physical_key: None,
@@ -5960,11 +5916,23 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        timed(&ctx, &mut app, 55.3, vec![key(egui::Key::N)]);
-        assert!(app.immersive(), "N changes the preset and nothing else");
-        timed(&ctx, &mut app, 55.4, vec![key(egui::Key::V)]);
+        timed(&ctx, &mut app, 45.0, vec![key(egui::Key::N)]);
         assert!(!app.immersive());
-        assert!(!app.milkdrop_behind_lyrics(), "V is the backdrop's own key");
+        assert!(!app.milkdrop_behind_lyrics());
+        assert!(app.lyrics_fullscreen.is_some());
+        timed(&ctx, &mut app, 45.1, vec![key(egui::Key::V)]);
+        assert!(!app.immersive());
+        assert!(!app.milkdrop_behind_lyrics());
+        assert!(app.lyrics_fullscreen.is_some());
+
+        // Esc still leaves full screen cleanly, and re-entering keeps MilkDrop off.
+        timed(&ctx, &mut app, 50.0, vec![key(egui::Key::Escape)]);
+        assert!(app.lyrics_fullscreen.is_none());
+        assert!(!app.immersive());
+        app.actions.push(Action::SetLyricsFullscreen(true));
+        timed(&ctx, &mut app, 50.1, Vec::new());
+        assert!(app.lyrics_fullscreen.is_some());
+        assert!(!app.milkdrop_behind_lyrics());
         app.backend.shutdown();
     }
 
@@ -6001,9 +5969,10 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// A click on nothing in full screen lyrics is the backdrop's switch, and
-    /// nothing else that happens there touches it.
-    #[cfg(feature = "milkdrop")]
+    /// In Spotifast Liquid, clicking empty space, dragging, double-clicking, or
+    /// clicking lyric lines never enables a MilkDrop backdrop, while synced
+    /// lines still seek and the player bar's fullscreen button still leaves and
+    /// re-enters full screen lyrics.
     #[test]
     fn only_a_click_on_nothing_switches_the_lyrics_backdrop() {
         use egui::PointerButton::Primary;
@@ -6037,11 +6006,12 @@ mod tests {
         };
         run(&ctx, &mut app, vec![egui::Event::PointerMoved(empty)]);
         run(&ctx, &mut app, pointer_click(empty, Primary));
-        assert!(app.milkdrop_behind_lyrics(), "a click turns it on");
-        assert!(app.settings.lyrics_milkdrop, "remembered as V is");
-        run(&ctx, &mut app, Vec::new());
-        run(&ctx, &mut app, pointer_click(empty, Primary));
-        assert!(!app.milkdrop_behind_lyrics(), "and off");
+        assert!(
+            !app.milkdrop_behind_lyrics(),
+            "backdrop click is disabled in Liquid"
+        );
+        assert!(!app.settings.lyrics_milkdrop);
+        assert!(app.lyrics_fullscreen.is_some());
         run(&ctx, &mut app, Vec::new());
 
         // A drag is no click.
@@ -6057,12 +6027,13 @@ mod tests {
         run(&ctx, &mut app, vec![press(far, false)]);
         assert!(!app.milkdrop_behind_lyrics(), "dragged, not clicked");
 
-        // A synced line still seeks and a plain one does nothing; neither
-        // reaches the backdrop.
+        // A synced line still seeks and follows, and a plain one does nothing;
+        // neither enables MilkDrop.
         let line = lyric_at(&ctx, &mut app, "Streetlights blinking down the river road");
         run(&ctx, &mut app, vec![egui::Event::PointerMoved(line)]);
         run(&ctx, &mut app, pointer_click(line, Primary));
         assert!(!app.milkdrop_behind_lyrics(), "a timed line");
+        assert!(app.lyrics_following, "a timed line seeks and follows");
         if let Loadable::Loaded(Some(lyrics)) = &mut app.lyrics {
             lyrics.synced = false;
         }
@@ -6072,13 +6043,13 @@ mod tests {
         run(&ctx, &mut app, vec![egui::Event::PointerMoved(line)]);
         run(&ctx, &mut app, pointer_click(line, Primary));
         assert!(!app.milkdrop_behind_lyrics(), "an untimed line");
+        assert!(!app.lyrics_following, "an untimed line does not seek");
 
-        // A double click is two clicks, back where it started, and leaves
-        // nothing: full screen has no double click of its own.
+        // A double click on empty space leaves full screen untouched.
         run(&ctx, &mut app, vec![egui::Event::PointerMoved(empty)]);
         frame_clicks_close_together(&ctx, &mut app, empty);
         assert!(app.lyrics_fullscreen.is_some());
-        assert!(!app.milkdrop_behind_lyrics(), "off, on, off");
+        assert!(!app.milkdrop_behind_lyrics(), "stays off");
 
         // The bar's button is a control: it leaves and comes back, and the
         // backdrop stays out of it.
@@ -6092,9 +6063,9 @@ mod tests {
         run(&ctx, &mut app, pointer_click(button, Primary));
         assert!(app.lyrics_fullscreen.is_some(), "and enters");
         assert!(!app.settings.lyrics_milkdrop);
+        app.backend.shutdown();
     }
 
-    #[cfg(feature = "milkdrop")]
     fn frame_clicks_close_together(ctx: &egui::Context, app: &mut App, at: egui::Pos2) {
         let start = ctx.input(|input| input.time) + 2.0;
         for step in 0..4 {
@@ -9633,10 +9604,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The frame rate is a dial with detents: it stops at the rates
-    /// worth having, names the one it is on, and moving it one notch
-    /// lands on the next of them rather than somewhere in between.
-    #[cfg(feature = "milkdrop")]
+    /// The visualizer frame-rate dial in Settings steps cleanly between its
+    /// stops and names each rate, while the removed MilkDrop section stays
+    /// hidden in Spotifast Liquid.
     #[test]
     fn the_frame_rate_dial_steps_between_its_stops() {
         let root =
@@ -9662,17 +9632,13 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
-        app.settings.milkdrop_screen_hz = 144;
-        app.settings.milkdrop_fps = 60;
-        // The main window's screen is not MilkDrop's: its dial keeps
-        // the rate MilkDrop reported.
-        app.screen_hz = 60;
+        app.screen_hz = 144;
+        app.settings.visualizer_fps = 60;
         app.open(Page::Settings);
 
         // Read labels from the real Settings page.
         let drawn = |app: &mut App, ctx: &egui::Context| -> Vec<String> {
             let input = egui::RawInput {
-                // Draw the full Settings page, including MilkDrop.
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1280.0, 4000.0),
@@ -9700,6 +9666,10 @@ mod tests {
         for _ in 0..3 {
             let said = drawn(&mut app, &ctx);
             assert!(
+                !said.iter().any(|text| text == "MilkDrop"),
+                "MilkDrop section stays hidden in Liquid: {said:?}"
+            );
+            assert!(
                 said.iter().any(|text| text.contains("60 fps")),
                 "the dial names the rate it is on: {said:?}"
             );
@@ -9711,7 +9681,7 @@ mod tests {
             (0, "Uncapped"),
             (30, "30 fps"),
         ] {
-            app.settings.milkdrop_fps = rate;
+            app.settings.visualizer_fps = rate;
             let said = drawn(&mut app, &ctx);
             assert!(
                 said.iter().any(|text| text == expected),
@@ -9719,6 +9689,7 @@ mod tests {
             );
         }
         app.backend.shutdown();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The visualizers' frame-rate dial names the rate of the screen showing
@@ -9802,9 +9773,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Rule: side-panel headers stay on one line at their narrowest width.
+    /// Keep each panel's actions together, below the title in the Liquid lyrics panel.
     #[test]
-    fn the_narrowest_panels_keep_their_headers_on_one_row() {
+    fn the_narrowest_panels_keep_their_header_actions_on_one_row() {
         let root = std::env::temp_dir().join(format!(
             "spotifast-queue-header-test-{}",
             std::process::id()
@@ -9891,7 +9862,10 @@ mod tests {
                 assert_same_row(&placed, "Queue", "Recent");
             }
             if lyrics {
-                assert_same_row(&placed, "Lyrics", "Follow");
+                assert_same_row(&placed, "Karaoke", "Follow");
+                let rect = |label: &str| placed.iter().find(|(s, _)| s == label).unwrap().1;
+                assert!(rect("Lyrics").bottom() <= rect("Karaoke").top());
+                assert!(rect("Lyrics").bottom() <= rect("Follow").top());
             }
         }
         app.backend.shutdown();
@@ -10280,7 +10254,6 @@ mod tests {
                 "Local files",
                 "Audio cache",
                 "Equalizer",
-                "MilkDrop",
                 "Player bar visualizer",
             ] {
                 let text = settings_text(&ctx, &mut app, title);
@@ -10290,6 +10263,18 @@ mod tests {
                     "{title}: {text:?}"
                 );
             }
+            let milkdrop = settings_text(&ctx, &mut app, "MilkDrop");
+            assert_eq!(
+                milkdrop.iter().filter(|label| *label == "MilkDrop").count(),
+                1,
+                "MilkDrop stays hidden in Liquid: {milkdrop:?}"
+            );
+            assert!(
+                milkdrop
+                    .iter()
+                    .any(|label| label.starts_with("No settings for")),
+                "{milkdrop:?}"
+            );
             for title in [
                 "Keep music playing when the window closes",
                 "Start with your computer",
@@ -10338,10 +10323,10 @@ mod tests {
         let (ctx, mut app) = accessible_app("soloist-processing");
         app.settings.soloist_enabled = true;
         app.soloist_audio = true;
-        for title in ["Equalizer", "MilkDrop", "Player bar visualizer"] {
+        for title in ["Equalizer", "Player bar visualizer"] {
             let text = settings_text(&ctx, &mut app, title);
             // Windows can observe the owned process but cannot apply EQ to
-            // its audible output. Keep the visualizers without promising EQ.
+            // its audible output. Keep the visualizer without promising EQ.
             let supported = title != "Equalizer" || !cfg!(target_os = "windows");
             assert_eq!(
                 text.iter().filter(|label| *label == title).count() > 1,
@@ -10349,6 +10334,18 @@ mod tests {
                 "{title}: {text:?}"
             );
         }
+        let milkdrop = settings_text(&ctx, &mut app, "MilkDrop");
+        assert_eq!(
+            milkdrop.iter().filter(|label| *label == "MilkDrop").count(),
+            1,
+            "MilkDrop stays hidden in Liquid even with routed Soloist audio: {milkdrop:?}"
+        );
+        assert!(
+            milkdrop
+                .iter()
+                .any(|label| label.starts_with("No settings for")),
+            "{milkdrop:?}"
+        );
         let text = settings_text(&ctx, &mut app, "Normalize volume");
         assert!(
             !text
