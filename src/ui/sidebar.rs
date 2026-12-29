@@ -588,12 +588,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let frame = if glass {
         Frame::new()
             .fill(egui::Color32::TRANSPARENT)
-            .outer_margin(Margin {
-                left: 8,
-                right: 4,
-                top: 8,
-                bottom: 6,
-            })
+            .outer_margin(super::liquid_glass::glass_sidebar_outer_margin())
             .inner_margin(Margin {
                 left: 12,
                 right: 8,
@@ -1662,7 +1657,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                         let text_left = rect.left() + LIBRARY_ITEM_PADDING + indent;
                         let text_right = rect.right()
                             - if playing || pinned {
-                                28.0
+                                32.0
                             } else {
                                 LIBRARY_ITEM_PADDING
                             };
@@ -1703,7 +1698,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                         let text_left = cover_rect.right() + 12.0;
                         let text_right = rect.right()
                             - if playing || pinned {
-                                28.0
+                                32.0
                             } else {
                                 LIBRARY_ITEM_PADDING
                             };

@@ -199,9 +199,26 @@ mod panels;
 pub use panels::side_panel;
 
 pub fn embedded(app: &mut App, ui: &mut egui::Ui) {
+    let glass = super::liquid_glass::is_enabled(app);
+    let right_panel_visible = app.show_queue_panel || app.show_friends_panel;
+    let frame = if glass {
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .outer_margin(super::liquid_glass::glass_central_outer_margin(
+                app.settings.sidebar_visible,
+                right_panel_visible,
+            ))
+            .inner_margin(Margin::symmetric(6, 4))
+    } else {
+        Frame::new().fill(app.palette.window)
+    };
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(app.palette.window))
+        .frame(frame)
         .show(ui, |ui| {
+            let rect = ui.max_rect();
+            if glass {
+                super::liquid_glass::paint_panel_chrome(app, ui, rect.expand2(vec2(6.0, 4.0)));
+            }
             super::topbar::show(app, ui);
             let area = ui.available_rect_before_wrap().shrink(6.0);
             let mut content = ui.new_child(UiBuilder::new().max_rect(area));
@@ -338,7 +355,7 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let rail = full && prefs.show_media_controls;
     let mut area = rect;
     area.min.y = head.bottom() + 6.0;
-    area.max.y -= if rail { 74.0 } else { 24.0 };
+    area.max.y -= if rail { 68.0 } else { 24.0 };
     let (card, lyrics) = columns(area, full);
     let single = prefs.cinema_mode
         || card.width() < 138.0
@@ -359,8 +376,11 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let scrolling = render_karaoke_list(app, &mut content, pos_ms, full);
     if rail && let Some(now) = app.now_playing() {
         let bar = Rect::from_center_size(
-            pos2(rect.center().x, rect.bottom() - 40.0),
-            vec2(420.0_f32.min(rect.width() - 12.0), 50.0),
+            pos2(rect.center().x, rect.bottom() - panels::FLOATING_CAPSULE_BOTTOM_OFFSET),
+            vec2(
+                420.0_f32.min((rect.width() - 24.0).max(300.0)),
+                panels::FLOATING_CAPSULE_HEIGHT,
+            ),
         );
         paint_floating_media_controls(app, ui, bar, &now);
     }
@@ -647,7 +667,7 @@ fn paint_floating_media_controls(
     let mut bar = ui.new_child(
         UiBuilder::new()
             .id_salt("stage-rail")
-            .max_rect(rect.shrink(8.0))
+            .max_rect(rect.shrink2(vec2(10.0, 5.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
     let (row, _) = bar.allocate_exact_size(vec2(190.0, 34.0), Sense::hover());
@@ -1866,6 +1886,28 @@ mod tests {
             tint.b() > tint.r() + 40 && tint.b() > tint.g() + 20,
             "expected sapphire blue tint instead of olive-grey, got {tint:?}"
         );
+    }
+
+    #[test]
+    fn fullscreen_floating_capsule_is_compact_and_fits_narrow_viewports() {
+        for (width, height, expected_min, expected_max) in [
+            (1920.0, 1080.0, 420.0, 520.0),
+            (1240.0, 800.0, 420.0, 520.0),
+            (1000.0, 720.0, 420.0, 520.0),
+            (920.0, 680.0, 420.0, 520.0),
+            (400.0, 600.0, 300.0, 352.0),
+        ] {
+            let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height));
+            let capsule = panels::floating_capsule_rect(viewport);
+            assert_eq!(capsule.height(), 44.0);
+            assert!(
+                capsule.width() >= expected_min && capsule.width() <= expected_max,
+                "viewport {width}x{height} -> capsule width {}",
+                capsule.width()
+            );
+            assert!((capsule.center().x - viewport.center().x).abs() < 0.01);
+            assert!(viewport.contains_rect(capsule));
+        }
     }
 
     #[test]

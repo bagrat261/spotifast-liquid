@@ -27,6 +27,73 @@ const ALBUM_COLORS_SYNC_PASS_ID: &str = "ui-album-colors-sync-pass";
 /// animated album-art fluid backdrop while preserving crisp readability.
 const GLASS_PANEL_ALPHA_SCALE: f32 = 0.78;
 
+/// Uniform outer margin from every window edge (left, right, top, bottom) for
+/// Liquid Glass cards.
+pub const GLASS_OUTER: i8 = 8;
+/// Half-gutter applied to each side of an internal boundary between adjacent
+/// Liquid Glass cards so every horizontal and vertical gap is exactly `8px`.
+pub const GLASS_HALF_GAP: i8 = 4;
+
+/// Outer margin for the left library sidebar card in Liquid Glass mode.
+pub const fn glass_sidebar_outer_margin() -> Margin {
+    Margin {
+        left: GLASS_OUTER,
+        right: GLASS_HALF_GAP,
+        top: GLASS_OUTER,
+        bottom: GLASS_HALF_GAP,
+    }
+}
+
+/// Outer margin for the central page or embedded Liquid Stage card in Liquid
+/// Glass mode, adapting cleanly when the sidebar or right-hand panels toggle.
+pub const fn glass_central_outer_margin(
+    sidebar_visible: bool,
+    right_panel_visible: bool,
+) -> Margin {
+    Margin {
+        left: if sidebar_visible {
+            GLASS_HALF_GAP
+        } else {
+            GLASS_OUTER
+        },
+        right: if right_panel_visible {
+            GLASS_HALF_GAP
+        } else {
+            GLASS_OUTER
+        },
+        top: GLASS_OUTER,
+        bottom: GLASS_HALF_GAP,
+    }
+}
+
+/// Outer margin for a right-hand glass panel (queue, lyrics, or friends).
+/// Only the outermost panel touching the window's right edge uses `GLASS_OUTER`;
+/// inner stacked panels use `GLASS_HALF_GAP` so adjacent right panels keep an
+/// exact `8px` gutter between them.
+pub const fn glass_right_panel_outer_margin(outermost_right: bool) -> Margin {
+    Margin {
+        left: GLASS_HALF_GAP,
+        right: if outermost_right {
+            GLASS_OUTER
+        } else {
+            GLASS_HALF_GAP
+        },
+        top: GLASS_OUTER,
+        bottom: GLASS_HALF_GAP,
+    }
+}
+
+/// Outer margin for the floating bottom playback card in Liquid Glass mode so
+/// its left, right, and bottom edges align pixel-for-pixel with the outer grid.
+pub const fn glass_player_bar_outer_margin() -> Margin {
+    Margin {
+        left: GLASS_OUTER,
+        right: GLASS_OUTER,
+        top: GLASS_HALF_GAP,
+        bottom: GLASS_OUTER,
+    }
+}
+
 /// Returns whether the experimental Liquid Glass theme is currently active.
 #[inline]
 pub fn is_enabled(app: &App) -> bool {
@@ -788,5 +855,275 @@ mod tests {
         assert_eq!(target_track_tint(true, None, None), None);
         assert_eq!(target_track_tint(false, Some(red), Some(blue)), None);
         assert_eq!(target_track_tint(false, Some(red), None), None);
+    }
+
+    #[test]
+    fn glass_grid_margins_keep_exact_8px_edges_and_gutters() {
+        let sidebar = glass_sidebar_outer_margin();
+        let bar = glass_player_bar_outer_margin();
+        let right_outer = glass_right_panel_outer_margin(true);
+        let right_inner = glass_right_panel_outer_margin(false);
+
+        // Outer window edges match pixel-for-pixel.
+        assert_eq!(sidebar.left, GLASS_OUTER);
+        assert_eq!(bar.left, GLASS_OUTER);
+        assert_eq!(bar.right, GLASS_OUTER);
+        assert_eq!(bar.bottom, GLASS_OUTER);
+        assert_eq!(right_outer.right, GLASS_OUTER);
+        assert_eq!(sidebar.top, GLASS_OUTER);
+        assert_eq!(right_outer.top, GLASS_OUTER);
+        assert_eq!(right_inner.top, GLASS_OUTER);
+
+        // Every internal vertical and horizontal boundary sums to exact 8px.
+        assert_eq!(sidebar.bottom + bar.top, GLASS_OUTER);
+        assert_eq!(right_outer.bottom + bar.top, GLASS_OUTER);
+        assert_eq!(right_inner.bottom + bar.top, GLASS_OUTER);
+        assert_eq!(right_inner.right + right_outer.left, GLASS_OUTER);
+
+        // Central panel adapts cleanly for all 4 sidebar/right-panel visibility states.
+        for sidebar_visible in [false, true] {
+            for right_visible in [false, true] {
+                let central = glass_central_outer_margin(sidebar_visible, right_visible);
+                assert_eq!(central.top, GLASS_OUTER);
+                assert_eq!(central.bottom + bar.top, GLASS_OUTER);
+                if sidebar_visible {
+                    assert_eq!(sidebar.right + central.left, GLASS_OUTER);
+                } else {
+                    assert_eq!(central.left, GLASS_OUTER);
+                }
+                if right_visible {
+                    assert_eq!(central.right + right_outer.left, GLASS_OUTER);
+                } else {
+                    assert_eq!(central.right, GLASS_OUTER);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_grid_egui_panels_align_pixel_for_pixel() {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let outer = f32::from(GLASS_OUTER);
+
+        for (sidebar_on, queue_on, lyrics_on, friends_on) in [
+            (true, false, true, false),
+            (true, true, true, false),
+            (true, false, false, true),
+            (true, false, false, false),
+            (false, false, true, false),
+            (false, false, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut bar_card = Rect::NOTHING;
+            let mut sidebar_card = None;
+            let mut queue_card = None;
+            let mut lyrics_card = None;
+            let mut friends_card = None;
+            let mut central_card = Rect::NOTHING;
+
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Panel::bottom("player-bar")
+                        .exact_size(theme::PLAYER_BAR_HEIGHT + 4.0)
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(
+                            Frame::new()
+                                .fill(Color32::TRANSPARENT)
+                                .outer_margin(glass_player_bar_outer_margin())
+                                .inner_margin(Margin::symmetric(16, 4)),
+                        )
+                        .show(ui, |ui| {
+                            bar_card = ui.max_rect().expand2(egui::vec2(16.0, 4.0));
+                        });
+
+                    if sidebar_on {
+                        egui::Panel::left("sidebar")
+                            .resizable(true)
+                            .default_size(250.0)
+                            .show_separator_line(false)
+                            .frame(
+                                Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .outer_margin(glass_sidebar_outer_margin())
+                                    .inner_margin(Margin {
+                                        left: 12,
+                                        right: 8,
+                                        top: 12,
+                                        bottom: 8,
+                                    }),
+                            )
+                            .show(ui, |ui| {
+                                sidebar_card = Some(Rect::from_min_max(
+                                    egui::pos2(
+                                        ui.max_rect().left() - 12.0,
+                                        ui.max_rect().top() - 12.0,
+                                    ),
+                                    egui::pos2(
+                                        ui.max_rect().right() + 8.0,
+                                        ui.max_rect().bottom() + 8.0,
+                                    ),
+                                ));
+                                ui.allocate_space(ui.available_size());
+                            });
+                    }
+
+                    if queue_on {
+                        egui::Panel::right("queue-panel")
+                            .resizable(true)
+                            .default_size(300.0)
+                            .show_separator_line(false)
+                            .frame(
+                                Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .outer_margin(glass_right_panel_outer_margin(true))
+                                    .inner_margin(Margin::symmetric(12, 12)),
+                            )
+                            .show(ui, |ui| {
+                                queue_card = Some(ui.max_rect().expand(12.0));
+                                ui.allocate_space(ui.available_size());
+                            });
+                    }
+
+                    if lyrics_on {
+                        egui::Panel::right("lyrics-panel")
+                            .resizable(true)
+                            .default_size(320.0)
+                            .show_separator_line(false)
+                            .frame(
+                                Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .outer_margin(glass_right_panel_outer_margin(!queue_on))
+                                    .inner_margin(Margin::symmetric(14, 12)),
+                            )
+                            .show(ui, |ui| {
+                                lyrics_card = Some(ui.max_rect().expand2(egui::vec2(14.0, 12.0)));
+                                ui.allocate_space(ui.available_size());
+                            });
+                    }
+
+                    if friends_on {
+                        egui::Panel::right("friends-panel")
+                            .resizable(true)
+                            .default_size(300.0)
+                            .show_separator_line(false)
+                            .frame(
+                                Frame::new()
+                                    .fill(Color32::TRANSPARENT)
+                                    .outer_margin(glass_right_panel_outer_margin(
+                                        !queue_on && !lyrics_on,
+                                    ))
+                                    .inner_margin(Margin::symmetric(12, 12)),
+                            )
+                            .show(ui, |ui| {
+                                friends_card = Some(ui.max_rect().expand(12.0));
+                                ui.allocate_space(ui.available_size());
+                            });
+                    }
+
+                    egui::CentralPanel::default()
+                        .frame(
+                            Frame::new()
+                                .fill(Color32::TRANSPARENT)
+                                .outer_margin(glass_central_outer_margin(
+                                    sidebar_on,
+                                    queue_on || lyrics_on || friends_on,
+                                ))
+                                .inner_margin(Margin::symmetric(6, 4)),
+                        )
+                        .show(ui, |ui| {
+                            central_card = ui.max_rect().expand2(egui::vec2(6.0, 4.0));
+                        });
+                },
+            );
+            output.textures_delta.clear();
+
+            assert!(
+                (bar_card.left() - outer).abs() < 0.01,
+                "bar_card={bar_card:?}"
+            );
+            assert!(
+                (bar_card.right() - (screen.right() - outer)).abs() < 0.01,
+                "bar_card={bar_card:?}"
+            );
+            assert!(
+                (bar_card.bottom() - (screen.bottom() - outer)).abs() < 0.01,
+                "bar_card={bar_card:?}"
+            );
+
+            assert!(
+                (central_card.top() - outer).abs() < 0.01,
+                "central_card={central_card:?}"
+            );
+            assert!(
+                ((bar_card.top() - central_card.bottom()) - outer).abs() < 0.01,
+                "bar_card={bar_card:?} central_card={central_card:?}"
+            );
+
+            if let Some(sb) = sidebar_card {
+                assert!(
+                    (sb.left() - bar_card.left()).abs() < 0.01,
+                    "sb={sb:?} bar_card={bar_card:?}"
+                );
+                assert!(
+                    (sb.top() - central_card.top()).abs() < 0.01,
+                    "sb={sb:?} central_card={central_card:?}"
+                );
+                assert!(
+                    (sb.bottom() - central_card.bottom()).abs() < 0.01,
+                    "sb={sb:?} central_card={central_card:?}"
+                );
+                assert!(
+                    ((central_card.left() - sb.right()) - outer).abs() < 0.01,
+                    "sb={sb:?} central_card={central_card:?} bar_card={bar_card:?}"
+                );
+            } else {
+                assert!(
+                    (central_card.left() - bar_card.left()).abs() < 0.01,
+                    "central_card={central_card:?} bar_card={bar_card:?}"
+                );
+            }
+
+            let right_cards: Vec<Rect> = [friends_card, lyrics_card, queue_card]
+                .into_iter()
+                .flatten()
+                .collect();
+            if right_cards.is_empty() {
+                assert!(
+                    (central_card.right() - bar_card.right()).abs() < 0.01,
+                    "central_card={central_card:?} bar_card={bar_card:?}"
+                );
+            } else {
+                assert!(
+                    ((right_cards[0].left() - central_card.right()) - outer).abs() < 0.01,
+                    "right_cards={right_cards:?} central_card={central_card:?}"
+                );
+                for pair in right_cards.windows(2) {
+                    assert!(
+                        ((pair[1].left() - pair[0].right()) - outer).abs() < 0.01,
+                        "pair={pair:?}"
+                    );
+                }
+                let outermost = *right_cards.last().unwrap();
+                assert!(
+                    (outermost.right() - bar_card.right()).abs() < 0.01,
+                    "outermost={outermost:?} bar_card={bar_card:?}"
+                );
+                for card in right_cards {
+                    assert!(
+                        (card.top() - central_card.top()).abs() < 0.01,
+                        "card={card:?} central_card={central_card:?}"
+                    );
+                    assert!(
+                        (card.bottom() - central_card.bottom()).abs() < 0.01,
+                        "card={card:?} central_card={central_card:?}"
+                    );
+                }
+            }
+        }
     }
 }

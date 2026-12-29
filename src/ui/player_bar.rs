@@ -51,19 +51,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let bar_tint = super::liquid_glass::active_track_tint(app, ui.ctx());
     let fill = eased_fill(ui.ctx(), palette.panel, bar_tint);
     let bar_height = if floating {
-        theme::PLAYER_BAR_HEIGHT + 12.0
+        theme::PLAYER_BAR_HEIGHT + 4.0
     } else {
         theme::PLAYER_BAR_HEIGHT
     };
     let frame = if floating {
         Frame::new()
             .fill(Color32::TRANSPARENT)
-            .outer_margin(Margin {
-                left: 14,
-                right: 14,
-                top: 4,
-                bottom: 10,
-            })
+            .outer_margin(super::liquid_glass::glass_player_bar_outer_margin())
             .inner_margin(Margin::symmetric(16, 4))
     } else if glass {
         Frame::new()

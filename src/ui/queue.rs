@@ -50,12 +50,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let frame = if glass {
         Frame::new()
             .fill(egui::Color32::TRANSPARENT)
-            .outer_margin(Margin {
-                left: 4,
-                right: 8,
-                top: 8,
-                bottom: 6,
-            })
+            .outer_margin(super::liquid_glass::glass_right_panel_outer_margin(true))
             .inner_margin(Margin::symmetric(12, 12))
     } else {
         Frame::new()
@@ -70,7 +65,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         .frame(frame);
     let response = panel.show(ui, |ui| {
         if glass {
-            super::liquid_glass::paint_panel_chrome(app, ui, ui.max_rect().expand(10.0));
+            super::liquid_glass::paint_panel_chrome(app, ui, ui.max_rect().expand(12.0));
         } else if let Some(tint) = track_tint {
             super::liquid_glass::paint_side_panel_tint(
                 ui,

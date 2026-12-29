@@ -93,9 +93,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.lyrics_fullscreen.is_none() {
         liquid_glass::paint_window_backdrop(app, ui);
     }
-    let hide_bottom_bar = app.lyrics_fullscreen.is_some()
-        && app.exp_prefs.lyrics.enabled
-        && (app.exp_prefs.stage_active() || app.exp_prefs.lyrics.show_media_controls);
+    let hide_bottom_bar = hide_bottom_bar_for_lyrics(
+        app.lyrics_fullscreen.is_some(),
+        app.exp_prefs.lyrics.enabled,
+    );
     if !hide_bottom_bar {
         player_bar::show(app, ui);
     }
@@ -129,6 +130,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
     caption_buttons(ui, &app.palette, app.locale);
     fastframe_titlebar::resize(ui);
+}
+
+/// Fullscreen Liquid Karaoke never falls back to the full-width `player_bar`
+/// (it renders either its miniature floating capsule or a clean unobstructed
+/// view when Controls are off). Classic fullscreen lyrics keeps the standard bar.
+pub(crate) const fn hide_bottom_bar_for_lyrics(
+    lyrics_fullscreen: bool,
+    advanced_lyrics_enabled: bool,
+) -> bool {
+    lyrics_fullscreen && advanced_lyrics_enabled
 }
 
 /// Everything drawn over the page, whichever view is under it: the device
@@ -362,15 +373,16 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
     let track_tint = (!glass)
         .then(|| liquid_glass::active_track_tint(app, ui.ctx()))
         .flatten();
+    let right_panel_visible = app.show_queue_panel
+        || app.show_friends_panel
+        || (app.show_lyrics_panel && !app.exp_prefs.stage_active());
     let frame = if glass {
         Frame::new()
             .fill(Color32::TRANSPARENT)
-            .outer_margin(Margin {
-                left: 6,
-                right: 8,
-                top: 8,
-                bottom: 6,
-            })
+            .outer_margin(liquid_glass::glass_central_outer_margin(
+                app.settings.sidebar_visible,
+                right_panel_visible,
+            ))
             .inner_margin(Margin::symmetric(6, 4))
     } else {
         Frame::new().fill(palette.window)
@@ -976,6 +988,17 @@ mod window_chrome_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_liquid_karaoke_always_hides_full_width_player_bar() {
+        // Fullscreen Liquid Karaoke never falls back to the full-width player_bar,
+        // whether floating Controls are toggled ON or OFF.
+        assert!(hide_bottom_bar_for_lyrics(true, true));
+        // Classic fullscreen lyrics and non-fullscreen views keep the standard bar.
+        assert!(!hide_bottom_bar_for_lyrics(true, false));
+        assert!(!hide_bottom_bar_for_lyrics(false, true));
+        assert!(!hide_bottom_bar_for_lyrics(false, false));
+    }
 
     #[test]
     fn panel_minimum_fits_a_portrait_monitor() {

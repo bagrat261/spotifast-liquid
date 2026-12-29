@@ -398,17 +398,30 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         app.settings.lyrics_width,
         ui.available_width() - super::topbar::least_width(ui.ctx()),
     );
+    let glass = super::liquid_glass::is_enabled(app);
+    let outermost_right = !app.show_queue_panel;
+    let frame = if glass {
+        Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .outer_margin(super::liquid_glass::glass_right_panel_outer_margin(
+                outermost_right,
+            ))
+            .inner_margin(Margin::symmetric(12, 12))
+    } else {
+        Frame::new()
+            .fill(palette.panel)
+            .inner_margin(Margin::symmetric(12, 12))
+    };
     let panel = egui::Panel::right("lyrics-panel")
         .resizable(true)
         .default_size(app.settings.lyrics_width)
         .size_range(fit.range.clone())
         .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(palette.panel)
-                .inner_margin(Margin::symmetric(12, 12)),
-        );
+        .frame(frame);
     let response = panel.show(ui, |ui| {
+        if glass {
+            super::liquid_glass::paint_panel_chrome(app, ui, ui.max_rect().expand(12.0));
+        }
         let window_controls = super::window_controls_reservation(
             ui.ctx(),
             app.show_queue_panel,

@@ -24,15 +24,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     } else {
         theme::Palette::dark().window
     };
+    let outermost_right = !app.show_queue_panel;
     let panel_frame = if glass_on {
         Frame::new()
             .fill(panel_fill)
-            .outer_margin(Margin {
-                left: 4,
-                right: 8,
-                top: 8,
-                bottom: 6,
-            })
+            .outer_margin(crate::ui::liquid_glass::glass_right_panel_outer_margin(
+                outermost_right,
+            ))
             .inner_margin(Margin::symmetric(14, 12))
     } else {
         Frame::new()
@@ -238,7 +236,7 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             }
 
             let top = theme::titlebar_inset(ui.ctx()) + 20.0;
-            let bottom_reserve = if prefs.show_media_controls { 86.0 } else { 24.0 };
+            let bottom_reserve = if prefs.show_media_controls { 70.0 } else { 24.0 };
             let outer = Rect::from_min_max(
                 pos2(rect.left() + 40.0, rect.top() + top),
                 pos2(rect.right() - 40.0, (rect.bottom() - bottom_reserve).max(rect.top() + top + 120.0)),
@@ -295,13 +293,7 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             };
 
             if prefs.show_media_controls {
-                let bar_w = (rect.width() * 0.58)
-                    .clamp(640.0, 700.0)
-                    .min((rect.width() - 48.0).max(320.0));
-                let bar_rect = Rect::from_center_size(
-                    pos2(rect.center().x, rect.bottom() - 42.0),
-                    vec2(bar_w, 56.0),
-                );
+                let bar_rect = floating_capsule_rect(rect);
                 paint_floating_media_controls(app, ui, bar_rect, pos_ms);
             }
 
@@ -458,6 +450,24 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
     }
 }
 
+pub(super) const FLOATING_CAPSULE_HEIGHT: f32 = 44.0;
+pub(super) const FLOATING_CAPSULE_BOTTOM_OFFSET: f32 = 34.0;
+
+/// Computes the sleek miniature centered capsule rect for fullscreen Liquid
+/// Karaoke (`420..=520 x 44px` on normal windows, clamping gracefully when narrow).
+pub(super) fn floating_capsule_rect(viewport: Rect) -> Rect {
+    let width = (viewport.width() * 0.44)
+        .clamp(420.0, 520.0)
+        .min((viewport.width() - 48.0).max(300.0));
+    Rect::from_center_size(
+        pos2(
+            viewport.center().x,
+            viewport.bottom() - FLOATING_CAPSULE_BOTTOM_OFFSET,
+        ),
+        vec2(width, FLOATING_CAPSULE_HEIGHT),
+    )
+}
+
 fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, pos_ms: u32) {
     let Some(now) = app.now_playing() else {
         return;
@@ -467,95 +477,128 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     liquid_shader::paint_glass_surface(
         ui.painter(),
         rect,
-        24.0,
+        FLOATING_CAPSULE_HEIGHT * 0.5,
         true,
-        0.68,
+        0.72,
         true,
         Some(album_tint),
     );
-    let inner = rect.shrink2(vec2(18.0, 8.0));
+    let inner = rect.shrink2(vec2(14.0, 6.0));
     let mut bar = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    bar.spacing_mut().item_spacing.x = 12.0;
+    let gap = 6.0;
+    bar.spacing_mut().item_spacing.x = gap;
 
     if theme::icon_button(
         &mut bar,
         Icon::SkipBack,
-        18.0,
+        15.0,
         Color32::from_gray(220),
         Color32::WHITE,
-        "Previous",
+        &gettext(app.locale, "Previous"),
     )
     .clicked()
     {
         app.actions.push(Action::Previous);
     }
-    let play_icon = if now.playing { Icon::Pause } else { Icon::Play };
-    if theme::icon_button(
-        &mut bar,
-        play_icon,
-        22.0,
-        Color32::WHITE,
-        play_hover,
-        if now.playing { "Pause" } else { "Play" },
-    )
-    .clicked()
-    {
+
+    let (play_rect, play_resp) = bar.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let play_fill = if play_resp.hovered() {
+        play_hover
+    } else {
+        Color32::WHITE
+    };
+    bar.painter()
+        .circle_filled(play_rect.center(), 15.0, play_fill);
+    let play_icon = if now.playing {
+        Icon::PauseFilled
+    } else {
+        Icon::PlayFilled
+    };
+    let play_glyph = 14.0;
+    play_icon
+        .image(Color32::from_rgb(14, 18, 26), play_glyph)
+        .paint_at(
+            &bar,
+            Rect::from_center_size(
+                play_rect.center() + theme::play_glyph_offset(play_icon, play_glyph),
+                egui::Vec2::splat(play_glyph),
+            ),
+        );
+    let play_resp = play_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(gettext(
+            app.locale,
+            if now.playing { "Pause" } else { "Play" },
+        ));
+    if play_resp.clicked() {
         app.actions.push(Action::TogglePlay);
     }
+
     if theme::icon_button(
         &mut bar,
         Icon::SkipForward,
-        18.0,
+        15.0,
         Color32::from_gray(220),
         Color32::WHITE,
-        "Next",
+        &gettext(app.locale, "Next"),
     )
     .clicked()
     {
         app.actions.push(Action::Next);
     }
 
-    bar.add_space(6.0);
     bar.label(
         egui::RichText::new(format_mmss(pos_ms))
-            .font(theme::regular(12.0))
+            .font(theme::regular(11.5))
             .color(Color32::from_gray(210)),
     );
 
-    // Reserve exact room for the duration label plus the vertical separator,
-    // mute button, and sleek volume slider on the right.
+    // Reserve exact room for duration, hairline, mute button, and sleek volume rail
+    // so all controls stay crisp with zero cramping or overflow down to 920px width.
     let dur_text = format_mmss(now.duration_ms);
     let dur_color = Color32::from_gray(180);
     let dur_w = bar
         .painter()
-        .layout_no_wrap(dur_text.clone(), theme::regular(12.0), dur_color)
+        .layout_no_wrap(dur_text.clone(), theme::regular(11.5), dur_color)
         .size()
-        .x
-        + bar.spacing().item_spacing.x
-        + 4.0;
-    let vol_slider_w = 80.0;
-    let vol_icon_w = 18.0 + theme::ICON_BUTTON_PAD;
+        .x;
+    let vol_slider_w = if inner.width() < 340.0 { 44.0 } else { 64.0 };
+    let vol_icon_w = 15.0 + theme::ICON_BUTTON_PAD;
     let sep_w = 1.0;
-    let vol_section_w = sep_w + vol_icon_w + vol_slider_w + bar.spacing().item_spacing.x * 3.0;
-    let remaining_w = (bar.available_width() - dur_w - vol_section_w).max(40.0);
+    let right_reserve = dur_w + sep_w + vol_icon_w + vol_slider_w + gap * 4.0 + 2.0;
+    let remaining_w = (bar.available_width() - right_reserve).max(36.0);
     let (track_rect, track_resp) =
         bar.allocate_exact_size(vec2(remaining_w, 16.0), Sense::click_and_drag());
     let cy = track_rect.center().y;
-    let rail = Rect::from_min_max(pos2(track_rect.left(), cy - 2.5), pos2(track_rect.right(), cy + 2.5));
-    bar.painter()
-        .rect_filled(rail, CornerRadius::same(3), Color32::from_rgba_unmultiplied(255, 255, 255, 45));
+    let rail = Rect::from_min_max(
+        pos2(track_rect.left(), cy - 1.5),
+        pos2(track_rect.right(), cy + 1.5),
+    );
+    bar.painter().rect_filled(
+        rail,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+    );
     let frac = if now.duration_ms > 0 {
         (pos_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let filled = Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * frac, rail.bottom()));
+    let filled = Rect::from_min_max(
+        rail.min,
+        pos2(rail.left() + rail.width() * frac, rail.bottom()),
+    );
     bar.painter()
-        .rect_filled(filled, CornerRadius::same(3), Color32::WHITE);
+        .rect_filled(filled, CornerRadius::same(2), Color32::WHITE);
+    if track_resp.hovered() || track_resp.dragged() {
+        let thumb_x = rail.left() + rail.width() * frac;
+        bar.painter()
+            .circle_filled(pos2(thumb_x, cy), 4.5, Color32::WHITE);
+    }
     if (track_resp.clicked() || track_resp.dragged())
         && now.duration_ms > 0
         && let Some(pointer) = track_resp.interact_pointer_pos()
@@ -568,16 +611,16 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
 
     bar.label(
         egui::RichText::new(dur_text)
-            .font(theme::regular(12.0))
+            .font(theme::regular(11.5))
             .color(dur_color),
     );
 
     // Subtle translucent separator hairline between seek & volume controls.
-    let (sep_rect, _) = bar.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+    let (sep_rect, _) = bar.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
     bar.painter().rect_filled(
         sep_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 35),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38),
     );
 
     let volume = now.volume_percent;
@@ -587,6 +630,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     };
     let adjustable = !app.soloist_waiting() && now.can_set_volume;
     let vol_controls = bar.add_enabled_ui(adjustable, |ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         let icon = floating_volume_icon(shown);
         let vol_tip = if shown == 0 {
             gettext(app.locale, "Unmute")
@@ -596,7 +640,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
         if theme::icon_button(
             ui,
             icon,
-            18.0,
+            15.0,
             Color32::from_gray(220),
             play_hover,
             &vol_tip,
@@ -610,13 +654,13 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             ui.allocate_exact_size(vec2(vol_slider_w, 16.0), Sense::click_and_drag());
         let vcy = vol_rect.center().y;
         let vrail = Rect::from_min_max(
-            pos2(vol_rect.left(), vcy - 2.5),
-            pos2(vol_rect.right(), vcy + 2.5),
+            pos2(vol_rect.left(), vcy - 1.5),
+            pos2(vol_rect.right(), vcy + 1.5),
         );
         ui.painter().rect_filled(
             vrail,
-            CornerRadius::same(3),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 45),
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 48),
         );
         let vfrac = (f32::from(shown) / 100.0).clamp(0.0, 1.0);
         let vfilled = Rect::from_min_max(
@@ -624,11 +668,11 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             pos2(vrail.left() + vrail.width() * vfrac, vrail.bottom()),
         );
         ui.painter()
-            .rect_filled(vfilled, CornerRadius::same(3), Color32::WHITE);
+            .rect_filled(vfilled, CornerRadius::same(2), Color32::WHITE);
         if vol_resp.hovered() || vol_resp.dragged() {
             let thumb_x = vrail.left() + vrail.width() * vfrac;
             ui.painter()
-                .circle_filled(pos2(thumb_x, vcy), 5.0, Color32::WHITE);
+                .circle_filled(pos2(thumb_x, vcy), 4.5, Color32::WHITE);
         }
 
         if let Some(pointer) = vol_resp.interact_pointer_pos() {
