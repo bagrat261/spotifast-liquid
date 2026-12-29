@@ -56,31 +56,15 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         }
         let (pos_ms, playing, colors_moving) = prepare_playback_and_colors(app, ui.ctx(), true);
 
-        // Background: when full-window Liquid Glass is active, blend seamlessly
-        // over the shared animated backdrop with frosted glass chrome and a soft
-        // contrast scrim instead of drawing a second mismatched shader seam.
+        // Background: when full-window Liquid Glass is active, use the exact same
+        // unified docked panel chrome as sidebar/central/queue/friends/player_bar
+        // so every card shares identical brightness and edge crispness.
         if glass_on {
+            crate::ui::liquid_glass::paint_panel_chrome(app, ui, rect);
             let lg = &app.exp_prefs.liquid_glass;
-            let painter = ui.painter().with_clip_rect(rect);
-            let dark_glass = lg.is_dark(app.palette.dark);
-            let effective_alpha = if lg.is_oled() {
-                lg.transparency.max(0.68)
-            } else {
-                (lg.transparency.clamp(0.35, 0.92) * 0.72).clamp(0.32, 0.70)
-            };
-            liquid_shader::paint_glass_surface_ex(
-                &painter,
-                rect,
-                lg.corner_radius,
-                true,
-                lg.is_oled(),
-                effective_alpha,
-                lg.refraction_highlights,
-                Some(primary_album_tint(app)),
-            );
-            if !dark_glass {
+            if !lg.is_dark(app.palette.dark) {
                 // Keep white karaoke text legible over the Light Liquid Glass backdrop.
-                painter.rect_filled(
+                ui.painter().rect_filled(
                     rect,
                     CornerRadius::same(lg.corner_radius.round().clamp(0.0, 32.0) as u8),
                     Color32::from_rgba_unmultiplied(10, 14, 24, 96),
@@ -235,11 +219,11 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 crate::ui::lyrics::classic_background_for_advanced(app, ui, rect);
             }
 
-            let top = theme::titlebar_inset(ui.ctx()) + 20.0;
-            let bottom_reserve = if prefs.show_media_controls { 70.0 } else { 24.0 };
+            let pad_x = (rect.width() * 0.03).clamp(20.0, 56.0);
+            let top = theme::titlebar_inset(ui.ctx()) + 12.0;
             let outer = Rect::from_min_max(
-                pos2(rect.left() + 40.0, rect.top() + top),
-                pos2(rect.right() - 40.0, (rect.bottom() - bottom_reserve).max(rect.top() + top + 120.0)),
+                pos2(rect.left() + pad_x, rect.top() + top),
+                pos2(rect.right() - pad_x, (rect.bottom() - 8.0).max(rect.top() + top + 120.0)),
             );
 
             let mut header_ui = ui.new_child(UiBuilder::new().max_rect(outer));
@@ -251,13 +235,13 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             }
 
             let below = Rect::from_min_max(
-                pos2(outer.left(), header_ui.min_rect().bottom() + 18.0),
+                pos2(outer.left(), header_ui.min_rect().bottom() + 8.0),
                 outer.max,
             );
 
             let spring_moving = if prefs.cinema_mode || rect.width() < 920.0 {
                 // Cinema / single-column centered karaoke
-                let col_w = (below.width() * 0.78).clamp(360.0, 960.0).min(below.width());
+                let col_w = (below.width() * 0.86).clamp(360.0, 1280.0).min(below.width());
                 let col = Rect::from_min_max(
                     pos2(below.center().x - col_w * 0.5, below.top()),
                     pos2(below.center().x + col_w * 0.5, below.bottom()),
@@ -269,17 +253,19 @@ pub(super) fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 }
                 render_karaoke_list(app, &mut content, pos_ms, true)
             } else {
-                // Side-by-side: floating cover glass card on the left, progressive karaoke on the right
-                let gap = 56.0;
-                let side = (below.width() * 0.34)
-                    .min(below.height() - 120.0)
-                    .clamp(220.0, 440.0);
-                let lyrics_w = (below.width() - side - gap).clamp(320.0, 760.0);
+                // Side-by-side: proportional floating cover on the left, full-height lyrics on the right
+                let gap = (below.width() * 0.045).clamp(36.0, 84.0);
+                let side = (below.width() * 0.30)
+                    .min(below.height() * 0.66)
+                    .clamp(240.0, 580.0);
+                let lyrics_w = (below.width() - side - gap).max(320.0);
                 let total_w = side + gap + lyrics_w;
                 let left = below.center().x - total_w * 0.5;
+                let cover_center_y =
+                    below.center().y - if prefs.show_media_controls { 18.0 } else { 0.0 };
 
                 let cover_col = Rect::from_min_size(
-                    pos2(left, below.center().y - (side + 110.0) * 0.5),
+                    pos2(left, (cover_center_y - (side + 110.0) * 0.5).max(below.top())),
                     vec2(side, side + 110.0),
                 );
                 paint_cover_column(app, ui, cover_col);
@@ -468,24 +454,28 @@ pub(super) fn floating_capsule_rect(viewport: Rect) -> Rect {
     )
 }
 
-fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, pos_ms: u32) {
+pub(super) fn paint_floating_media_controls(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    pos_ms: u32,
+) {
     let Some(now) = app.now_playing() else {
         return;
     };
+    let palette = theme::Palette::dark();
     let album_tint = primary_album_tint(app);
     let play_hover = crate::ui::blend(album_tint, Color32::WHITE, 0.35);
-    liquid_shader::paint_glass_surface(
+    liquid_shader::paint_floating_capsule_surface(
         ui.painter(),
         rect,
         FLOATING_CAPSULE_HEIGHT * 0.5,
-        true,
-        0.72,
-        true,
         Some(album_tint),
     );
     let inner = rect.shrink2(vec2(14.0, 6.0));
     let mut bar = ui.new_child(
         UiBuilder::new()
+            .id_salt("floating-karaoke-capsule")
             .max_rect(inner)
             .layout(Layout::left_to_right(Align::Center)),
     );
@@ -509,7 +499,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     let play_fill = if play_resp.hovered() {
         play_hover
     } else {
-        Color32::WHITE
+        Color32::from_rgba_unmultiplied(255, 255, 255, 238)
     };
     bar.painter()
         .circle_filled(play_rect.center(), 15.0, play_fill);
@@ -620,7 +610,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     bar.painter().rect_filled(
         sep_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
     );
 
     let volume = now.volume_percent;
@@ -650,52 +640,24 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             app.actions.push(Action::ToggleMute);
         }
 
-        let (vol_rect, vol_resp) =
-            ui.allocate_exact_size(vec2(vol_slider_w, 16.0), Sense::click_and_drag());
-        let vcy = vol_rect.center().y;
-        let vrail = Rect::from_min_max(
-            pos2(vol_rect.left(), vcy - 1.5),
-            pos2(vol_rect.right(), vcy + 1.5),
-        );
-        ui.painter().rect_filled(
-            vrail,
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 48),
-        );
-        let vfrac = (f32::from(shown) / 100.0).clamp(0.0, 1.0);
-        let vfilled = Rect::from_min_max(
-            vrail.min,
-            pos2(vrail.left() + vrail.width() * vfrac, vrail.bottom()),
-        );
-        ui.painter()
-            .rect_filled(vfilled, CornerRadius::same(2), Color32::WHITE);
-        if vol_resp.hovered() || vol_resp.dragged() {
-            let thumb_x = vrail.left() + vrail.width() * vfrac;
-            ui.painter()
-                .circle_filled(pos2(thumb_x, vcy), 4.5, Color32::WHITE);
-        }
-
-        if let Some(pointer) = vol_resp.interact_pointer_pos() {
-            let p = ((pointer.x - vrail.left()) / vrail.width().max(1.0)).clamp(0.0, 1.0);
-            if vol_resp.dragged() {
+        match widgets::thin_slider(
+            ui,
+            &palette,
+            ui.scope_id().with("volume"),
+            &gettext(app.locale, "Volume (%)"),
+            f32::from(shown) / 100.0,
+            vol_slider_w,
+            Some(0.05),
+        ) {
+            widgets::SliderEvent::Dragging(p) => {
                 app.volume_preview = Some(p);
                 app.actions.push(Action::PreviewVolume(clamp_volume_percent(p)));
-            } else if vol_resp.drag_stopped() || vol_resp.clicked() {
+            }
+            widgets::SliderEvent::Committed(p) => {
                 app.volume_preview = None;
                 app.actions.push(Action::SetVolume(clamp_volume_percent(p)));
             }
-        }
-        if vol_resp.hovered() {
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y.abs() > 0.5 {
-                let delta = (scroll_y / 120.0) * 0.05;
-                let base = app
-                    .volume_preview
-                    .unwrap_or_else(|| f32::from(shown) / 100.0);
-                let next = (base + delta).clamp(0.0, 1.0);
-                app.volume_preview = None;
-                app.actions.push(Action::SetVolume(clamp_volume_percent(next)));
-            }
+            widgets::SliderEvent::None => {}
         }
     });
     if !adjustable {

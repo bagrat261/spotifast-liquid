@@ -424,7 +424,7 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
     } else {
         (lg.transparency.clamp(0.35, 0.92) * GLASS_PANEL_ALPHA_SCALE).clamp(0.32, 0.78)
     };
-    liquid_shader::paint_glass_surface_ex(
+    liquid_shader::paint_docked_glass_surface_ex(
         ui.painter(),
         rect,
         lg.corner_radius,

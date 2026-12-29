@@ -276,19 +276,25 @@ pub(crate) fn stage_backdrop_params(
 fn columns(area: Rect, full: bool) -> (Rect, Rect) {
     let w = area.width();
     let wide = full && w >= 950.0;
-    let left = area.left() + w * if wide { 0.075 } else { 0.04 };
-    let side = (w * if wide { 0.232 } else { 0.30 })
+    let left = area.left() + w * if wide { 0.035 } else { 0.035 };
+    let side = (w * if wide { 0.28 } else { 0.30 })
         .max(142.0)
         .min(area.height() - 124.0)
-        .min(480.0)
+        .min(if wide { 560.0 } else { 480.0 })
         .max(0.0);
+    let card_center_y = area.center().y - if full { 16.0 } else { 0.0 };
     let card = Rect::from_min_size(
-        pos2(left, area.center().y - (side + 124.0) * 0.5),
+        pos2(left, (card_center_y - (side + 124.0) * 0.5).max(area.top())),
         vec2(side, side + 124.0),
     );
+    let gap = if wide {
+        (w * 0.045).clamp(28.0, 72.0)
+    } else {
+        (w * 0.03).clamp(16.0, 36.0)
+    };
     let mut lyrics = area;
-    lyrics.min.x = (area.left() + w * if wide { 0.42 } else { 0.37 }).max(card.right() + 12.0);
-    lyrics.max.x -= w * if wide { 0.10 } else { 0.03 };
+    lyrics.min.x = (card.right() + gap).min(area.right() - 160.0);
+    lyrics.max.x -= w * if wide { 0.035 } else { 0.025 };
     (card, lyrics)
 }
 
@@ -329,7 +335,11 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     } else {
         0.0
     };
-    let margin = (rect.width() * 0.055).clamp(12.0, 96.0);
+    let margin = if full {
+        (rect.width() * 0.03).clamp(16.0, 56.0)
+    } else {
+        (rect.width() * 0.04).clamp(12.0, 48.0)
+    };
     let mut head = rect.shrink2(vec2(margin, 0.0));
     head.min.y += inset + 8.0;
     head.max.y = head.top() + 38.0;
@@ -388,8 +398,8 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     });
     let rail = full && prefs.show_media_controls;
     let mut area = rect;
-    area.min.y = head.bottom() + 6.0;
-    area.max.y -= if rail { 68.0 } else { 24.0 };
+    area.min.y = head.bottom() + 4.0;
+    area.max.y -= 8.0;
     let (card, lyrics) = columns(area, full);
     let single = prefs.cinema_mode
         || card.width() < 138.0
@@ -408,15 +418,9 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         content.add_space(10.0);
     }
     let scrolling = render_karaoke_list(app, &mut content, pos_ms, full);
-    if rail && let Some(now) = app.now_playing() {
-        let bar = Rect::from_center_size(
-            pos2(rect.center().x, rect.bottom() - panels::FLOATING_CAPSULE_BOTTOM_OFFSET),
-            vec2(
-                420.0_f32.min((rect.width() - 24.0).max(300.0)),
-                panels::FLOATING_CAPSULE_HEIGHT,
-            ),
-        );
-        paint_floating_media_controls(app, ui, bar, &now);
+    if rail {
+        let bar = panels::floating_capsule_rect(rect);
+        panels::paint_floating_media_controls(app, ui, bar, pos_ms);
     }
     if app.lyrics_spring_fullscreen.settings_open {
         let mut open = true;
@@ -577,7 +581,16 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect, pos_ms: u3
     let side = column.width();
     let cover = Rect::from_min_size(column.min, vec2(side, side));
     let palette = theme::Palette::dark();
-    liquid_shader::paint_glass_surface(ui.painter(), column, 16.0, true, 0.68, true, None);
+    liquid_shader::paint_docked_glass_surface_ex(
+        ui.painter(),
+        column,
+        16.0,
+        true,
+        false,
+        0.52,
+        true,
+        None,
+    );
     widgets::playing_cover(
         ui,
         &palette,
@@ -687,83 +700,6 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect, pos_ms: u3
     ] {
         text.add(egui::Label::new(egui::RichText::new(label).font(font).color(color)).truncate())
             .on_hover_text(label);
-    }
-}
-
-fn paint_floating_media_controls(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    rect: Rect,
-    now: &crate::app::NowPlaying,
-) {
-    let palette = theme::Palette::dark();
-    liquid_shader::paint_glass_surface(ui.painter(), rect, 22.0, true, 0.75, true, None);
-    let mut bar = ui.new_child(
-        UiBuilder::new()
-            .id_salt("stage-rail")
-            .max_rect(rect.shrink2(vec2(10.0, 5.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    let (row, _) = bar.allocate_exact_size(vec2(190.0, 34.0), Sense::hover());
-    transport(app, &bar, row, now);
-    bar.separator();
-    let shown = app
-        .volume_preview
-        .map(clamp_volume_percent)
-        .unwrap_or(now.volume_percent);
-    let adjustable = !app.soloist_waiting() && now.can_set_volume;
-    let volume = bar.add_enabled_ui(adjustable, |ui| {
-        if theme::icon_button(
-            ui,
-            floating_volume_icon(shown),
-            16.0,
-            Color32::from_gray(220),
-            Color32::WHITE,
-            &gettext(app.locale, if shown == 0 { "Unmute" } else { "Mute" }),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ToggleMute);
-        }
-        match widgets::thin_slider(
-            ui,
-            &palette,
-            ui.scope_id().with("volume"),
-            &gettext(app.locale, "Volume (%)"),
-            f32::from(shown) / 100.0,
-            (ui.available_width() - 56.0).max(38.0),
-            Some(0.05),
-        ) {
-            widgets::SliderEvent::Dragging(p) => {
-                app.volume_preview = Some(p);
-                app.actions
-                    .push(Action::PreviewVolume(clamp_volume_percent(p)));
-            }
-            widgets::SliderEvent::Committed(p) => {
-                app.volume_preview = None;
-                app.actions.push(Action::SetVolume(clamp_volume_percent(p)));
-            }
-            widgets::SliderEvent::None => {}
-        }
-    });
-    bar.separator();
-    if theme::icon_button(
-        &mut bar,
-        Icon::Shrink,
-        16.0,
-        Color32::from_gray(220),
-        Color32::WHITE,
-        &gettext(app.locale, "Leave full screen (Esc)"),
-    )
-    .clicked()
-    {
-        app.actions.push(Action::SetLyricsFullscreen(false));
-    }
-    if !adjustable {
-        volume.response.on_disabled_hover_text(gettext(
-            app.locale,
-            "This device's volume can't be changed from Spotifast",
-        ));
     }
 }
 
@@ -1135,9 +1071,15 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let base_size = (raw_size * 0.5).round() * 2.0;
     let gap = (if is_fullscreen { 24.0 } else { 14.0 }) * prefs.line_spacing;
     let top_pad = if lyrics.precision != TimingPrecision::Plain {
-        (viewport.height() * if stage { 0.42 } else { 0.30 }).max(24.0)
+        let ratio = match (stage, is_fullscreen) {
+            (true, true) => 0.24,
+            (true, false) => 0.34,
+            (false, true) => 0.16,
+            (false, false) => 0.26,
+        };
+        (viewport.height() * ratio).max(20.0)
     } else {
-        16.0
+        12.0
     };
 
     let scroll_salt = if is_fullscreen {
@@ -1152,6 +1094,9 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let mut area = egui::ScrollArea::vertical()
         .id_salt(scroll_salt)
         .auto_shrink([false, false]);
+    if is_fullscreen {
+        area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    }
     if app.lyrics_following && !manual_scroll && spring.initialized {
         area = area.vertical_scroll_offset(current_scroll_y);
     }
@@ -1325,9 +1270,9 @@ fn paint_lyric_line(
         Align::Min
     };
 
-    // Edge fade near top/bottom of scroll viewport
+    // Edge fade near top/bottom of scroll viewport (tight so lines fill fullscreen cleanly)
     let approx_y = ui.cursor().top() + line_font_size * 0.6;
-    let edge = ((approx_y - viewport.top()).min(viewport.bottom() - approx_y) / (base_size * 2.2))
+    let edge = ((approx_y - viewport.top()).min(viewport.bottom() - approx_y) / (base_size * 1.4))
         .clamp(0.0, 1.0);
     let edge_smooth = edge * edge * (3.0 - 2.0 * edge);
 

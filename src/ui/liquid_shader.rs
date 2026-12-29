@@ -415,13 +415,13 @@ void main() {
             // Light Liquid Glass variant: airy luminous frost with crisp silk depth
             col = mix(col, vec3(0.965, 0.975, 0.995), 0.34 + 0.14 * sheen + 0.05 * micro);
         } else {
-            // Dark Liquid Glass variant: deep obsidian with subtle refractive caustic
-            col = col * (0.70 + 0.20 * sheen + 0.06 * micro);
+            // Dark Liquid Glass variant: deep obsidian with subtle uniform refractive caustic
+            col = col * (0.78 + 0.12 * sheen + 0.04 * micro);
         }
     } else {
-        // Immersive karaoke backdrop: subtle radial depth & bottom vignette so controls & lyrics pop
-        float vignette = mix(1.0, 0.58, clamp(1.0 - v_uv.y, 0.0, 1.0));
-        float radial = 1.0 - 0.18 * smoothstep(0.45, 1.45, length(p));
+        // Immersive karaoke backdrop: gentle radial depth without heavy corner/bottom darkening
+        float vignette = mix(1.0, 0.86, clamp(1.0 - v_uv.y, 0.0, 1.0));
+        float radial = 1.0 - 0.08 * smoothstep(0.55, 1.55, length(p));
         col *= vignette * radial;
     }
 
@@ -659,7 +659,8 @@ pub fn paint_glass_surface(
     );
 }
 
-/// Extended Liquid Glass chrome supporting OLED true-black surfaces.
+/// Extended Liquid Glass chrome supporting OLED true-black surfaces with soft drop shadow
+/// (for floating cards and popups).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_glass_surface_ex(
     painter: &Painter,
@@ -671,25 +672,105 @@ pub fn paint_glass_surface_ex(
     refraction_highlights: bool,
     tint_accent: Option<Color32>,
 ) {
+    paint_glass_surface_inner(
+        painter,
+        rect,
+        radius,
+        dark,
+        oled,
+        transparency,
+        refraction_highlights,
+        tint_accent,
+        true,
+    );
+}
+
+/// Shadow-free Liquid Glass chrome for docked grid panels (`sidebar`, `central`,
+/// `lyrics`, `queue`, `friends`, `player_bar`) so adjacent cards keep uniform brightness
+/// with zero dark drop-shadow smudging along outer edges or 8px gutters.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_docked_glass_surface_ex(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    oled: bool,
+    transparency: f32,
+    refraction_highlights: bool,
+    tint_accent: Option<Color32>,
+) {
+    paint_glass_surface_inner(
+        painter,
+        rect,
+        radius,
+        dark,
+        oled,
+        transparency,
+        refraction_highlights,
+        tint_accent,
+        false,
+    );
+}
+
+/// Lightweight, airy frosted glass pill chrome for the fullscreen Liquid Karaoke
+/// playback capsule: no heavy dark drop shadow and gentle translucency so the capsule
+/// blends organically into the animated album-art backdrop.
+pub fn paint_floating_capsule_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    tint_accent: Option<Color32>,
+) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 32.0) as u8);
+    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(18, 22, 32, 74));
+    if let Some(accent) = tint_accent {
+        painter.rect_filled(
+            rect,
+            cr,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 14),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        cr,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+        StrokeKind::Inside,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_glass_surface_inner(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    oled: bool,
+    transparency: f32,
+    refraction_highlights: bool,
+    tint_accent: Option<Color32>,
+    draw_shadow: bool,
+) {
     let cr = CornerRadius::same(radius.round().clamp(0.0, 32.0) as u8);
     let fill_alpha = (transparency.clamp(0.25, 0.95) * 255.0).round() as u8;
 
-    // 1. Soft elevated ambient drop shadow
-    painter.add(
-        epaint::Shadow {
-            offset: [0, 8],
-            blur: 28,
-            spread: 0,
-            color: if oled {
-                Color32::from_black_alpha(150)
-            } else if dark {
-                Color32::from_black_alpha(115)
-            } else {
-                Color32::from_black_alpha(40)
-            },
-        }
-        .as_shape(rect, cr),
-    );
+    // 1. Optional ambient drop shadow (floating overlays only; omitted on docked mosaic panels)
+    if draw_shadow {
+        painter.add(
+            epaint::Shadow {
+                offset: [0, 8],
+                blur: 28,
+                spread: 0,
+                color: if oled {
+                    Color32::from_black_alpha(150)
+                } else if dark {
+                    Color32::from_black_alpha(115)
+                } else {
+                    Color32::from_black_alpha(40)
+                },
+            }
+            .as_shape(rect, cr),
+        );
+    }
 
     // 2. Frosted translucent base fill
     let base = if oled {
@@ -703,7 +784,7 @@ pub fn paint_glass_surface_ex(
 
     // 3. Subtle chromatic album-art glass tint veil
     if let Some(accent) = tint_accent {
-        let tint_alpha = if oled { 14 } else if dark { 22 } else { 15 };
+        let tint_alpha = if oled { 14 } else if dark { 20 } else { 15 };
         painter.rect_filled(
             rect,
             cr,
@@ -712,7 +793,7 @@ pub fn paint_glass_surface_ex(
     }
 
     if refraction_highlights {
-        // 4. Outer crisp glass edge stroke (subtle dark silhouette hairline on Light Glass for crisp separation)
+        // 4. Crisp subtle glass edge stroke
         if !dark {
             painter.rect_stroke(
                 rect,
@@ -722,9 +803,9 @@ pub fn paint_glass_surface_ex(
             );
         }
         let border = if oled {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 38)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 36)
         } else if dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 56)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 44)
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 225)
         };
@@ -814,6 +895,54 @@ mod tests {
         assert_eq!(
             select_vibrant_album_rgb(&already_vibrant),
             already_vibrant[0]
+        );
+    }
+
+    #[test]
+    fn docked_panel_and_floating_capsule_emit_no_drop_shadow_or_blur() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::new(16.0, 16.0), egui::vec2(460.0, 44.0));
+        let accent = Some(Color32::from_rgb(90, 160, 220));
+
+        let mut docked_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_docked_glass_surface_ex(ui.painter(), rect, 14.0, true, false, 0.72, true, accent);
+        });
+        docked_out.textures_delta.clear();
+        let docked_rects: Vec<_> = docked_out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert!(!docked_rects.is_empty());
+        assert!(
+            docked_rects.iter().all(|r| r.blur_width == 0.0),
+            "docked panels must not emit blurred drop shadows that darken edges/gutters"
+        );
+
+        let mut capsule_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_floating_capsule_surface(ui.painter(), rect, 22.0, accent);
+        });
+        capsule_out.textures_delta.clear();
+        let capsule_rects: Vec<_> = capsule_out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert!(!capsule_rects.is_empty());
+        assert!(
+            capsule_rects.iter().all(|r| r.blur_width == 0.0),
+            "floating karaoke capsule must not emit heavy blurred drop shadow"
+        );
+        assert!(
+            capsule_rects[0].fill.a() <= 90,
+            "floating karaoke capsule base fill must stay airy/translucent, got alpha {}",
+            capsule_rects[0].fill.a()
         );
     }
 }
