@@ -424,6 +424,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     for (v, label) in [
                         (LiquidGlassVariant::FollowPalette, "Follow Theme"),
                         (LiquidGlassVariant::Dark, "Dark Glass"),
+                        (LiquidGlassVariant::Stage, "Liquid Stage"),
                         (LiquidGlassVariant::Oled, "OLED Black"),
                         (LiquidGlassVariant::Light, "Light Glass"),
                     ] {

@@ -106,6 +106,7 @@ pub enum LiquidGlassVariant {
     #[default]
     FollowPalette,
     Dark,
+    Stage,
     Oled,
     Light,
 }
@@ -178,7 +179,7 @@ impl LiquidGlassPrefs {
     pub fn is_dark(&self, base_dark: bool) -> bool {
         match self.variant {
             LiquidGlassVariant::FollowPalette => base_dark,
-            LiquidGlassVariant::Dark | LiquidGlassVariant::Oled => true,
+            LiquidGlassVariant::Dark | LiquidGlassVariant::Oled | LiquidGlassVariant::Stage => true,
             LiquidGlassVariant::Light => false,
         }
     }
@@ -288,6 +289,13 @@ pub struct ExperimentalUiPrefs {
 }
 
 impl ExperimentalUiPrefs {
+    /// Older presets always keep the right-hand lyrics panel.
+    pub fn stage_active(&self) -> bool {
+        self.lyrics.enabled
+            && self.liquid_glass.enabled
+            && self.liquid_glass.variant == LiquidGlassVariant::Stage
+    }
+
     pub fn file_path(config_dir: &Path) -> PathBuf {
         config_dir.join("experimental_ui.json")
     }

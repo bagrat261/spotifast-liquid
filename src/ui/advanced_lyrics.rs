@@ -195,6 +195,9 @@ fn prepare_playback_and_colors(
     (interp_pos, playing, colors_moving)
 }
 
+mod panels;
+pub use panels::side_panel;
+
 pub fn embedded(app: &mut App, ui: &mut egui::Ui) {
     egui::CentralPanel::default()
         .frame(Frame::new().fill(app.palette.window))
@@ -208,6 +211,10 @@ pub fn embedded(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
+    if !app.exp_prefs.stage_active() {
+        panels::fullscreen(app, ui);
+        return;
+    }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(Color32::BLACK))
         .show(ui, |ui| stage(app, ui, true));
@@ -1061,7 +1068,12 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
 
     // Quantized base font size (multiples of 2 pt) so the font atlas stays compact (#954),
     // scaling proportionally from compact sidebars up to 1440p/4K widescreen displays.
-    let raw_size = if is_fullscreen {
+    let stage = app.exp_prefs.stage_active();
+    let raw_size = if !stage && is_fullscreen {
+        ((ui.available_width() * 0.045).clamp(24.0, 44.0) * prefs.font_scale).clamp(20.0, 56.0)
+    } else if !stage {
+        ((ui.available_width() * 0.048).clamp(17.0, 24.0) * prefs.font_scale).clamp(15.0, 32.0)
+    } else if is_fullscreen {
         ((ui.available_width() * 0.054).clamp(24.0, 52.0) * prefs.font_scale).clamp(20.0, 56.0)
     } else {
         ((ui.available_width() * 0.062).clamp(18.0, 40.0) * prefs.font_scale).clamp(16.0, 48.0)
@@ -1069,7 +1081,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let base_size = (raw_size * 0.5).round() * 2.0;
     let gap = (if is_fullscreen { 24.0 } else { 14.0 }) * prefs.line_spacing;
     let top_pad = if lyrics.precision != TimingPrecision::Plain {
-        (viewport.height() * 0.42).max(24.0)
+        (viewport.height() * if stage { 0.42 } else { 0.30 }).max(24.0)
     } else {
         16.0
     };
@@ -1126,10 +1138,11 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
                 app.palette.accent,
                 viewport,
                 visible,
+                stage,
             );
             if is_primary {
                 let line_center_rel = (line_top + resp.rect.height() * 0.5) - content_top;
-                target_scroll_y = Some((line_center_rel - viewport.height() * 0.46).max(0.0));
+                target_scroll_y = Some((line_center_rel - viewport.height() * if stage { 0.46 } else { 0.33 }).max(0.0));
             }
             if lyrics.precision != TimingPrecision::Plain
                 && resp.clicked()
@@ -1206,6 +1219,7 @@ fn paint_lyric_line(
     accent: Color32,
     viewport: Rect,
     visible: bool,
+    stage: bool,
 ) -> egui::Response {
     // When minimized/occluded, skip egui bool animations so zero rapid repaints are requested.
     let lit = if !visible {
@@ -1251,8 +1265,10 @@ fn paint_lyric_line(
     let right_aligned = line.is_rtl || line.duet == DuetSide::Right;
     let align = if right_aligned {
         Align::Max
-    } else {
+    } else if stage {
         Align::Center
+    } else {
+        Align::Min
     };
 
     // Edge fade near top/bottom of scroll viewport

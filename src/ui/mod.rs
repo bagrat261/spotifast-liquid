@@ -93,7 +93,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.lyrics_fullscreen.is_none() {
         liquid_glass::paint_window_backdrop(app, ui);
     }
-    let hide_bottom_bar = app.lyrics_fullscreen.is_some() && app.exp_prefs.lyrics.enabled;
+    let hide_bottom_bar = app.lyrics_fullscreen.is_some()
+        && app.exp_prefs.lyrics.enabled
+        && (app.exp_prefs.stage_active() || app.exp_prefs.lyrics.show_media_controls);
     if !hide_bottom_bar {
         player_bar::show(app, ui);
     }
@@ -106,13 +108,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.show_queue_panel {
             queue::side_panel(app, ui);
         }
-        if app.show_lyrics_panel && !app.exp_prefs.lyrics.enabled {
+        if app.show_lyrics_panel && !app.exp_prefs.stage_active() {
             lyrics::side_panel(app, ui);
         }
         if app.show_friends_panel {
             friends::side_panel(app, ui);
         }
-        if app.show_lyrics_panel && app.exp_prefs.lyrics.enabled {
+        if app.show_lyrics_panel && app.exp_prefs.stage_active() {
             advanced_lyrics::embedded(app, ui);
         } else {
             central(app, ui);
@@ -184,7 +186,7 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
         panels && app.settings.sidebar_visible,
         panels
             && (app.show_queue_panel
-                || (app.show_lyrics_panel && !app.exp_prefs.lyrics.enabled)
+                || (app.show_lyrics_panel && !app.exp_prefs.stage_active())
                 || app.show_friends_panel),
         ctx.input(|input| input.viewport().monitor_size.map(|size| size.x)),
     )

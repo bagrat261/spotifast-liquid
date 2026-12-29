@@ -1554,6 +1554,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.open_lyrics_editor();
                     app.dialog = Some(Dialog::LyricsEditor);
                 } else if surface == "advanced-lyrics-embedded" {
+                    app.exp_prefs.liquid_glass.enabled = true;
+                    app.exp_prefs.liquid_glass.variant = crate::experimental_prefs::LiquidGlassVariant::Stage;
                     app.show_lyrics_panel = true;
                 } else if surface == "advanced-lyrics-sidebar" {
                     app.show_lyrics_panel = true;

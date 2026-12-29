@@ -16741,7 +16741,7 @@ impl App {
             }
             self.leave_lyrics_fullscreen(ctx);
             // Navigation replaces the center stage. Side panels can coexist with it.
-            if self.exp_prefs.lyrics.enabled && !matches!(action, Action::ToggleFriendsPanel) {
+            if self.exp_prefs.stage_active() && !matches!(action, Action::ToggleFriendsPanel) {
                 self.show_lyrics_panel = false;
             }
         }
@@ -17712,7 +17712,7 @@ impl App {
             Action::ToggleQueuePanel => {
                 self.show_queue_panel = !self.show_queue_panel;
                 if self.show_queue_panel {
-                    self.show_lyrics_panel &= self.exp_prefs.lyrics.enabled;
+                    self.show_lyrics_panel &= self.exp_prefs.stage_active();
                     self.show_friends_panel = false;
                     self.refresh_queue(true);
                 }
@@ -17721,7 +17721,7 @@ impl App {
                 self.leave_lyrics_fullscreen(ctx);
                 self.show_lyrics_panel = !self.show_lyrics_panel;
                 if self.show_lyrics_panel {
-                    if !self.exp_prefs.lyrics.enabled {
+                    if !self.exp_prefs.stage_active() {
                         self.show_queue_panel = false;
                         self.show_friends_panel = false;
                     }
@@ -17734,7 +17734,7 @@ impl App {
                 self.show_friends_panel = !self.show_friends_panel;
                 if self.show_friends_panel {
                     self.show_queue_panel = false;
-                    self.show_lyrics_panel &= self.exp_prefs.lyrics.enabled;
+                    self.show_lyrics_panel &= self.exp_prefs.stage_active();
                     self.refresh_friends();
                 }
             }
@@ -17768,10 +17768,10 @@ impl App {
                     self.lyrics_fullscreen_seen = false;
                     // Classic lyrics share the right panel with the queue.
                     // The Liquid stage restores both side panels on exit.
-                    if self.exp_prefs.lyrics.enabled || !self.show_queue_panel {
+                    if self.exp_prefs.stage_active() || !self.show_queue_panel {
                         self.show_lyrics_panel = true;
                     }
-                    self.show_friends_panel &= self.exp_prefs.lyrics.enabled;
+                    self.show_friends_panel &= self.exp_prefs.stage_active();
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();
