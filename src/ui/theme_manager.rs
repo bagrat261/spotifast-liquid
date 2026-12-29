@@ -315,6 +315,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         .changed();
                     changed |= ui
                         .checkbox(
+                            &mut app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
+                            "Sync interface colors with playing track",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
                             &mut app.exp_prefs.liquid_glass.refraction_highlights,
                             "Refraction & specular rim",
                         )

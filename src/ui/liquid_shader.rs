@@ -56,6 +56,7 @@ pub struct AlbumColorAnimator {
     current: [[f32; 3]; 4],
     target: [[f32; 3]; 4],
     last_key: String,
+    has_extracted: bool,
     phase_sec: f32,
     last_frame_time: Option<f64>,
 }
@@ -67,6 +68,7 @@ impl Default for AlbumColorAnimator {
             current: base,
             target: base,
             last_key: String::new(),
+            has_extracted: false,
             phase_sec: 0.0,
             last_frame_time: None,
         }
@@ -82,11 +84,18 @@ impl AlbumColorAnimator {
         fallback_accent: Color32,
         dark: bool,
     ) {
-        if self.last_key == key && extracted_rgb.is_none() {
+        let extracted = extracted_rgb.filter(|c| !c.is_empty());
+        if self.last_key == key && extracted.is_none() {
             return;
         }
         self.last_key = key.to_string();
-        self.target = derive_four_colors(extracted_rgb, fallback_accent, dark);
+        self.has_extracted = extracted.is_some();
+        self.target = derive_four_colors(extracted, fallback_accent, dark);
+    }
+
+    /// Whether the current target colors come from real extracted track artwork.
+    pub fn has_extracted(&self) -> bool {
+        self.has_extracted
     }
 
     /// Advances smooth color crossfade and organic animation phase.
@@ -128,6 +137,25 @@ impl AlbumColorAnimator {
     pub fn phase_sec(&self) -> f32 {
         self.phase_sec
     }
+}
+
+/// Converts a normalized RGB triplet `[0.0, 1.0]` from [`AlbumColorAnimator`]
+/// into a vibrant, readable tint color while preserving its dominant hue.
+pub fn rgb_to_vibrant_tint(rgb: [f32; 3], dark: bool) -> Color32 {
+    let r = rgb[0].clamp(0.0, 1.0);
+    let g = rgb[1].clamp(0.0, 1.0);
+    let b = rgb[2].clamp(0.0, 1.0);
+    let mut hsv = egui::ecolor::Hsva::from_rgb([r, g, b]);
+    if hsv.s > 0.08 {
+        hsv.s = hsv.s.clamp(0.45, 0.88);
+    }
+    hsv.v = if dark {
+        hsv.v.clamp(0.68, 0.96)
+    } else {
+        hsv.v.clamp(0.45, 0.80)
+    };
+    hsv.a = 1.0;
+    Color32::from(hsv)
 }
 
 /// Derives 4 harmonious RGB floats from album-art palette buckets (or theme accent fallback).

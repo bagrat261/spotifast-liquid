@@ -579,6 +579,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.available_width() - super::topbar::least_width(ui.ctx()) - beside,
     );
     let glass = super::liquid_glass::is_enabled(app);
+    let track_tint = (!glass)
+        .then(|| super::liquid_glass::active_track_tint(app, ui.ctx()))
+        .flatten();
     let frame = if glass {
         Frame::new()
             .fill(egui::Color32::TRANSPARENT)
@@ -612,6 +615,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if glass {
             let card = ui.max_rect().expand2(vec2(10.0, 6.0));
             super::liquid_glass::paint_panel_chrome(app, ui, card);
+        } else if let Some(tint) = track_tint {
+            let full = Rect::from_min_max(
+                pos2(ui.max_rect().left() - 12.0, ui.max_rect().top() - f32::from(top)),
+                pos2(
+                    ui.max_rect().right() + 8.0,
+                    ui.max_rect().bottom() + if expanded_art { 0.0 } else { 8.0 },
+                ),
+            );
+            super::liquid_glass::paint_side_panel_tint(ui, full, &palette, tint);
         }
         let art_rect = expanded_art.then(|| expanded_art_rect(ui));
         if let Some(rect) = art_rect.filter(|_| !floating_art) {
@@ -620,7 +632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         contents(app, ui, art_rect.filter(|_| floating_art));
         if let Some(rect) = art_rect {
             if floating_art {
-                paint_grid_art_mask(app, ui, rect);
+                paint_grid_art_mask(app, ui, rect, track_tint);
             }
             paint_expanded_art(app, ui, rect);
         }
@@ -655,24 +667,32 @@ fn reserve_expanded_art(ui: &mut egui::Ui, rect: Rect) {
 }
 
 /// In grid mode content continues behind the shared fixed artwork.
-fn paint_grid_art_mask(app: &App, ui: &egui::Ui, rect: Rect) {
+fn paint_grid_art_mask(
+    app: &App,
+    ui: &egui::Ui,
+    rect: Rect,
+    track_tint: Option<egui::Color32>,
+) {
+    let base = match track_tint {
+        Some(tint) => super::blend(
+            app.palette.panel,
+            tint,
+            if app.palette.dark { 0.11 } else { 0.05 },
+        ),
+        None => app.palette.panel,
+    };
     let bottom_fade_rect = Rect::from_min_max(
         pos2(ui.max_rect().left(), rect.bottom() - 64.0),
         pos2(ui.max_rect().right(), rect.bottom()),
     );
-    super::widgets::paint_vertical_gradient(
-        ui,
-        bottom_fade_rect,
-        egui::Color32::TRANSPARENT,
-        app.palette.panel,
-    );
+    super::widgets::paint_vertical_gradient(ui, bottom_fade_rect, egui::Color32::TRANSPARENT, base);
     ui.painter().rect_filled(
         Rect::from_min_max(
             pos2(ui.max_rect().left(), rect.bottom()),
             ui.max_rect().right_bottom(),
         ),
         0.0,
-        app.palette.panel,
+        base,
     );
 }
 

@@ -125,6 +125,43 @@ fn resolve_synced_lyrics(app: &App) -> Loadable<Option<SyncedLyrics>> {
     }
 }
 
+/// Pure tint selection helper shared by [`primary_album_tint`] and unit tests.
+pub(crate) fn primary_album_tint_from(
+    album_colors: &liquid_shader::AlbumColorAnimator,
+    now_playing_tint: Option<Color32>,
+    fallback_accent: Color32,
+) -> Color32 {
+    if album_colors.has_extracted() {
+        liquid_shader::rgb_to_vibrant_tint(album_colors.colors()[0], true)
+    } else if let Some(tint) = now_playing_tint {
+        tint
+    } else {
+        fallback_accent
+    }
+}
+
+/// Derives the active track's smoothly interpolated dominant album tint color
+/// from `app.album_colors.colors()[0]`, falling back to `app.now_playing_tint()`
+/// and then `app.palette.accent` only when no track art colors are loaded.
+pub fn primary_album_tint(app: &App) -> Color32 {
+    primary_album_tint_from(&app.album_colors, app.now_playing_tint(), app.palette.accent)
+}
+
+/// Chooses the volume icon matching the player bar's exact mute/level semantics.
+pub(crate) fn floating_volume_icon(volume_percent: u8) -> Icon {
+    match volume_percent {
+        0 => Icon::VolumeX,
+        1..=33 => Icon::Volume,
+        34..=66 => Icon::Volume1,
+        _ => Icon::Volume2,
+    }
+}
+
+/// Clamps a normalized slider fraction (`0.0..=1.0`) to a volume percentage (`0..=100`).
+pub(crate) fn clamp_volume_percent(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
 /// Syncs `app.lyrics_clock` and dynamic album-art color target for the current frame.
 fn prepare_playback_and_colors(app: &mut App, ctx: &egui::Context, dark: bool) -> (u32, bool, bool) {
     let now_inst = Instant::now();
@@ -228,7 +265,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 true,
                 app.exp_prefs.liquid_glass.transparency,
                 app.exp_prefs.liquid_glass.refraction_highlights,
-                Some(app.palette.accent),
+                Some(primary_album_tint(app)),
             );
         }
 
@@ -424,7 +461,9 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             };
 
             if prefs.show_media_controls {
-                let bar_w = (rect.width() * 0.54).clamp(360.0, 660.0).min(rect.width() - 32.0);
+                let bar_w = (rect.width() * 0.58)
+                    .clamp(640.0, 700.0)
+                    .min((rect.width() - 48.0).max(320.0));
                 let bar_rect = Rect::from_center_size(
                     pos2(rect.center().x, rect.bottom() - 42.0),
                     vec2(bar_w, 56.0),
@@ -479,6 +518,10 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let right_pad = super::lyrics::fullscreen_right_controls_pad(ui);
+            if right_pad > 0.0 {
+                ui.add_space(right_pad);
+            }
             if theme::icon_button(
                 ui,
                 Icon::Shrink,
@@ -701,6 +744,8 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
     let Some(now) = app.now_playing() else {
         return;
     };
+    let album_tint = primary_album_tint(app);
+    let play_hover = super::blend(album_tint, Color32::WHITE, 0.35);
     liquid_shader::paint_glass_surface(
         ui.painter(),
         rect,
@@ -708,7 +753,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
         true,
         0.68,
         true,
-        Some(app.palette.accent),
+        Some(album_tint),
     );
     let inner = rect.shrink2(vec2(18.0, 8.0));
     let mut bar = ui.new_child(
@@ -736,7 +781,7 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
         play_icon,
         22.0,
         Color32::WHITE,
-        app.palette.accent,
+        play_hover,
         if now.playing { "Pause" } else { "Play" },
     )
     .clicked()
@@ -763,7 +808,8 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             .color(Color32::from_gray(210)),
     );
 
-    // Interactive seek scrub capsule (reserve exact room for the duration label)
+    // Reserve exact room for the duration label plus the vertical separator,
+    // mute button, and sleek volume slider on the right.
     let dur_text = format_mmss(now.duration_ms);
     let dur_color = Color32::from_gray(180);
     let dur_w = bar
@@ -773,7 +819,11 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
         .x
         + bar.spacing().item_spacing.x
         + 4.0;
-    let remaining_w = (bar.available_width() - dur_w).max(40.0);
+    let vol_slider_w = 80.0;
+    let vol_icon_w = 18.0 + theme::ICON_BUTTON_PAD;
+    let sep_w = 1.0;
+    let vol_section_w = sep_w + vol_icon_w + vol_slider_w + bar.spacing().item_spacing.x * 3.0;
+    let remaining_w = (bar.available_width() - dur_w - vol_section_w).max(40.0);
     let (track_rect, track_resp) =
         bar.allocate_exact_size(vec2(remaining_w, 16.0), Sense::click_and_drag());
     let cy = track_rect.center().y;
@@ -803,6 +853,100 @@ fn paint_floating_media_controls(app: &mut App, ui: &mut egui::Ui, rect: Rect, p
             .font(theme::regular(12.0))
             .color(dur_color),
     );
+
+    // Subtle translucent separator hairline between seek & volume controls.
+    let (sep_rect, _) = bar.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+    bar.painter().rect_filled(
+        sep_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 35),
+    );
+
+    let volume = now.volume_percent;
+    let shown = match app.volume_preview {
+        Some(fraction) => clamp_volume_percent(fraction),
+        None => volume,
+    };
+    let adjustable = !app.soloist_waiting() && now.can_set_volume;
+    let vol_controls = bar.add_enabled_ui(adjustable, |ui| {
+        let icon = floating_volume_icon(shown);
+        let vol_tip = if shown == 0 {
+            gettext(app.locale, "Unmute")
+        } else {
+            gettext(app.locale, "Mute")
+        };
+        if theme::icon_button(
+            ui,
+            icon,
+            18.0,
+            Color32::from_gray(220),
+            play_hover,
+            &vol_tip,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::ToggleMute);
+        }
+
+        let (vol_rect, vol_resp) =
+            ui.allocate_exact_size(vec2(vol_slider_w, 16.0), Sense::click_and_drag());
+        let vcy = vol_rect.center().y;
+        let vrail = Rect::from_min_max(
+            pos2(vol_rect.left(), vcy - 2.5),
+            pos2(vol_rect.right(), vcy + 2.5),
+        );
+        ui.painter().rect_filled(
+            vrail,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 45),
+        );
+        let vfrac = (f32::from(shown) / 100.0).clamp(0.0, 1.0);
+        let vfilled = Rect::from_min_max(
+            vrail.min,
+            pos2(vrail.left() + vrail.width() * vfrac, vrail.bottom()),
+        );
+        ui.painter()
+            .rect_filled(vfilled, CornerRadius::same(3), Color32::WHITE);
+        if vol_resp.hovered() || vol_resp.dragged() {
+            let thumb_x = vrail.left() + vrail.width() * vfrac;
+            ui.painter()
+                .circle_filled(pos2(thumb_x, vcy), 5.0, Color32::WHITE);
+        }
+
+        if let Some(pointer) = vol_resp.interact_pointer_pos() {
+            let p = ((pointer.x - vrail.left()) / vrail.width().max(1.0)).clamp(0.0, 1.0);
+            if vol_resp.dragged() {
+                app.volume_preview = Some(p);
+                app.actions.push(Action::PreviewVolume(clamp_volume_percent(p)));
+            } else if vol_resp.drag_stopped() || vol_resp.clicked() {
+                app.volume_preview = None;
+                app.actions.push(Action::SetVolume(clamp_volume_percent(p)));
+            }
+        }
+        if vol_resp.hovered() {
+            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll_y.abs() > 0.5 {
+                let delta = (scroll_y / 120.0) * 0.05;
+                let base = app
+                    .volume_preview
+                    .unwrap_or_else(|| f32::from(shown) / 100.0);
+                let next = (base + delta).clamp(0.0, 1.0);
+                app.volume_preview = None;
+                app.actions.push(Action::SetVolume(clamp_volume_percent(next)));
+            }
+        }
+    });
+    if !adjustable {
+        bar.interact(
+            vol_controls.response.rect,
+            egui::Id::unique("adv-lyrics-volume-fixed"),
+            Sense::hover(),
+        )
+        .on_hover_text(gettext(
+            app.locale,
+            "This device's volume can't be changed from Spotifast",
+        ));
+    }
 }
 
 fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
@@ -1682,5 +1826,51 @@ mod tests {
         assert_eq!(format_lyrics_offset_secs(-500), "-0.5s");
         assert_eq!(format_lyrics_offset_secs(500), "+0.5s");
         assert_eq!(format_lyrics_offset_secs(-150), "-0.15s");
+    }
+
+    #[test]
+    fn primary_album_tint_uses_blue_album_color_and_falls_back_when_empty() {
+        let mut animator = liquid_shader::AlbumColorAnimator::default();
+        let fallback_green = Color32::from_rgb(0x1E, 0xD7, 0x60);
+        // Without extracted artwork colors or now_playing_tint, fall back to palette accent.
+        assert_eq!(
+            primary_album_tint_from(&animator, None, fallback_green),
+            fallback_green
+        );
+
+        // If only now_playing_tint is available, prefer it over fallback green.
+        let cover_purple = Color32::from_rgb(130, 80, 220);
+        assert_eq!(
+            primary_album_tint_from(&animator, Some(cover_purple), fallback_green),
+            cover_purple
+        );
+
+        // With a blue album cover loaded into AlbumColorAnimator, tint must be distinctly blue.
+        animator.set_target_palette("track:blue", Some(&[[24, 110, 245]]), fallback_green, true);
+        for i in 0..120 {
+            animator.step(i as f64 * (1.0 / 60.0), false, false);
+        }
+        let tint = primary_album_tint_from(&animator, None, fallback_green);
+        assert!(
+            tint.b() > tint.g() && tint.b() > tint.r(),
+            "expected blue tint for blue album cover, got {tint:?}"
+        );
+    }
+
+    #[test]
+    fn floating_volume_icon_and_clamping_match_player_bar_semantics() {
+        assert_eq!(clamp_volume_percent(-0.5), 0);
+        assert_eq!(clamp_volume_percent(0.0), 0);
+        assert_eq!(clamp_volume_percent(0.334), 33);
+        assert_eq!(clamp_volume_percent(0.666), 67);
+        assert_eq!(clamp_volume_percent(1.4), 100);
+
+        assert_eq!(floating_volume_icon(0), Icon::VolumeX);
+        assert_eq!(floating_volume_icon(1), Icon::Volume);
+        assert_eq!(floating_volume_icon(33), Icon::Volume);
+        assert_eq!(floating_volume_icon(34), Icon::Volume1);
+        assert_eq!(floating_volume_icon(66), Icon::Volume1);
+        assert_eq!(floating_volume_icon(67), Icon::Volume2);
+        assert_eq!(floating_volume_icon(100), Icon::Volume2);
     }
 }

@@ -107,6 +107,59 @@ pub fn supports_hiding_from_taskbar(display: raw_window_handle::RawDisplayHandle
     )
 }
 
+/// Applies Windows DWM dark title bar and rounded corner preferences dynamically
+/// via `dwmapi.dll` without adding any extra crate dependencies. Fails gracefully
+/// when `dwmapi.dll` or an attribute is unavailable (e.g. Windows 10 ignores
+/// attribute 33 safely).
+#[cfg(target_os = "windows")]
+pub fn apply_windows_dwm_chrome(hwnd: isize, dark: bool) {
+    use windows_sys::Win32::Foundation::{FreeLibrary, HWND};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: i32 = 2;
+
+    if hwnd == 0 {
+        return;
+    }
+
+    type DwmSetWindowAttributeFn = unsafe extern "system" fn(
+        hwnd: HWND,
+        dw_attribute: u32,
+        pv_attribute: *const core::ffi::c_void,
+        cb_attribute: u32,
+    ) -> i32;
+
+    let dll: Vec<u16> = "dwmapi.dll\0".encode_utf16().collect();
+    unsafe {
+        let module = LoadLibraryExW(dll.as_ptr(), core::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if module.is_null() {
+            return;
+        }
+        if let Some(raw_fn) = GetProcAddress(module, c"DwmSetWindowAttribute".as_ptr().cast::<u8>()) {
+            let set_attr: DwmSetWindowAttributeFn = core::mem::transmute(raw_fn);
+            let dark_val: i32 = i32::from(dark);
+            let _ = set_attr(
+                hwnd as HWND,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const i32).cast(),
+                core::mem::size_of::<i32>() as u32,
+            );
+            let corner_pref: i32 = DWMWCP_ROUND;
+            let _ = set_attr(
+                hwnd as HWND,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_pref as *const i32).cast(),
+                core::mem::size_of::<i32>() as u32,
+            );
+        }
+        let _ = FreeLibrary(module);
+    }
+}
+
 /// Keeps an X11 window out of the taskbar with `_NET_WM_STATE_SKIP_TASKBAR`.
 ///
 /// winit can only do this on Windows, so this asks the window manager

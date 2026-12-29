@@ -29,6 +29,9 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.available_width() - super::topbar::least_width(ui.ctx()),
     );
     let glass = super::liquid_glass::is_enabled(app);
+    let track_tint = (!glass)
+        .then(|| super::liquid_glass::active_track_tint(app, ui.ctx()))
+        .flatten();
     let frame = if glass {
         Frame::new()
             .fill(egui::Color32::TRANSPARENT)
@@ -53,6 +56,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let response = panel.show(ui, |ui| {
         if glass {
             super::liquid_glass::paint_panel_chrome(app, ui, ui.max_rect().expand(10.0));
+        } else if let Some(tint) = track_tint {
+            super::liquid_glass::paint_side_panel_tint(
+                ui,
+                ui.max_rect().expand(12.0),
+                &palette,
+                tint,
+            );
         }
         // The panel sits where the Queue would, under the same controls.
         let window_controls =

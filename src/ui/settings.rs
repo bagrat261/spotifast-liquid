@@ -1171,7 +1171,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let tracklist_compact = gettext(locale, "Compact track list");
     let middle_click = gettext(locale, "Middle-click autoscroll");
     let custom_titlebar = gettext(locale, "Custom title bar");
-    let show_custom_titlebar = cfg!(target_os = "linux") || app.windows_controls_visible();
+    let show_custom_titlebar =
+        cfg!(target_os = "windows") || cfg!(target_os = "linux") || app.windows_controls_visible();
     let player_bar_vis = gettext(locale, "Player bar visualizer");
     let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
     // Follow system's own light and dark palettes. Omarchy's palette already
@@ -1289,6 +1290,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         pair_row(fastframe_theme::Base::Light),
         pair_row(fastframe_theme::Base::Dark),
+        RowText::new(
+            "Sync interface colors with playing track",
+            "Harmonize the sidebar, top bar, central view, side panels, and player bar with the playing cover.",
+        ),
     ];
     for index in [8, 9, 10] {
         appearance_rows[index].available &= visualizers;
@@ -1430,6 +1435,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .changed()
                     {
                         changed = true;
+                    }
+                },
+            );
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                &appearance,
+                &appearance_rows[13],
+                |ui| {
+                    let mut sync_ui = app.exp_prefs.liquid_glass.sync_ui_colors_with_track;
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        "Sync interface colors with playing track",
+                        &mut sync_ui,
+                    )
+                    .changed()
+                    {
+                        app.exp_prefs.liquid_glass.sync_ui_colors_with_track = sync_ui;
+                        app.save_experimental_prefs();
                     }
                 },
             );
@@ -1623,8 +1649,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &appearance,
                     &appearance_rows[7],
                     |ui| {
-                        let mut custom = app.settings.custom_titlebar;
+                        let mut custom = app
+                            .exp_prefs
+                            .effective_custom_titlebar(app.settings.custom_titlebar);
                         if widgets::switch(ui, &palette, &custom_titlebar, &mut custom).changed() {
+                            app.exp_prefs.custom_titlebar = Some(custom);
+                            app.save_experimental_prefs();
                             app.actions.push(Action::SetCustomTitlebar(custom));
                         }
                     },

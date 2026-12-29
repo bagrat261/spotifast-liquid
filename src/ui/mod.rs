@@ -53,6 +53,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         || (app.is_connected() && app.user.is_none());
     if !signed_in {
         player_bar::end_tint_session(ctx);
+        liquid_glass::end_track_tint_session(ctx);
         login::show(app, ui, connecting);
         keep_room_for_panels(app, ctx);
         update::show(app, ctx);
@@ -64,6 +65,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let soloist_view = app.soloist_view();
     if soloist_view != crate::app::SoloistView::App {
         player_bar::end_tint_session(ctx);
+        liquid_glass::end_track_tint_session(ctx);
         if soloist_view == crate::app::SoloistView::Loading {
             login::show(app, ui, true);
         } else {
@@ -334,9 +336,12 @@ fn page_tint(app: &mut App) -> Option<Color32> {
     if !app.settings.accent_from_art && image.is_some() {
         return None;
     }
+    let sync_track = app.exp_prefs.liquid_glass.sync_ui_colors_with_track;
     match image {
-        Some(url) => app.tint_for(Some(&url)).or_else(|| app.now_playing_tint()),
-        None => app.now_playing_tint(),
+        Some(url) => app
+            .tint_for(Some(&url))
+            .or_else(|| sync_track.then(|| app.now_playing_tint()).flatten()),
+        None => sync_track.then(|| app.now_playing_tint()).flatten(),
     }
 }
 
@@ -344,6 +349,9 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tint = page_tint(app);
     let glass = liquid_glass::is_enabled(app);
+    let track_tint = (!glass)
+        .then(|| liquid_glass::active_track_tint(app, ui.ctx()))
+        .flatten();
     let frame = if glass {
         Frame::new()
             .fill(Color32::TRANSPARENT)
@@ -363,6 +371,8 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let rect = ui.max_rect();
             if glass {
                 liquid_glass::paint_panel_chrome(app, ui, rect.expand2(vec2(6.0, 4.0)));
+            } else if let Some(track_tint) = track_tint {
+                liquid_glass::paint_central_track_gradient(ui, rect, &palette, track_tint);
             }
             let page = app.page().clone();
             let overview = matches!(
@@ -386,7 +396,17 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 && !glass
                 && let Some((top, bottom)) = header_wash(&palette, overview, tint)
             {
-                widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
+                let bottom = if track_tint.is_some() && !overview {
+                    Color32::TRANSPARENT
+                } else if track_tint.is_some() {
+                    // Full-height track gradient already harmonizes overview pages seamlessly.
+                    Color32::TRANSPARENT
+                } else {
+                    bottom
+                };
+                if !(track_tint.is_some() && overview) {
+                    widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
+                }
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             // egui fades a scrolled page's edge into the panel's plain

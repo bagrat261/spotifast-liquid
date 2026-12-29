@@ -1264,6 +1264,15 @@ fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
     Rect::from_center_size(pos2(0.5, 0.5), size)
 }
 
+pub(super) fn fullscreen_right_controls_pad(ui: &egui::Ui) -> f32 {
+    let footprint = fastframe_titlebar::footprint(ui.ctx(), theme::CUSTOM_TOP_BAR_HEIGHT);
+    if footprint.right <= 0.0 {
+        return 0.0;
+    }
+    let controls_left = ui.ctx().viewport_rect().right() - footprint.right;
+    (ui.max_rect().right() - controls_left + 12.0).max(0.0)
+}
+
 fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
     ui.horizontal(|ui| {
@@ -1274,6 +1283,10 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             palette.text,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let right_pad = fullscreen_right_controls_pad(ui);
+            if right_pad > 0.0 {
+                ui.add_space(right_pad);
+            }
             if theme::icon_button(
                 ui,
                 Icon::Shrink,

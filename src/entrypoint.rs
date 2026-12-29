@@ -625,8 +625,9 @@ pub(crate) fn run() -> eframe::Result<()> {
     if let Some(name) = cli.device_name {
         settings.device_name = name;
     }
+    let exp_prefs = spotifast::experimental_prefs::ExperimentalUiPrefs::load(&dirs.config);
     fastframe_titlebar::init();
-    fastframe_titlebar::set_enabled(settings.custom_titlebar);
+    fastframe_titlebar::set_enabled(exp_prefs.effective_custom_titlebar(settings.custom_titlebar));
     // Colour emoji: the fonts are found off this thread. A demo capture
     // draws every picture in the frame that shows it.
     #[cfg(feature = "demo")]
@@ -876,18 +877,32 @@ pub(crate) fn run() -> eframe::Result<()> {
             }
             app.attach(&cc.egui_ctx);
             #[cfg(windows)]
-            let thumbbar = {
+            let windows_hwnd = {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                cc.window_handle()
+                    .ok()
+                    .and_then(|handle| match handle.as_raw() {
+                        RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+                        _ => None,
+                    })
+            };
+            #[cfg(windows)]
+            let dwm_dark = if let Some(hwnd) = windows_hwnd {
+                let dark = app.palette.dark;
+                spotifast::window::apply_windows_dwm_chrome(hwnd, dark);
+                Some(dark)
+            } else {
+                None
+            };
+            #[cfg(windows)]
+            let thumbbar = {
                 let mut toolbar = spotifast::thumbbar::ThumbBar::new();
-                if thumbbar_enabled
-                    && let Ok(handle) = cc.window_handle()
-                    && let RawWindowHandle::Win32(window) = handle.as_raw()
-                {
+                if thumbbar_enabled && let Some(hwnd) = windows_hwnd {
                     let wake = creator_waker.clone();
                     // The shell and toolbar share this window's thread
                     // and lifetime; the toolbar is detached on shell
                     // drop.
-                    unsafe { toolbar.attach(window.hwnd.get(), move || wake.wake()) };
+                    unsafe { toolbar.attach(hwnd, move || wake.wake()) };
                 }
                 toolbar
             };
@@ -896,6 +911,10 @@ pub(crate) fn run() -> eframe::Result<()> {
                 recovery_checked: false,
                 #[cfg(windows)]
                 thumbbar,
+                #[cfg(windows)]
+                windows_hwnd,
+                #[cfg(windows)]
+                dwm_dark,
                 #[cfg(feature = "demo")]
                 shot: creator_shot.clone(),
                 #[cfg(feature = "demo")]
@@ -1515,6 +1534,10 @@ struct Shell {
     recovery_checked: bool,
     #[cfg(windows)]
     thumbbar: spotifast::thumbbar::ThumbBar,
+    #[cfg(windows)]
+    windows_hwnd: Option<isize>,
+    #[cfg(windows)]
+    dwm_dark: Option<bool>,
     /// A pending `--demo-shot` capture, if this is a screenshot run.
     #[cfg(feature = "demo")]
     shot: Option<Shot>,
@@ -1587,8 +1610,17 @@ impl Shell {
             });
         }
         #[cfg(windows)]
-        self.thumbbar
-            .sync(app.thumb_state(ui.ctx().system_theme() != Some(egui::Theme::Light)));
+        {
+            if let Some(hwnd) = self.windows_hwnd {
+                let dark = app.palette.dark;
+                if self.dwm_dark != Some(dark) {
+                    spotifast::window::apply_windows_dwm_chrome(hwnd, dark);
+                    self.dwm_dark = Some(dark);
+                }
+            }
+            self.thumbbar
+                .sync(app.thumb_state(ui.ctx().system_theme() != Some(egui::Theme::Light)));
+        }
     }
 }
 

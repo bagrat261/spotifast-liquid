@@ -19,10 +19,91 @@ use crate::theme::{self, Icon, Palette};
 use crate::ui::advanced_lyrics::window_is_visible;
 use crate::ui::liquid_shader::{self, FluidShaderParams};
 
+/// Shared crossfade duration matching the player bar tint transition.
+const TRACK_TINT_FADE_SECONDS: f32 = 0.45;
+const TRACK_TINT_SESSION_ID: &str = "ui-track-tint-session";
+
 /// Returns whether the experimental Liquid Glass theme is currently active.
 #[inline]
 pub fn is_enabled(app: &App) -> bool {
     app.exp_prefs.liquid_glass.enabled
+}
+
+/// Resets the shared smooth track-tint animation session (e.g. on sign-out).
+pub(crate) fn end_track_tint_session(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<u64>(egui::Id::unique(TRACK_TINT_SESSION_ID)));
+}
+
+/// Resolves the target track tint color when whole-UI track color sync is enabled.
+/// Exposed as a pure helper for focused unit testing.
+pub(crate) fn target_track_tint(
+    sync_enabled: bool,
+    now_playing_tint: Option<Color32>,
+    album_primary_tint: Option<Color32>,
+) -> Option<Color32> {
+    if !sync_enabled {
+        return None;
+    }
+    album_primary_tint.or(now_playing_tint)
+}
+
+/// Returns the active track's smoothly crossfaded tint color for harmonizing
+/// the entire interface (sidebar, topbar, central panel, side panels, player bar).
+/// Returns `None` immediately when `sync_ui_colors_with_track` is disabled.
+pub fn active_track_tint(app: &App, ctx: &egui::Context) -> Option<Color32> {
+    let album_primary = app
+        .album_colors
+        .has_extracted()
+        .then(|| crate::ui::advanced_lyrics::primary_album_tint(app));
+    let target = target_track_tint(
+        app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
+        app.now_playing_tint(),
+        album_primary,
+    )?;
+    let [r, g, b, _] = target.to_srgba_unmultiplied();
+    let pass = ctx.cumulative_pass_nr();
+    let session = ctx.data_mut(|data| {
+        *data.get_temp_mut_or_insert_with(egui::Id::unique(TRACK_TINT_SESSION_ID), || pass)
+    });
+    let channel = |axis: &'static str, value: u8| {
+        ctx.animate_value_with_time(
+            egui::Id::unique(("ui-track-tint", session, axis)),
+            f32::from(value),
+            crate::motion::seconds(ctx, TRACK_TINT_FADE_SECONDS),
+        )
+        .round() as u8
+    };
+    Some(Color32::from_rgb(
+        channel("r", r),
+        channel("g", g),
+        channel("b", b),
+    ))
+}
+
+/// Paints a harmonious subtle vertical track-tinted surface fill for standard sidebars
+/// (left library sidebar, right queue/friends panels) when Liquid Glass is disabled.
+pub fn paint_side_panel_tint(ui: &egui::Ui, rect: Rect, palette: &Palette, tint: Color32) {
+    let (top_amt, bot_amt) = if palette.dark {
+        (0.16, 0.11)
+    } else {
+        (0.08, 0.05)
+    };
+    let top = super::blend(palette.panel, tint, top_amt);
+    let bottom = super::blend(palette.panel, tint, bot_amt);
+    super::widgets::paint_vertical_gradient(ui, rect, top, bottom);
+}
+
+/// Paints a full-height smooth track-tinted background gradient across the central panel
+/// when Liquid Glass is disabled, avoiding an abrupt cut to flat un-tinted black halfway down.
+pub fn paint_central_track_gradient(ui: &egui::Ui, rect: Rect, palette: &Palette, tint: Color32) {
+    let (top_amt, bot_amt) = if palette.dark {
+        (0.22, 0.08)
+    } else {
+        (0.09, 0.03)
+    };
+    let top = super::blend(palette.window, tint, top_amt);
+    let bottom = super::blend(palette.window, tint, bot_amt);
+    super::widgets::paint_vertical_gradient(ui, rect, top, bottom);
 }
 
 /// Computes the active UI `Palette` when Liquid Glass is active (respecting Dark/Light
@@ -184,7 +265,9 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
     }
     let dark = lg.is_dark(app.palette.dark);
     let oled = lg.is_oled();
-    let tint = lg.dynamic_album_colors.then_some(app.palette.accent);
+    let tint = lg
+        .dynamic_album_colors
+        .then(|| crate::ui::advanced_lyrics::primary_album_tint(app));
     liquid_shader::paint_glass_surface_ex(
         ui.painter(),
         rect,
@@ -304,6 +387,12 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.dynamic_album_colors,
                             "Dynamic album colors",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
+                            "Sync interface colors with playing track",
                         )
                         .changed();
                     changed |= ui
@@ -594,4 +683,20 @@ fn slider_row(
         changed = ui.add(egui::Slider::new(val, range)).changed();
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_track_tint_disables_cleanly_when_sync_is_off() {
+        let blue = Color32::from_rgb(40, 120, 240);
+        let red = Color32::from_rgb(220, 60, 70);
+        assert_eq!(target_track_tint(true, Some(red), Some(blue)), Some(blue));
+        assert_eq!(target_track_tint(true, Some(red), None), Some(red));
+        assert_eq!(target_track_tint(true, None, None), None);
+        assert_eq!(target_track_tint(false, Some(red), Some(blue)), None);
+        assert_eq!(target_track_tint(false, Some(red), None), None);
+    }
 }

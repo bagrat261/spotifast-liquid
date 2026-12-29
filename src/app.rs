@@ -18178,7 +18178,11 @@ impl App {
                 }
             }
             Action::SetCustomTitlebar(custom) => {
-                if self.settings.custom_titlebar != custom {
+                let exp_changed = self.exp_prefs.custom_titlebar != Some(custom);
+                let setting_changed = self.settings.custom_titlebar != custom;
+                if exp_changed || setting_changed {
+                    self.exp_prefs.custom_titlebar = Some(custom);
+                    self.save_experimental_prefs();
                     self.settings.custom_titlebar = custom;
                     fastframe_titlebar::set_enabled(custom);
                     self.mark_settings_dirty();

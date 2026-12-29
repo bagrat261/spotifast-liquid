@@ -128,6 +128,10 @@ pub struct LiquidGlassPrefs {
     pub animated_background: bool,
     /// Extract dynamic colors from the currently playing track's album artwork.
     pub dynamic_album_colors: bool,
+    /// Synchronize the entire interface (sidebar, topbar, center view, side panels,
+    /// player bar) with the playing track's cover color.
+    #[serde(default = "default_true")]
+    pub sync_ui_colors_with_track: bool,
     /// Paint Fresnel-inspired edge refraction and top-left specular rim highlights.
     pub refraction_highlights: bool,
     /// Background softening / frosted depth factor (`0.0..=1.0`).
@@ -140,6 +144,10 @@ pub struct LiquidGlassPrefs {
     pub imported_diagnostics: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for LiquidGlassPrefs {
     fn default() -> Self {
         Self {
@@ -150,6 +158,7 @@ impl Default for LiquidGlassPrefs {
             floating_player_bar: true,
             animated_background: true,
             dynamic_album_colors: true,
+            sync_ui_colors_with_track: true,
             refraction_highlights: true,
             blur_strength: 0.65,
             imported_theme_name: None,
@@ -272,11 +281,31 @@ pub struct ExperimentalUiPrefs {
     pub telemetry: TelemetryPrefs,
     /// User-saved custom color schemes from the Native Theme Manager.
     pub saved_themes: Vec<crate::theme_import::SavedThemeScheme>,
+    /// Optional override for Spotifast's borderless custom title bar (`None` defaults
+    /// to `true` on Windows and falls back to `settings.custom_titlebar` elsewhere).
+    #[serde(default)]
+    pub custom_titlebar: Option<bool>,
 }
 
 impl ExperimentalUiPrefs {
     pub fn file_path(config_dir: &Path) -> PathBuf {
         config_dir.join("experimental_ui.json")
+    }
+
+    pub fn effective_custom_titlebar(&self, settings_custom_titlebar: bool) -> bool {
+        self.effective_custom_titlebar_for_os(settings_custom_titlebar, cfg!(target_os = "windows"))
+    }
+
+    pub fn effective_custom_titlebar_for_os(
+        &self,
+        settings_custom_titlebar: bool,
+        is_windows: bool,
+    ) -> bool {
+        match self.custom_titlebar {
+            Some(v) => v,
+            None if is_windows => true,
+            None => settings_custom_titlebar,
+        }
     }
 
     pub fn load(config_dir: &Path) -> Self {
@@ -610,5 +639,35 @@ mod tests {
         assert_eq!(saved_imported.lines.len(), 1);
         assert_eq!(saved_imported.lines[0].text, "Hello world");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_custom_titlebar_defaults_true_on_windows_and_respects_overrides() {
+        let mut prefs = ExperimentalUiPrefs::default();
+        assert!(prefs.effective_custom_titlebar_for_os(false, true));
+        assert!(prefs.effective_custom_titlebar_for_os(true, true));
+        assert!(!prefs.effective_custom_titlebar_for_os(false, false));
+        assert!(prefs.effective_custom_titlebar_for_os(true, false));
+
+        prefs.custom_titlebar = Some(false);
+        assert!(!prefs.effective_custom_titlebar_for_os(true, true));
+        assert!(!prefs.effective_custom_titlebar_for_os(true, false));
+
+        prefs.custom_titlebar = Some(true);
+        assert!(prefs.effective_custom_titlebar_for_os(false, true));
+        assert!(prefs.effective_custom_titlebar_for_os(false, false));
+    }
+
+    #[test]
+    fn sync_ui_colors_with_track_defaults_true_and_roundtrips() {
+        let defaults = LiquidGlassPrefs::default();
+        assert!(defaults.sync_ui_colors_with_track);
+
+        let legacy: LiquidGlassPrefs = serde_json::from_str("{}").expect("legacy JSON parses");
+        assert!(legacy.sync_ui_colors_with_track);
+
+        let disabled: LiquidGlassPrefs =
+            serde_json::from_str(r#"{"sync_ui_colors_with_track": false}"#).expect("parses");
+        assert!(!disabled.sync_ui_colors_with_track);
     }
 }

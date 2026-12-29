@@ -48,7 +48,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let glass = super::liquid_glass::is_enabled(app);
     let floating = glass && app.exp_prefs.liquid_glass.floating_player_bar;
-    let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
+    let bar_tint = super::liquid_glass::active_track_tint(app, ui.ctx());
+    let fill = eased_fill(ui.ctx(), palette.panel, bar_tint);
     let bar_height = if floating {
         theme::PLAYER_BAR_HEIGHT + 12.0
     } else {
