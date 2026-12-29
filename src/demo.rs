@@ -1535,7 +1535,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.dialog = Some(Dialog::ThemeManager);
                 }
             }
-            "advanced-lyrics" | "advanced-lyrics-fullscreen" | "advanced-lyrics-cinema" | "advanced-lyrics-sidebar" | "lyrics-editor" => {
+            "advanced-lyrics-embedded"
+            | "advanced-lyrics"
+            | "advanced-lyrics-fullscreen"
+            | "advanced-lyrics-cinema"
+            | "advanced-lyrics-sidebar"
+            | "lyrics-editor" => {
                 let rich = crate::lyrics_engine::synthetic_demo_karaoke_lyrics();
                 let basic = rich.to_basic();
                 app.lyrics_uri = app.now_playing().map(|now| now.uri);
@@ -1548,6 +1553,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 if surface == "lyrics-editor" {
                     app.open_lyrics_editor();
                     app.dialog = Some(Dialog::LyricsEditor);
+                } else if surface == "advanced-lyrics-embedded" {
+                    app.show_lyrics_panel = true;
                 } else if surface == "advanced-lyrics-sidebar" {
                     app.show_lyrics_panel = true;
                     app.exp_prefs.lyrics.sidebar_expanded = true;
@@ -2199,8 +2206,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
         }
     }
     // Fixtures assign panel flags directly, bypassing the toggles' mutual
-    // exclusion: the queue wins, so staged states never show both panels.
-    if app.show_queue_panel {
+    // exclusion. Liquid Karaoke occupies the center, leaving room for the queue.
+    if app.show_queue_panel && !app.exp_prefs.lyrics.enabled {
         app.show_lyrics_panel = false;
     }
 }
@@ -9977,6 +9984,37 @@ mod tests {
             !placed.iter().any(|(text, _)| text == "Playing from"),
             "the row hides without a context"
         );
+        app.backend.shutdown();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn karaoke_stage_keeps_queue_and_accessible_controls_across_modes() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        let (ctx, mut app) = accessible_app("karaoke-stage");
+        app.locale = crate::i18n::Locale::English;
+        apply_flags(&mut app, None, Some("advanced-lyrics-embedded,queue"));
+        assert!(app.show_queue_panel && app.show_lyrics_panel);
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let expand = accessible_node(&tree, "Full screen lyrics", Role::Button);
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(expand, AccessibleAction::Click, None)],
+        );
+        assert!(app.lyrics_fullscreen.is_some());
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        accessible_node(&tree, "Volume (%)", Role::Slider);
+        accessible_node(&tree, "Playback position (%)", Role::Slider);
+        let shrink = accessible_node(&tree, "Leave full screen (Esc)", Role::Button);
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(shrink, AccessibleAction::Click, None)],
+        );
+        assert!(app.lyrics_fullscreen.is_none());
+        assert!(app.show_queue_panel && app.show_lyrics_panel);
         app.backend.shutdown();
     }
 

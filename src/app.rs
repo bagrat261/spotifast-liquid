@@ -16743,6 +16743,10 @@ impl App {
                 self.keep_skin = false;
             }
             self.leave_lyrics_fullscreen(ctx);
+            // Navigation replaces the center stage. Side panels can coexist with it.
+            if self.exp_prefs.lyrics.enabled && !matches!(action, Action::ToggleFriendsPanel) {
+                self.show_lyrics_panel = false;
+            }
         }
         if self.changes_song_by_hand(&action) {
             self.leave_repeat_one();
@@ -17711,7 +17715,7 @@ impl App {
             Action::ToggleQueuePanel => {
                 self.show_queue_panel = !self.show_queue_panel;
                 if self.show_queue_panel {
-                    self.show_lyrics_panel = false;
+                    self.show_lyrics_panel &= self.exp_prefs.lyrics.enabled;
                     self.show_friends_panel = false;
                     self.refresh_queue(true);
                 }
@@ -17720,8 +17724,10 @@ impl App {
                 self.leave_lyrics_fullscreen(ctx);
                 self.show_lyrics_panel = !self.show_lyrics_panel;
                 if self.show_lyrics_panel {
-                    self.show_queue_panel = false;
-                    self.show_friends_panel = false;
+                    if !self.exp_prefs.lyrics.enabled {
+                        self.show_queue_panel = false;
+                        self.show_friends_panel = false;
+                    }
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();
@@ -17731,7 +17737,7 @@ impl App {
                 self.show_friends_panel = !self.show_friends_panel;
                 if self.show_friends_panel {
                     self.show_queue_panel = false;
-                    self.show_lyrics_panel = false;
+                    self.show_lyrics_panel &= self.exp_prefs.lyrics.enabled;
                     self.refresh_friends();
                 }
             }
@@ -17763,13 +17769,12 @@ impl App {
                         }
                     }
                     self.lyrics_fullscreen_seen = false;
-                    // The queue flag is preserved: an open side panel becomes
-                    // the fullscreen queue column instead of vanishing. The
-                    // lyrics panel yields, so normal mode never shows both.
-                    if !self.show_queue_panel {
+                    // Classic lyrics share the right panel with the queue.
+                    // The Liquid stage restores both side panels on exit.
+                    if self.exp_prefs.lyrics.enabled || !self.show_queue_panel {
                         self.show_lyrics_panel = true;
                     }
-                    self.show_friends_panel = false;
+                    self.show_friends_panel &= self.exp_prefs.lyrics.enabled;
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();

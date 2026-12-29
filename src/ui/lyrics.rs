@@ -386,10 +386,6 @@ fn sung_galley(
 }
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
-    if app.exp_prefs.lyrics.enabled {
-        super::advanced_lyrics::side_panel(app, ui);
-        return;
-    }
     let palette = app.palette;
     let fit = super::yielding_panel(
         ui,

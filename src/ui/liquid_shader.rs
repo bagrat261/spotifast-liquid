@@ -21,7 +21,8 @@ pub struct FluidShaderParams {
     /// Monotonic animation phase in seconds (frozen when paused/minimized/low-motion).
     pub time_sec: f32,
     /// `0.0` = immersive dark karaoke fluid, `1.0` = dark Liquid Glass,
-    /// `2.0` = light Liquid Glass, `3.0` = OLED true-black aurora glass.
+    /// `2.0` = light Liquid Glass, `3.0` = OLED true-black aurora glass,
+    /// `4.0` = dark karaoke stage with localized cover light.
     pub mode: f32,
     /// Motion / warp amplitude (`0.0..=1.0`, reduced in low-power mode).
     pub warp: f32,
@@ -57,6 +58,7 @@ pub struct AlbumColorAnimator {
     target: [[f32; 3]; 4],
     last_key: String,
     has_extracted: bool,
+    monochrome: bool,
     phase_sec: f32,
     last_frame_time: Option<f64>,
 }
@@ -69,6 +71,7 @@ impl Default for AlbumColorAnimator {
             target: base,
             last_key: String::new(),
             has_extracted: false,
+            monochrome: false,
             phase_sec: 0.0,
             last_frame_time: None,
         }
@@ -90,7 +93,17 @@ impl AlbumColorAnimator {
         }
         self.last_key = key.to_string();
         self.has_extracted = extracted.is_some();
+        // Measure before palette expansion, which adds color even to grey artwork.
+        self.monochrome = extracted.is_some_and(|colors| {
+            colors
+                .iter()
+                .all(|&[r, g, b]| r.max(g).max(b) - r.min(g).min(b) <= 16)
+        });
         self.target = derive_four_colors(extracted, fallback_accent, dark);
+    }
+
+    pub(super) fn monochrome(&self) -> bool {
+        self.monochrome
     }
 
     /// Whether the current target colors come from real extracted track artwork.
@@ -378,7 +391,12 @@ void main() {
     vec3 col = (u_c0 * w0 + u_c1 * w1 + u_c2 * w2 + u_c3 * w3) / wsum;
 
     // Gentle Liquid Glass caustic dispersion in glass modes (mode >= 0.5)
-    if (u_mode >= 2.5) {
+    if (u_mode >= 3.5) {
+        // Karaoke: keep a soft, drifting pool of light behind the artwork.
+        vec2 d = (p + vec2(0.32, 0.03) + 0.12 * r) * vec2(1.3, 1.8);
+        float glow = exp(-dot(d, d) * 2.1);
+        col *= 0.11 + 0.85 * glow;
+    } else if (u_mode >= 2.5) {
         // OLED true-black aurora mode: deep #000000 edges with localized album-art glow
         float core = exp(-dot(p * vec2(0.85, 1.05), p * vec2(0.85, 1.05)) * 1.65);
         float caustic = smoothstep(0.35, 0.95, 0.5 + 0.5 * sin(r.x * 2.6 - r.y * 2.1 + t * 0.85));
@@ -711,6 +729,20 @@ pub fn paint_glass_surface_ex(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn karaoke_detects_neutral_art_before_tinting() {
+        let mut album = AlbumColorAnimator::default();
+        album.set_target_palette(
+            "grey",
+            Some(&[[8, 9, 9], [230, 228, 224]]),
+            Color32::GREEN,
+            true,
+        );
+        assert!(album.monochrome());
+        album.set_target_palette("blue", Some(&[[30, 80, 230]]), Color32::GREEN, true);
+        assert!(!album.monochrome());
+    }
 
     #[test]
     fn glass_surface_emits_no_mesh_or_line_segment() {
