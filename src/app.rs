@@ -1070,6 +1070,11 @@ pub struct App {
     pub synced_lyrics: Loadable<Option<crate::lyrics_engine::SyncedLyrics>>,
     /// Preserved original provider lyrics so local user edits never overwrite provider data.
     pub lyrics_provider_original: Option<crate::lyrics_engine::SyncedLyrics>,
+    /// All distinct valid provider matches returned for the current track (1-click switching).
+    pub lyrics_alternatives: Vec<(
+        crate::lyrics_engine::LyricsProviderKind,
+        crate::lyrics_engine::SyncedLyrics,
+    )>,
     /// Attribution and diagnostics report from the most recent multi-provider lyrics lookup.
     pub lyrics_lookup_report: Option<crate::lyrics_engine::LyricsLookupReport>,
     /// High-precision interpolated playback clock for smooth word/syllable karaoke.
@@ -1996,6 +2001,7 @@ impl App {
             lyrics: Loadable::NotLoaded,
             synced_lyrics: Loadable::NotLoaded,
             lyrics_provider_original: None,
+            lyrics_alternatives: Vec::new(),
             lyrics_lookup_report: None,
             lyrics_clock: crate::lyrics_engine::PlaybackClock::default(),
             lyrics_user_offset_ms: 0,
@@ -3603,6 +3609,37 @@ impl App {
             .enqueue_offset(uri, self.lyrics_user_offset_ms);
     }
 
+    /// Switches the active displayed lyrics to an already-fetched alternative provider
+    /// immediately with zero network reload.
+    pub fn switch_lyrics_source(&mut self, provider: crate::lyrics_engine::LyricsProviderKind) {
+        let Some((_, selected)) = self
+            .lyrics_alternatives
+            .iter()
+            .find(|(p, _)| *p == provider)
+            .cloned()
+        else {
+            return;
+        };
+        let prec = selected.precision;
+        let instrumental = selected.instrumental;
+        self.lyrics = Loadable::Loaded(Some(selected.to_basic()));
+        if provider != crate::lyrics_engine::LyricsProviderKind::UserEdits {
+            self.lyrics_provider_original = Some(selected.clone());
+        }
+        self.synced_lyrics = Loadable::Loaded(Some(selected));
+        let report = self
+            .lyrics_lookup_report
+            .get_or_insert_with(|| crate::lyrics_engine::LyricsLookupReport {
+                track_uri: self.lyrics_uri.clone().unwrap_or_default(),
+                ..Default::default()
+            });
+        report.selected_provider = Some(provider);
+        report.selected_precision = Some(prec);
+        report.attribution = Some(provider.attribution().into());
+        report.instrumental = instrumental;
+        report.from_cache = false;
+    }
+
     /// Opens (or refreshes) the native Lyrics Synchronization Editor session for the
     /// currently playing track without modifying original provider data.
     pub fn open_lyrics_editor(&mut self) {
@@ -4403,6 +4440,7 @@ impl App {
                     uri,
                     lyrics,
                     provider_original,
+                    alternatives,
                     offset_ms,
                     report,
                 } => {
@@ -4411,6 +4449,7 @@ impl App {
                         if provider_original.is_some() {
                             self.lyrics_provider_original = provider_original;
                         }
+                        self.lyrics_alternatives = alternatives;
                         self.lyrics_user_offset_ms = offset_ms.clamp(-10_000, 10_000);
                         self.lyrics_lookup_report = Some(report);
                     }
@@ -6107,6 +6146,7 @@ impl App {
             self.lyrics_retry_at = None;
             self.lyrics_user_offset_ms = 0;
             self.lyrics_provider_original = None;
+            self.lyrics_alternatives.clear();
             self.lyrics_lookup_report = None;
         }
         self.lyrics_uri = Some(now.uri.clone());
@@ -17730,6 +17770,7 @@ impl App {
                 self.lyrics_retries = 0;
                 self.request_lyrics();
             }
+            Action::SwitchLyricsSource(provider) => self.switch_lyrics_source(provider),
             Action::ToggleDevicesPopup => {
                 self.show_devices = !self.show_devices;
                 if self.show_devices {

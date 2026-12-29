@@ -333,6 +333,8 @@ pub struct LyricsLookupOutcome {
     pub lyrics: Option<SyncedLyrics>,
     /// Preserved original provider lyrics when `UserEdits` overrode them (enables non-destructive revert).
     pub provider_original: Option<SyncedLyrics>,
+    /// Distinct valid lyrics candidates collected across queried providers (enables 1-click source switching).
+    pub alternatives: Vec<(LyricsProviderKind, SyncedLyrics)>,
     pub offset_ms: i32,
     pub report: LyricsLookupReport,
     /// Non-empty only when all providers failed due to transient errors and no fallback succeeded.
@@ -2707,7 +2709,7 @@ where
     let offset_ms = user_override.as_ref().map_or(0, |ov| ov.offset_ms);
     let user_imported = user_override.and_then(|ov| ov.imported);
 
-    // Check bounded positive/negative cache (v4 schema) for provider baseline.
+    // Check bounded positive/negative cache (v5 schema) for provider baseline.
     let cache_key = lyrics_cache_key(&input.uri, &input.query, input.local_file.as_deref(), &cfg);
     let cached_lookup = if input.bypass_cache {
         CacheLookup::Miss
@@ -2754,6 +2756,7 @@ where
         return LyricsLookupOutcome {
             lyrics: Some(edited),
             provider_original,
+            alternatives: Vec::new(),
             offset_ms,
             report,
             fatal_error: None,
@@ -2806,6 +2809,7 @@ where
                 return LyricsLookupOutcome {
                     provider_original: Some(cached_lyrics.clone()),
                     lyrics: Some(cached_lyrics),
+                    alternatives: Vec::new(),
                     offset_ms,
                     report,
                     fatal_error: None,
@@ -2817,6 +2821,7 @@ where
                 return LyricsLookupOutcome {
                     lyrics: None,
                     provider_original: None,
+                    alternatives: Vec::new(),
                     offset_ms,
                     report,
                     fatal_error: None,
@@ -2827,7 +2832,8 @@ where
     }
 
     // Execute enabled providers in configured priority order.
-    let mut best: Option<(LyricsProviderKind, SyncedLyrics)> = None;
+    let mut best: Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)> = None;
+    let mut alternatives: Vec<(LyricsProviderKind, SyncedLyrics)> = Vec::new();
     let mut had_transient_error = false;
     let mut had_unavailable_remote = false;
     let mut last_error: Option<String> = None;
@@ -2846,11 +2852,16 @@ where
             continue;
         }
         // If we already found authentic Word/Syllable timing (or prefer_authentic_word_sync is off
-        // and we have any match), stop querying lower-priority providers immediately.
-        if let Some((_, ref cur)) = best {
+        // and we have any match), stop querying lower-priority providers immediately — EXCEPT
+        // still query NetEase when LRCLIB returned Line-synced lyrics with >1s duration drift.
+        if let Some((cur_provider, ref cur, cur_delta, _)) = best {
+            let lrclib_has_drift = cur_provider == LyricsProviderKind::Lrclib
+                && provider == LyricsProviderKind::Netease
+                && cur.precision == TimingPrecision::Line
+                && cur_delta.is_some_and(|d| d.unsigned_abs() > 1000);
             let sufficient = cur.instrumental
                 || cur.precision >= TimingPrecision::Word
-                || !cfg.prefer_authentic_word_sync;
+                || (!cfg.prefer_authentic_word_sync && !lrclib_has_drift);
             if sufficient {
                 report.attempts.push(ProviderAttempt {
                     provider,
@@ -2882,8 +2893,11 @@ where
                         duration_delta_ms: Some(0),
                         note: Some("User local edit".into()),
                     });
-                    if should_replace_best(&best, &edited) {
-                        best = Some((provider, edited));
+                    if !alternatives.iter().any(|(p, _)| *p == provider) {
+                        alternatives.push((provider, edited.clone()));
+                    }
+                    if should_replace_best(&best, &edited, Some(0)) {
+                        best = Some((provider, edited, Some(0), 1000));
                     }
                 } else {
                     report.attempts.push(ProviderAttempt {
@@ -2936,8 +2950,11 @@ where
                         duration_delta_ms: Some(0),
                         note: Some("Local sidecar / embedded tag".into()),
                     });
-                    if should_replace_best(&best, &local_lyrics) {
-                        best = Some((provider, local_lyrics));
+                    if !alternatives.iter().any(|(p, _)| *p == provider) {
+                        alternatives.push((provider, local_lyrics.clone()));
+                    }
+                    if should_replace_best(&best, &local_lyrics, Some(0)) {
+                        best = Some((provider, local_lyrics, Some(0), 900));
                     }
                 } else {
                     report.attempts.push(ProviderAttempt {
@@ -2966,8 +2983,11 @@ where
                                 duration_delta_ms: Some(0),
                                 note: Some("Spotify authenticated session".into()),
                             });
-                            if should_replace_best(&best, &rich) {
-                                best = Some((provider, rich));
+                            if !alternatives.iter().any(|(p, _)| *p == provider) {
+                                alternatives.push((provider, rich.clone()));
+                            }
+                            if should_replace_best(&best, &rich, Some(0)) {
+                                best = Some((provider, rich, Some(0), 950));
                             }
                         } else {
                             report.attempts.push(ProviderAttempt {
@@ -3054,8 +3074,11 @@ where
                             duration_delta_ms: delta,
                             note: Some(format!("LRCLIB match score {score}")),
                         });
-                        if should_replace_best(&best, &lyrics) {
-                            best = Some((provider, lyrics));
+                        if !alternatives.iter().any(|(p, _)| *p == provider) {
+                            alternatives.push((provider, lyrics.clone()));
+                        }
+                        if should_replace_best(&best, &lyrics, delta) {
+                            best = Some((provider, lyrics, delta, score));
                         }
                     }
                     Ok(None) => {
@@ -3130,8 +3153,11 @@ where
                             duration_delta_ms: delta,
                             note: Some(format!("NetEase match score {score}")),
                         });
-                        if should_replace_best(&best, &lyrics) {
-                            best = Some((provider, lyrics));
+                        if !alternatives.iter().any(|(p, _)| *p == provider) {
+                            alternatives.push((provider, lyrics.clone()));
+                        }
+                        if should_replace_best(&best, &lyrics, delta) {
+                            best = Some((provider, lyrics, delta, score));
                         }
                     }
                     Ok(None) => {
@@ -3225,8 +3251,11 @@ where
                             duration_delta_ms: delta,
                             note: Some(format!("Custom LRCLIB score {score}")),
                         });
-                        if should_replace_best(&best, &lyrics) {
-                            best = Some((provider, lyrics));
+                        if !alternatives.iter().any(|(p, _)| *p == provider) {
+                            alternatives.push((provider, lyrics.clone()));
+                        }
+                        if should_replace_best(&best, &lyrics, delta) {
+                            best = Some((provider, lyrics, delta, score));
                         }
                     }
                     Ok(None) => {
@@ -3256,7 +3285,7 @@ where
         }
     }
 
-    if let Some((provider, lyrics)) = best {
+    if let Some((provider, lyrics, _, _)) = best {
         report.selected_provider = Some(provider);
         report.selected_precision = Some(lyrics.precision);
         report.attribution = Some(provider.attribution().into());
@@ -3282,6 +3311,7 @@ where
         LyricsLookupOutcome {
             lyrics: Some(lyrics),
             provider_original,
+            alternatives,
             offset_ms,
             report,
             fatal_error: None,
@@ -3309,6 +3339,7 @@ where
         LyricsLookupOutcome {
             lyrics: None,
             provider_original: None,
+            alternatives: Vec::new(),
             offset_ms,
             report,
             fatal_error: if had_transient_error { last_error } else { None },
@@ -3317,16 +3348,27 @@ where
 }
 
 fn should_replace_best(
-    current: &Option<(LyricsProviderKind, SyncedLyrics)>,
+    current: &Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)>,
     candidate: &SyncedLyrics,
+    cand_delta: Option<i32>,
 ) -> bool {
-    let Some((_, existing)) = current else {
+    let Some((_, existing, cur_delta, _)) = current else {
         return true;
     };
     if existing.instrumental {
-        return false;
+        return !candidate.instrumental && candidate.precision > existing.precision;
     }
-    candidate.precision > existing.precision
+    if candidate.precision > existing.precision {
+        let cand_drifted_badly = cand_delta.is_some_and(|d| d.unsigned_abs() > 3000);
+        let cur_exact = cur_delta.is_some_and(|d| d.unsigned_abs() <= 1000);
+        return !(cand_drifted_badly && cur_exact);
+    }
+    if candidate.precision == existing.precision
+        && let (Some(c_d), Some(e_d)) = (cand_delta, *cur_delta)
+    {
+        return c_d.unsigned_abs().saturating_add(800) < e_d.unsigned_abs();
+    }
+    false
 }
 
 fn is_http_redirect(status: reqwest::StatusCode) -> bool {
@@ -3523,5 +3565,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(!err_query.contains("TOP_SECRET_QUERY_88"));
+    }
+
+    #[test]
+    fn should_replace_best_prefers_closer_duration_at_equal_line_precision() {
+        let lrclib_line = SyncedLyrics {
+            precision: TimingPrecision::Line,
+            source: LyricsSource::Lrclib,
+            ..Default::default()
+        };
+        let netease_line = SyncedLyrics {
+            precision: TimingPrecision::Line,
+            source: LyricsSource::Netease,
+            ..Default::default()
+        };
+        let netease_word = SyncedLyrics {
+            precision: TimingPrecision::Word,
+            source: LyricsSource::Netease,
+            ..Default::default()
+        };
+
+        // Pandora - Trust Me: NetEase 206.2s (Δ+236ms) beats LRCLIB 204.0s (Δ-2000ms) at equal Line precision.
+        let cur = Some((
+            LyricsProviderKind::Lrclib,
+            lrclib_line.clone(),
+            Some(-2000),
+            200,
+        ));
+        assert!(should_replace_best(&cur, &netease_line, Some(236)));
+
+        // Small duration difference does not displace higher-priority LRCLIB.
+        let cur_close = Some((
+            LyricsProviderKind::Lrclib,
+            lrclib_line.clone(),
+            Some(0),
+            200,
+        ));
+        assert!(!should_replace_best(&cur_close, &netease_line, Some(150)));
+
+        // Exact Line match (<=1000ms) is not replaced by a heavily drifted (>3000ms) Word match.
+        let cur_exact = Some((
+            LyricsProviderKind::Lrclib,
+            lrclib_line,
+            Some(500),
+            200,
+        ));
+        assert!(!should_replace_best(&cur_exact, &netease_word, Some(3500)));
+
+        // Moderate drift (<=3000ms) still upgrades to higher Word precision.
+        assert!(should_replace_best(&cur_exact, &netease_word, Some(1200)));
     }
 }

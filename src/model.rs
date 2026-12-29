@@ -1589,6 +1589,7 @@ pub enum Action {
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
+    SwitchLyricsSource(crate::lyrics_engine::LyricsProviderKind),
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

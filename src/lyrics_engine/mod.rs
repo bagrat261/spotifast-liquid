@@ -651,16 +651,23 @@ impl Default for PlaybackClock {
 
 impl PlaybackClock {
     /// Synchronizes the clock with the latest player state snapshot.
-    /// Avoids micro-jitter when the reported position agrees with local interpolation
-    /// within `60 ms`, while snapping immediately on seeks (`> 120 ms` delta), track
-    /// changes, or play/pause transitions.
+    /// Avoids micro-jitter when the reported position agrees with local interpolation,
+    /// stays monotonic against minor backward remote-poll jitter (`<= 600 ms`), and
+    /// snaps immediately on real seeks (`> 600 ms` backward or `> 25 ms` forward),
+    /// track changes, or play/pause transitions.
     pub fn sync(&mut self, uri: &str, reported_pos_ms: u32, duration_ms: u32, playing: bool, now: Instant) {
         let track_changed = self.track_uri != uri;
         let state_changed = self.playing != playing;
         let predicted = self.position_at(now);
         let drift = (i64::from(reported_pos_ms) - i64::from(predicted)).abs();
+        let backward = predicted.saturating_sub(reported_pos_ms);
+        let minor_backward_jitter = playing
+            && !track_changed
+            && !state_changed
+            && reported_pos_ms < predicted
+            && backward <= 600;
 
-        if track_changed || state_changed || !playing || drift > 120 {
+        if track_changed || state_changed || !playing || (!minor_backward_jitter && drift > 25) {
             self.track_uri = uri.to_string();
             self.anchor_pos_ms = reported_pos_ms;
             self.anchor_instant = now;
@@ -668,11 +675,6 @@ impl PlaybackClock {
             self.playing = playing;
         } else {
             self.duration_ms = duration_ms;
-            if drift > 25 {
-                // Gentle re-anchor to prevent long-term drift without visible step jitter.
-                self.anchor_pos_ms = reported_pos_ms;
-                self.anchor_instant = now;
-            }
         }
     }
 
@@ -937,6 +939,31 @@ mod tests {
         // Track change snaps cleanly
         clock.sync("spotify:track:b", 0, 180_000, true, t1);
         assert_eq!(clock.position_at(t1), 0);
+    }
+
+    #[test]
+    fn playback_clock_sync_is_monotonic_against_poll_jitter_and_snaps_on_seek() {
+        let mut clock = PlaybackClock::default();
+        let t0 = Instant::now();
+        clock.sync("spotify:track:a", 20_000, 200_000, true, t0);
+
+        // Advance 500ms locally -> predicted is 20_500ms.
+        let t1 = t0 + std::time::Duration::from_millis(500);
+        assert_eq!(clock.position_at(t1), 20_500);
+
+        // Remote poll lags 200ms behind -> must stay monotonic (20_500ms).
+        clock.sync("spotify:track:a", 20_300, 200_000, true, t1);
+        assert_eq!(clock.position_at(t1), 20_500);
+
+        // Remote poll lags 500ms behind (still <= 600ms) -> must stay monotonic.
+        let t2 = t1 + std::time::Duration::from_millis(100);
+        clock.sync("spotify:track:a", 20_100, 200_000, true, t2);
+        assert_eq!(clock.position_at(t2), 20_600);
+
+        // Real backward seek (> 600ms behind predicted) snaps immediately.
+        let t3 = t2 + std::time::Duration::from_millis(100);
+        clock.sync("spotify:track:a", 19_000, 200_000, true, t3);
+        assert_eq!(clock.position_at(t3), 19_000);
     }
 
     #[test]

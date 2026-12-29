@@ -1252,6 +1252,10 @@ pub enum Event {
         uri: String,
         lyrics: Option<crate::lyrics_engine::SyncedLyrics>,
         provider_original: Option<crate::lyrics_engine::SyncedLyrics>,
+        alternatives: Vec<(
+            crate::lyrics_engine::LyricsProviderKind,
+            crate::lyrics_engine::SyncedLyrics,
+        )>,
         offset_ms: i32,
         report: crate::lyrics_engine::LyricsLookupReport,
     },
@@ -5899,6 +5903,7 @@ impl Worker {
                 uri: request.uri.clone(),
                 lyrics: outcome.lyrics,
                 provider_original: outcome.provider_original,
+                alternatives: outcome.alternatives,
                 offset_ms: outcome.offset_ms,
                 report: outcome.report,
             });

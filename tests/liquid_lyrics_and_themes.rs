@@ -1103,18 +1103,22 @@ fn netease_yrc_and_lrc_parsing_filters_technical_lines_and_preserves_word_sync()
     assert_eq!(parsed.lines[0].words[0].syllables.len(), 2);
     assert_eq!(parsed.lines[1].words.len(), 4, "CJK spans stay wrap-friendly words");
 
-    // NetEase LRC filters technical credits, title-card header at t=0, and placeholders
+    // NetEase LRC filters technical credits (leading & trailing), title-card header at t=0, and placeholders
     let lrc = concat!(
         "[00:00.00]Neon Harbor - Nova Pulse\n",
         "[00:01.00]编曲 : Synthetic Arranger\n",
         "[00:08.00]Synthetic line alpha\n",
         "[00:13.00]Synthetic line beta\n",
+        "[03:18.00]主人声 : Pandora\n",
+        "[03:20.00]母带工程师 : Studio Engineer\n",
+        "[03:22.00]Rap : K-Slim\n",
     );
     let parsed_lrc = parse_netease_lrc(lrc, "Neon Harbor", "Nova Pulse").unwrap();
     assert_eq!(parsed_lrc.precision, TimingPrecision::Line);
     assert!(parsed_lrc.lines.iter().all(|l| l.words.is_empty()));
     assert_eq!(parsed_lrc.lines.len(), 2);
     assert_eq!(parsed_lrc.lines[0].text, "Synthetic line alpha");
+    assert_eq!(parsed_lrc.lines[1].text, "Synthetic line beta");
 
     let no_lyrics = parse_netease_lrc("[00:00.00]暂无歌词", "Empty Song", "Artist");
     assert!(no_lyrics.is_none());
@@ -1360,8 +1364,8 @@ fn automatic_cache_v4_invalidates_stale_entries_while_preserving_user_edits() {
     );
     assert!(!files[0].exists(), "stale pre-v4 cache file should be removed");
 
-    // Writing again stores schema_version == 4 and hits on subsequent lookup
-    assert_eq!(CACHE_SCHEMA_VERSION, 4);
+    // Writing again stores schema_version == 5 and hits on subsequent lookup
+    assert_eq!(CACHE_SCHEMA_VERSION, 5);
     reader.put("v4-key", fresh);
     let mut reader2 = BoundedLyricsCache::new(cache_dir);
     assert!(matches!(reader2.lookup("v4-key"), CacheLookup::Hit(_)));
@@ -1444,4 +1448,117 @@ fn quick_half_second_sync_offset_applies_once_without_double_shift() {
     assert_eq!(lyrics.effective_position_ms(10_400, -500), 10_000);
     // Reset to 0 -> only intrinsic file offset (+100ms) remains
     assert_eq!(lyrics.effective_position_ms(9_900, 0), 10_000);
+}
+
+#[tokio::test]
+async fn resolve_lyrics_unified_collects_alternatives_and_prefers_closer_duration() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = TempDir::new("alternatives-duration");
+    let overrides_dir = dir.0.join("overrides");
+    let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
+
+    // Mock LRCLIB returning Line-synced lyrics at 204.0s (Δ = -2000ms vs 206.0s track)
+    let lrc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lrc_addr = lrc_listener.local_addr().unwrap();
+    let lrc_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = lrc_listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = serde_json::json!({
+                "trackName": "Trust Me",
+                "artistName": "Pandora",
+                "duration": 204.0,
+                "instrumental": false,
+                "syncedLyrics": "[00:08.00]LRCLIB line one\n[00:13.00]LRCLIB line two\n"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // Mock NetEase returning Line-synced lyrics at 206.236s (Δ = +236ms vs 206.0s track) + trailing credits
+    let ne_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ne_addr = ne_listener.local_addr().unwrap();
+    let ne_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ne_listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = if req.contains("/api/search/get/web") {
+                serde_json::json!({
+                    "code": 200,
+                    "result": {
+                        "songs": [{
+                            "id": 7771,
+                            "name": "Trust Me",
+                            "artists": [{ "name": "Pandora" }],
+                            "duration": 206236
+                        }]
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "code": 200,
+                    "lrc": {
+                        "lyric": "[00:08.00]NetEase line one\n[00:13.00]NetEase line two\n[03:20.00]主人声 : Pandora\n[03:22.00]母带工程师 : Studio Engineer\n[03:24.00]Rap : K-Slim\n"
+                    }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let http = build_lyrics_http_client().unwrap();
+    let mut cfg = LyricsProviderConfig::default();
+    cfg.provider_order = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    cfg.enabled_providers = vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Netease];
+    // Even with prefer_authentic_word_sync = false, LRCLIB Δ2000ms (>1000ms) must still check NetEase!
+    cfg.prefer_authentic_word_sync = false;
+
+    let out = resolve_lyrics_unified_with_endpoints(
+        LyricsLookupInput {
+            uri: "spotify:track:trustme".into(),
+            query: spotifast::lyrics::Query {
+                title: "Trust Me".into(),
+                artist: "Pandora".into(),
+                album: String::new(),
+                duration_ms: 206_000,
+            },
+            local_file: None,
+            config: cfg,
+            bypass_cache: true,
+        },
+        Some(&http),
+        overrides_dir,
+        cache_dir,
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+    )
+    .await;
+
+    assert_eq!(out.report.selected_provider, Some(LyricsProviderKind::Netease));
+    let selected = out.lyrics.expect("expected NetEase lyrics");
+    assert_eq!(selected.precision, TimingPrecision::Line);
+    assert_eq!(selected.lines.len(), 2, "trailing NetEase credit lines must be stripped");
+    assert_eq!(selected.lines[0].text, "NetEase line one");
+
+    let alt_providers: Vec<_> = out.alternatives.iter().map(|(p, _)| *p).collect();
+    assert!(alt_providers.contains(&LyricsProviderKind::Lrclib), "missing LRCLIB alternative: {alt_providers:?}");
+    assert!(alt_providers.contains(&LyricsProviderKind::Netease), "missing NetEase alternative: {alt_providers:?}");
+
+    lrc_srv.abort();
+    ne_srv.abort();
 }

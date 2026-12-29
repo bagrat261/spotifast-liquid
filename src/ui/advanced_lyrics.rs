@@ -575,20 +575,29 @@ fn cinema_track_strip(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPla
                 )
                 .truncate(),
             );
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&now.subtitle)
-                            .font(theme::regular(13.0))
-                            .color(Color32::from_rgba_unmultiplied(235, 240, 250, 200)),
-                    )
-                    .truncate(),
-                );
-                if let Some(badge) = lyrics_attribution_badge(app) {
-                    ui.add_space(6.0);
-                    paint_attribution_pill(ui, &badge);
-                }
-            });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&now.subtitle)
+                                .font(theme::regular(13.0))
+                                .color(Color32::from_rgba_unmultiplied(235, 240, 250, 200)),
+                        )
+                        .truncate(),
+                    );
+                    if let Some(badge) = lyrics_attribution_badge(app) {
+                        ui.add_space(6.0);
+                        paint_attribution_pill(ui, &badge);
+                    }
+                    if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app) {
+                        ui.add_space(4.0);
+                        if small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
+                            .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
+                            .clicked()
+                        {
+                            app.actions.push(Action::SwitchLyricsSource(alt_provider));
+                        }
+                    }
+                });
         });
     });
 }
@@ -651,8 +660,48 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
     );
     if let Some(badge) = lyrics_attribution_badge(app) {
         text.add_space(8.0);
-        paint_attribution_pill(&mut text, &badge);
+        text.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            paint_attribution_pill(ui, &badge);
+            if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app)
+                && small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
+                    .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
+                    .clicked()
+            {
+                app.actions.push(Action::SwitchLyricsSource(alt_provider));
+            }
+        });
     }
+}
+
+fn next_lyrics_alternative(
+    app: &App,
+) -> Option<(crate::lyrics_engine::LyricsProviderKind, &'static str)> {
+    if app.lyrics_alternatives.len() <= 1 {
+        return None;
+    }
+    let current = app
+        .lyrics_lookup_report
+        .as_ref()
+        .and_then(|r| r.selected_provider);
+    let cur_idx = current.and_then(|c| app.lyrics_alternatives.iter().position(|(p, _)| *p == c));
+    let next_idx = match cur_idx {
+        Some(i) => (i + 1) % app.lyrics_alternatives.len(),
+        None => 0,
+    };
+    let next_provider = app.lyrics_alternatives[next_idx].0;
+    if Some(next_provider) == current {
+        return None;
+    }
+    let short = match next_provider {
+        crate::lyrics_engine::LyricsProviderKind::Lrclib => "LRCLIB",
+        crate::lyrics_engine::LyricsProviderKind::Netease => "NetEase",
+        crate::lyrics_engine::LyricsProviderKind::CustomLrclib => "Custom",
+        crate::lyrics_engine::LyricsProviderKind::SpotifySession => "Spotify",
+        crate::lyrics_engine::LyricsProviderKind::LocalFiles => "Local",
+        crate::lyrics_engine::LyricsProviderKind::UserEdits => "Edited",
+    };
+    Some((next_provider, short))
 }
 
 fn lyrics_attribution_badge(app: &App) -> Option<String> {
@@ -1045,6 +1094,13 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             {
                 app.adjust_lyrics_offset(500);
             }
+            if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app)
+                && small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
+                    .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
+                    .clicked()
+            {
+                app.actions.push(Action::SwitchLyricsSource(alt_provider));
+            }
             if small_glass_chip(ui, "Import .ttml/.lrc…", false).clicked() {
                 app.pick_and_import_lyrics_file(ui.ctx());
             }
@@ -1294,7 +1350,18 @@ fn paint_lyric_line(
     // Distance-based soft optical attenuation for inactive lines
     let dist_falloff = (1.0 - (distance as f32 * 0.14 * prefs.inactive_soft_blur)).clamp(0.32, 1.0);
     let inactive_alpha = (prefs.inactive_opacity * dist_falloff).clamp(0.10, 0.85);
-    let effective_alpha = inactive_alpha + (1.0 - inactive_alpha) * lit;
+    let target_alpha = inactive_alpha + (1.0 - inactive_alpha) * lit;
+    // Animate final opacity smoothly so neighboring lines never snap brightness in 1 frame
+    // when the primary active line advances and distance falloff shifts.
+    let effective_alpha = if !visible {
+        target_alpha
+    } else {
+        ui.ctx().animate_value_with_time(
+            Id::unique("adv-lyric-alpha").with((track_uri, idx)),
+            target_alpha,
+            crate::motion::seconds(ui.ctx(), 0.24),
+        )
+    };
 
     let is_bg = line.role == VocalRole::Background;
     // Keep font size quantized cleanly (background lines 0.76x, lead lines 1.0x)
@@ -1357,8 +1424,6 @@ fn paint_lyric_line(
                     &line.text,
                     font,
                     effective_alpha,
-                    lit,
-                    prefs.inactive_soft_blur,
                     avail_w,
                     right_aligned,
                 )
@@ -1446,12 +1511,14 @@ fn paint_word_synced_line(
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
     for (idx, w) in words.iter().enumerate() {
+        // Lay out with `Color32::PLACEHOLDER` so `painter.galley(..., color)` applies
+        // translucent glow, feathered leading-edge, and halo colors instead of baked opaque white.
         let g_dim = ui
             .painter()
-            .layout_no_wrap(w.text.clone(), font.clone(), unlit_color);
+            .layout_no_wrap(w.text.clone(), font.clone(), Color32::PLACEHOLDER);
         let g_lit = ui
             .painter()
-            .layout_no_wrap(w.text.clone(), font.clone(), bright_color);
+            .layout_no_wrap(w.text.clone(), font.clone(), Color32::PLACEHOLDER);
         let sz = g_dim.size();
         let has_sp = w.trailing_space && idx + 1 < words.len();
         let extra = if has_sp { space_w } else { 0.0 };
@@ -1595,8 +1662,6 @@ fn paint_line_synced_text(
     text: &str,
     font: egui::FontId,
     alpha: f32,
-    lit: f32,
-    soft_blur: f32,
     avail_w: f32,
     right_aligned: bool,
 ) -> egui::Response {
@@ -1616,14 +1681,6 @@ fn paint_line_synced_text(
     } else {
         rect.left_top()
     };
-    if lit < 0.25 && soft_blur > 0.15 {
-        let halo_a = ((alpha * 0.20 * soft_blur * 255.0) as u8).max(4);
-        let halo = Color32::from_rgba_unmultiplied(255, 255, 255, halo_a);
-        ui.painter()
-            .galley(pos + vec2(0.9 * soft_blur, 0.0), galley.clone(), halo);
-        ui.painter()
-            .galley(pos - vec2(0.9 * soft_blur, 0.0), galley.clone(), halo);
-    }
     ui.painter().galley(pos, galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

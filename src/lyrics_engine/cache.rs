@@ -12,13 +12,13 @@ use sha2::{Digest, Sha256};
 
 use super::SyncedLyrics;
 
-/// Subdirectory under Spotifast's cache directory for automatic provider lyrics cache (v4).
-/// Bumped from `lyrics_v3` so stale pre-v4 automatic matches are cleanly invalidated
+/// Subdirectory under Spotifast's cache directory for automatic provider lyrics cache (v5).
+/// Bumped from `lyrics_v4` so stale pre-v5 automatic matches are cleanly invalidated
 /// while user local edits under `<state_dir>/lyrics_overrides/` remain untouched.
-pub const AUTOMATIC_CACHE_DIR_NAME: &str = "lyrics_v4";
+pub const AUTOMATIC_CACHE_DIR_NAME: &str = "lyrics_v5";
 /// Current disk schema version for automatic provider cache entries.
-/// Any pre-v4 or unversioned automatic cache file is treated as a miss and replaced.
-pub const CACHE_SCHEMA_VERSION: u32 = 4;
+/// Any pre-v5 or unversioned automatic cache file is treated as a miss and replaced.
+pub const CACHE_SCHEMA_VERSION: u32 = 5;
 
 /// Maximum number of parsed `SyncedLyrics` held in RAM simultaneously.
 pub const MAX_MEM_ENTRIES: usize = 64;
@@ -178,7 +178,7 @@ impl BoundedLyricsCache {
                 }
             }
         }
-        // Pre-v4 / legacy raw `SyncedLyrics` automatic cache files are invalidated on read
+        // Pre-v5 / legacy raw `SyncedLyrics` automatic cache files are invalidated on read
         // so strict version/duration matching re-evaluates them cleanly.
         let _ = std::fs::remove_file(&path);
         CacheLookup::Miss

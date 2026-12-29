@@ -13,11 +13,11 @@ env:
 
 jobs:
   preflight-linux:
-    name: Linux packaging and Nix preflight
+    name: Linux packaging and build preflight
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Check packaging and repository policies
@@ -26,9 +26,17 @@ jobs:
           python3 packaging/test-release-names.py
           python3 .github/scripts/check-dependency-sources.py
           python3 .github/scripts/check-review-evidence.py
-      - uses: wimpysworld/nothing-but-nix@v12
-      - uses: cachix/install-nix-action@v32
-      - run: nix build .#default
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libclang-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-preflight
+      - name: Check Linux build (--no-default-features)
+        run: cargo check --locked --no-default-features
 
   windows-release:
     name: Windows x64 installer & portable release
@@ -55,6 +63,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-msvc-release
 
       - name: MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
