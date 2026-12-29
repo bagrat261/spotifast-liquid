@@ -6221,7 +6221,7 @@ impl App {
         };
         crate::telemetry::TelemetryTags {
             sni_mode: sni_mode.to_owned(),
-            soloist_only: self.settings.soloist_enabled || self.no_librespot,
+            soloist_only: self.no_librespot,
             liquid_glass: self.exp_prefs.liquid_glass.enabled,
             discord_rpc: self.exp_prefs.discord_rpc.enabled,
         }
@@ -6301,7 +6301,7 @@ impl App {
             shared_gpu_mib: gpu.as_ref().map(|g| g.shared_gpu_mib),
             sni_mode,
             sni_status,
-            soloist_only: self.settings.soloist_enabled || self.no_librespot,
+            soloist_only: self.no_librespot,
             liquid_glass: self.exp_prefs.liquid_glass.enabled,
             liquid_karaoke: self.exp_prefs.lyrics.enabled,
             discord_rpc: self.exp_prefs.discord_rpc.enabled,
@@ -18061,7 +18061,7 @@ impl App {
                     std::sync::Arc::clone(&self.winamp.eq),
                 );
                 self.backend.send(Command::RestartEngine(config));
-                if self.local_ready && !self.no_librespot && !self.settings.soloist_enabled {
+                if self.local_ready && !self.no_librespot {
                     self.toast(gettext(self.locale, "Restarting local playback"));
                 }
             }
@@ -18092,19 +18092,11 @@ impl App {
                 }
             }
             Action::EnablePlayback => {
-                if self.no_librespot || self.settings.soloist_enabled {
-                    let message = if self.no_librespot {
-                        gettext(
-                            self.locale,
-                            "Built-in playback (librespot) is disabled for this session (--no-librespot).",
-                        )
-                    } else {
-                        gettext(
-                            self.locale,
-                            "Built-in playback (librespot) is disabled while Soloist is enabled.",
-                        )
-                    };
-                    self.toast(message);
+                if self.no_librespot {
+                    self.toast(gettext(
+                        self.locale,
+                        "Built-in playback (librespot) is disabled for this session (--no-librespot).",
+                    ));
                     return;
                 }
                 let free = self
@@ -34029,20 +34021,29 @@ mod tests {
     }
 
     #[test]
-    fn enable_playback_is_blocked_with_toast_in_soloist_only_or_no_librespot_mode() {
+    fn enable_playback_is_blocked_only_by_no_librespot_flag_not_soloist() {
         let ctx = egui::Context::default();
-        for (soloist_enabled, no_librespot) in [(true, false), (false, true)] {
-            let mut app = test_app("enable-playback-blocked");
-            app.settings.soloist_enabled = soloist_enabled;
-            app.no_librespot = no_librespot;
-            app.settings.playback_authorized = false;
-            app.settings_dirty = false;
-            app.apply(Action::EnablePlayback, &ctx);
-            assert!(!app.settings.playback_authorized);
-            assert!(!app.settings_dirty);
-            assert!(!app.toasts.is_empty());
-            app.backend.shutdown();
-        }
+        let mut blocked = test_app("enable-playback-blocked-flag");
+        blocked.settings.soloist_enabled = false;
+        blocked.no_librespot = true;
+        blocked.settings.playback_authorized = false;
+        blocked.settings_dirty = false;
+        blocked.apply(Action::EnablePlayback, &ctx);
+        assert!(!blocked.settings.playback_authorized);
+        assert!(!blocked.settings_dirty);
+        assert!(!blocked.toasts.is_empty());
+        blocked.backend.shutdown();
+
+        // With Soloist enabled and no --no-librespot flag, Spotify access authorization
+        // stays available just like upstream Spotifast (enables DJ, Blends, Your Top Mixes).
+        let mut allowed = test_app("enable-playback-allowed-with-soloist");
+        allowed.settings.soloist_enabled = true;
+        allowed.no_librespot = false;
+        allowed.settings.playback_authorized = false;
+        allowed.local_playback = LocalPlayback::Unavailable;
+        allowed.apply(Action::EnablePlayback, &ctx);
+        assert!(allowed.toasts.is_empty());
+        allowed.backend.shutdown();
     }
 
     #[test]

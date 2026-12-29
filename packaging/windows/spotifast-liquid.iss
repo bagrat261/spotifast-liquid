@@ -81,10 +81,10 @@ Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--no-librespot --sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"
-Name: "{autoprograms}\{#AppName} (Direct or Proxy)"; Filename: "{app}\{#AppExeName}"; Parameters: "--no-librespot"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"
+Name: "{autoprograms}\{#AppName} (Direct or Proxy)"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{autoprograms}\{#AppName} (Check SNI)"; Filename: "{app}\Check-SNI.cmd"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--no-librespot --sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; Spotify links (spotify:track:...) open in Spotifast Liquid. Registered for
@@ -93,18 +93,18 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "
 Root: HKCU; Subkey: "Software\Classes\spotify"; ValueType: string; ValueName: ""; ValueData: "URL:Spotify link"
 Root: HKCU; Subkey: "Software\Classes\spotify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\spotify\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"
-Root: HKCU; Subkey: "Software\Classes\spotify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --no-librespot --sni-list ""{app}\sni-proxies.txt"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\spotify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --sni-list ""{app}\sni-proxies.txt"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\SpotifastLiquid.spotify"; ValueType: string; ValueName: ""; ValueData: "URL:Spotify link"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SpotifastLiquid.spotify"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\SpotifastLiquid.spotify\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"
-Root: HKCU; Subkey: "Software\Classes\SpotifastLiquid.spotify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --no-librespot --sni-list ""{app}\sni-proxies.txt"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\SpotifastLiquid.spotify\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --sni-list ""{app}\sni-proxies.txt"" ""%1"""
 Root: HKCU; Subkey: "Software\{#AppIdentity}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\{#AppIdentity}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A native Spotify client with Liquid Karaoke and SNI routing"
 Root: HKCU; Subkey: "Software\{#AppIdentity}\Capabilities\URLAssociations"; ValueType: string; ValueName: "spotify"; ValueData: "SpotifastLiquid.spotify"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#AppIdentity}"; ValueData: "Software\{#AppIdentity}\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Parameters: "--no-librespot --sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Parameters: "--sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure CloseInstalledSpotifast;

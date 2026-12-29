@@ -37,7 +37,7 @@
 | Направление | Что умеет Spotifast Liquid |
 |---|---|
 | **SNI-режим без VPN и WARP** | Выборочная маршрутизация в стиле `curl --resolve` строго для 7 точных доменов Spotify на порту `443` со штатной проверкой TLS-сертификатов (`rustls`). Автоматический подбор самого быстрого рабочего IP без токенов с реальной проверкой геоблока (`HEAD accounts.spotify.com/en/login -> 200 OK`, отсеивание `why-not-available`) и строгим `fail-closed` при сбое. |
-| **Строгий режим Soloist-only (`--no-librespot`)** | При включённом официальном плеере **Spotify Soloist** или флаге `--no-librespot` встроенный `librespot` полностью заблокирован ещё до восстановления сессии и не открывает ни одного сетевого соединения к аккаунту Spotify — даже если в системном хранилище остался старый playback-грант. |
+| **Soloist + доступ Spotify (`librespot`) и опция `--no-librespot`** | Из коробки работает штатная схема оригинального Spotifast: воспроизведение через официальный **Spotify Soloist** (или встроенный плеер) плюс отдельная сессия **Доступ Spotify** для `DJ`, Blends, `Твои топ-миксы`, активности друзей и радио. При необходимости флаг `--no-librespot` полностью отключает `librespot` на всю сессию. |
 | **App-only SOCKS5 / HTTP прокси** | Встроенный локальный loopback HTTP `CONNECT`-мост (`src/proxy_bridge.rs`) с поддержкой **SOCKS5** (удалённый DNS RFC 1928 + авторизация RFC 1929 — например, Cloudflare WARP в режиме `warp-cli mode proxy` на `127.0.0.1:40000`) и аутентифицированных HTTP-прокси только для этого приложения. |
 | **Встроенный Liquid Karaoke** | Синхронизированные тексты песен (**User Edits → Local Files → LRCLIB → NetEase Cloud Music YRC/LRC → Custom LRCLIB**) со строгим подбором по длительности (±5 с), приоритетом более точного совпадения длительности, 1-клик переключателем **LRCLIB ↔ NetEase**, фильтрацией начальных и хвостовых технических строк, плавной подсветкой без мерцания, сдвигом **-0.5s / Reset / +0.5s** на трек, редактором таймингов (**Tap-to-Sync**, Undo/Redo, экспорт TTML/ELRC/LRC) и точным FPS-пейсером. |
 | **Liquid Glass и менеджер тем** | GPU-шейдеры подложки обложки (OpenGL), темы **Original / Dark / OLED (`#000000`) / Light**, настраиваемые RGB-схемы с живым предпросмотром и импорт/экспорт цветовых схем `color.ini`. |
@@ -56,10 +56,10 @@
 2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.2-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для режима Soloist с SNI. При запуске самого EXE эти параметры не добавляются.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
-### 2. Запуск без VPN и WARP (SNI + Soloist-only)
+### 2. Запуск без VPN и WARP (SNI-режим)
 После установки открой ярлык **Spotifast Liquid** (в меню «Пуск» или на рабочем столе). Он запускает:
 ```bat
-spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liquid\sni-proxies.txt"
+spotifast.exe --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liquid\sni-proxies.txt"
 ```
 Для работы без SNI (напрямую или через локальный SOCKS5/HTTP прокси) используй ярлык **Spotifast Liquid (Direct or Proxy)**, а для проверки адресов — **Spotifast Liquid (Check SNI)** (`Check-SNI.cmd`).
 
@@ -74,9 +74,9 @@ spotifast.exe --no-librespot --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liqui
    - Если в браузере без VPN открывается `why-not-available`, пройди вход **один раз** в браузере с VPN/прокси (либо скопируй ссылку авторизации в браузер с доступом).
    - После успешного входа токены обновляются уже внутри Spotifast Liquid через SNI — если выбранный маршрут доступен. Сам Soloist использует собственное сетевое подключение.
 
-### 4. Настройка плеера Spotify Soloist
-1. После входа в мастере настройки выбери **Spotify Soloist** (официальный плеер Spotify) и следуй подсказкам на экране.
-2. При запуске через ярлык **Spotifast Liquid** / `--no-librespot` (а также при включённом `soloist_enabled`) встроенный `librespot` полностью заблокирован и не делает ни одного запроса к твоему аккаунту.
+### 4. Настройка плеера Spotify Soloist и доступа к библиотеке
+1. После входа в мастере настройки выбери **Spotify Soloist** (официальный плеер Spotify) или встроенный плеер и следуй подсказкам на экране.
+2. При использовании **Spotify Soloist** в **Настройки -> Spotify Soloist -> Доступ Spotify** можно авторизовать сессию библиотеки, чтобы видеть `DJ`, Blends, `Твои топ-миксы`, активность друзей и радио. Если нужен строгий режим без `librespot`, передай флаг `--no-librespot`.
 
 ### 5. Портативный режим
 Файл `spotifast-portable.txt` рядом с `spotifast.exe` включает портативный режим: все настройки, кэш и данные хранятся в папке `spotifast-data\` рядом с программой. Если хочешь использовать стандартный профиль Windows (`%APPDATA%\paolino\spotifast`), просто удали `spotifast-portable.txt`.

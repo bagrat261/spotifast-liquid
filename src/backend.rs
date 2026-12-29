@@ -1463,7 +1463,7 @@ impl Backend {
         restore_sign_in: bool,
         initial_sni: Option<crate::sni::SniSpec>,
         no_librespot: bool,
-        soloist_enabled: bool,
+        _soloist_enabled: bool,
     ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
@@ -1512,7 +1512,6 @@ impl Backend {
                     // Set before restore_session so restored playback_grant can never
                     // start librespot ahead of Command::Soloist.
                     worker.librespot_forced_off = no_librespot;
-                    worker.soloist_blocks_librespot = soloist_enabled;
                     if restore_sign_in {
                         worker.restore_session();
                     }
@@ -2322,8 +2321,6 @@ struct Worker {
     authorize_if_rejected: bool,
     /// Forced off via CLI `--no-librespot` for the lifetime of this session.
     librespot_forced_off: bool,
-    /// Mirrors `settings.soloist_enabled` from startup and `Command::Soloist`.
-    soloist_blocks_librespot: bool,
     /// Per-session rate limiter for operational Sentry events (max 10/session).
     telemetry_limiter: crate::telemetry::TelemetryLimiter,
     /// Deferred startup crash flush waiting for an in-progress initial SNI probe to settle.
@@ -2466,22 +2463,17 @@ impl Worker {
             engine_retry_quiet: false,
             authorize_if_rejected: false,
             librespot_forced_off: false,
-            soloist_blocks_librespot: false,
             telemetry_limiter: crate::telemetry::TelemetryLimiter::new(),
             pending_crash_flush: None,
         }
     }
 
     fn librespot_blocked(&self) -> bool {
-        self.librespot_forced_off || self.soloist_blocks_librespot
+        self.librespot_forced_off
     }
 
     fn librespot_blocked_message(&self) -> &'static str {
-        if self.librespot_forced_off {
-            "Built-in playback (librespot) is disabled for this session (--no-librespot)."
-        } else {
-            "Built-in playback (librespot) is disabled while Soloist is enabled."
-        }
+        "Built-in playback (librespot) is disabled for this session (--no-librespot)."
     }
 
     fn halt_librespot(&mut self, emit_unavailable: bool) {
@@ -2954,10 +2946,6 @@ impl Worker {
                     key,
                     prefs,
                 } => {
-                    self.soloist_blocks_librespot = enabled;
-                    if enabled {
-                        self.halt_librespot(true);
-                    }
                     if enabled
                         && key.is_none()
                         && self.soloist.as_ref().is_some_and(|soloist| {
@@ -9506,11 +9494,11 @@ mod authorization_tests {
     }
 
     #[test]
-    fn soloist_blocks_all_librespot_launch_paths_even_with_saved_grant() {
-        let (runtime, mut worker, events) = worker("soloist-blocks-librespot");
+    fn no_librespot_blocks_all_launch_paths_even_with_saved_grant() {
+        let (runtime, mut worker, events) = worker("no-librespot-blocks-all");
         let _guard = runtime.enter();
         verify(&mut worker, ApiSource::Shared, "alice");
-        worker.soloist_blocks_librespot = true;
+        worker.librespot_forced_off = true;
         worker.playback_grant = Some(Credentials::with_password("alice", "saved-grant"));
         worker.pending_playback_grant = Some(Credentials::with_password("alice", "pending-grant"));
 
@@ -9592,7 +9580,7 @@ mod authorization_tests {
         assert!(recorded.iter().any(|event| {
             matches!(
                 event,
-                Event::Playback(LocalPlayback::Failed(message)) if message.contains("Soloist")
+                Event::Playback(LocalPlayback::Failed(message)) if message.contains("--no-librespot")
             )
         }));
     }
@@ -9603,7 +9591,6 @@ mod authorization_tests {
         let _guard = runtime.enter();
         verify(&mut worker, ApiSource::Shared, "alice");
         worker.librespot_forced_off = true;
-        worker.soloist_blocks_librespot = false;
         worker.playback_grant = Some(Credentials::with_password("alice", "saved-grant"));
         worker.pending_playback_grant = Some(Credentials::with_password("alice", "pending-grant"));
 
@@ -9639,7 +9626,6 @@ mod authorization_tests {
         let (runtime, mut worker, events) = worker("lyrics-soloist-only-v4");
         let _guard = runtime.enter();
         worker.librespot_forced_off = true;
-        worker.soloist_blocks_librespot = true;
 
         let mut cfg = crate::lyrics_engine::LyricsProviderConfig::default();
         // Disable remote providers so this unit test stays 100% offline.
@@ -9694,7 +9680,6 @@ mod authorization_tests {
         let (runtime, mut worker, events) = worker("lyrics-soloist-secret-fail-closed");
         let _guard = runtime.enter();
         worker.librespot_forced_off = true;
-        worker.soloist_blocks_librespot = true;
         // Simulate SNI probing (non-Spotify proxy fails closed -> lyrics_http is None)
         worker.sni_override = crate::sni::SniSessionState::Probing {
             summary: "probing".into(),
@@ -9808,14 +9793,14 @@ mod authorization_tests {
                 .unwrap();
         });
 
-        assert!(worker.soloist_blocks_librespot);
-        assert!(!worker.engine_restart_pending);
-        assert!(!worker.engine_busy);
-        assert!(!worker.waiting_for_network);
-        assert!(worker.pending_playback_grant.is_none());
+        assert!(!worker.librespot_blocked());
+        assert!(worker.engine_restart_pending);
+        assert!(worker.engine_busy);
+        assert!(worker.waiting_for_network);
+        assert!(worker.pending_playback_grant.is_some());
         assert!(worker.engine.is_none());
         assert!(
-            events
+            !events
                 .try_iter()
                 .any(|event| matches!(event, Event::Playback(LocalPlayback::Unavailable)))
         );
