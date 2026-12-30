@@ -1849,7 +1849,9 @@ fn paint_word_synced_line(
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
     let mut previous_has_space = false;
-    for (word, progress) in timed_words_at(words, pos_ms, line_end) {
+    for (index, (word, progress)) in timed_words_at(words, pos_ms, line_end).enumerate() {
+        let next_start = words.get(index + 1).map(|next| next.start_ms);
+        let effective_end = word.finish_at(next_start, line_end);
         let galley = ui.painter().layout_no_wrap(
             word.text.clone(),
             font.clone(),
@@ -1872,7 +1874,7 @@ fn paint_word_synced_line(
             galley,
             progress,
             leading_space,
-            duration_ms: word.end_ms.map_or(0, |end| end.saturating_sub(word.start_ms)),
+            duration_ms: effective_end.saturating_sub(word.start_ms),
         });
         row.1 += leading_space + size.x;
         row.2 = row.2.max(size.y);

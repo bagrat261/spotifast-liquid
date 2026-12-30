@@ -112,8 +112,14 @@ pub struct LyricWord {
     pub syllables: Vec<LyricSyllable>,
 }
 
-/// A short visual finish for an authored start without an end. It adds no stored timestamp.
-pub(crate) const WORD_FINISH_MS: u32 = 360;
+/// Visual finish duration for a final word with neither an explicit `end_ms` nor a known `line_end`.
+/// Adds no stored timestamp.
+pub(crate) const WORD_FINISH_MS: u32 = 900;
+
+/// Maximum visual fill span for the last word of a line when `line_end` comes from the next line
+/// (matches `src/ui/lyrics.rs::LAST_WORD_MS` so normal 0.4s-1.5s endings fill naturally while long
+/// instrumental breaks do not stretch one word across several seconds).
+pub(crate) const LAST_WORD_MAX_MS: u32 = 1_500;
 
 impl LyricWord {
     /// Returns the highlighted fraction of the word at the supplied position.
@@ -121,7 +127,7 @@ impl LyricWord {
         self.progress_until(position_ms, self.finish_at(None, None))
     }
 
-    fn finish_at(&self, next_word: Option<u32>, line_end: Option<u32>) -> u32 {
+    pub(crate) fn finish_at(&self, next_word: Option<u32>, line_end: Option<u32>) -> u32 {
         let last_syllable = self.syllables.last();
         let start = last_syllable.map_or(self.start_ms, |syllable| syllable.start_ms);
         let supplied_end = last_syllable
@@ -130,10 +136,12 @@ impl LyricWord {
             .or_else(|| self.end_ms.filter(|&end| end > start))
             .or_else(|| next_word.filter(|&end| end > start));
         supplied_end.unwrap_or_else(|| {
-            let fallback = start.saturating_add(WORD_FINISH_MS);
             line_end
                 .filter(|&end| end > start)
-                .map_or(fallback, |end| end.min(fallback))
+                .map_or_else(
+                    || start.saturating_add(WORD_FINISH_MS),
+                    |end| end.min(start.saturating_add(LAST_WORD_MAX_MS)),
+                )
         })
     }
 
@@ -1047,8 +1055,8 @@ mod tests {
         assert_eq!(fractions(1_400), [0.5, 0.0]);
         assert_eq!(fractions(1_790), [0.9875, 0.0]);
         assert_eq!(fractions(1_800), [1.0, 0.0]);
-        assert_eq!(fractions(1_980), [1.0, 0.5]);
-        assert_eq!(fractions(2_160), [1.0, 1.0]);
+        assert_eq!(fractions(1_800 + WORD_FINISH_MS / 2), [1.0, 0.5]);
+        assert_eq!(fractions(1_800 + WORD_FINISH_MS), [1.0, 1.0]);
         assert_eq!(words[1].end_ms, None);
         let bounded = timed_words_at(&words, 1_850, Some(1_900)).last().unwrap();
         assert_eq!(bounded.1, 0.5);
@@ -1085,6 +1093,36 @@ mod tests {
         assert!(lyrics.active_lines_at(6_700, 200).is_empty());
         assert_eq!(lyrics.active_line_at(15_000, 0), Some(0));
         assert!(lyrics.active_lines_at(15_000, 0).is_empty());
+    }
+
+    #[test]
+    fn last_word_without_end_fills_until_line_end_up_to_cap() {
+        let word = |start_ms, text: &str| LyricWord {
+            start_ms,
+            end_ms: None,
+            text: text.into(),
+            trailing_space: true,
+            syllables: Vec::new(),
+        };
+        // Normal line: last word starts at 10_000ms and next line starts at 11_200ms (1.2s sung note).
+        let words = vec![word(9_000, "hold"), word(10_000, "on")];
+        let at = |ms| {
+            timed_words_at(&words, ms, Some(11_200))
+                .map(|(_, p)| p)
+                .collect::<Vec<_>>()
+        };
+        // Must still be smoothly filling halfway through the 1.2s word instead of snapping at 360ms.
+        assert!((at(10_600)[1] - 0.5).abs() < 0.01, "got {:?}", at(10_600));
+        assert_eq!(at(11_200)[1], 1.0);
+
+        // Long instrumental break (line_end 12s later) caps smoothly at LAST_WORD_MAX_MS (1.5s).
+        let at_break = |ms| {
+            timed_words_at(&words, ms, Some(22_000))
+                .map(|(_, p)| p)
+                .collect::<Vec<_>>()
+        };
+        assert!((at_break(10_750)[1] - 0.5).abs() < 0.01);
+        assert_eq!(at_break(11_500)[1], 1.0);
     }
 
     #[test]
