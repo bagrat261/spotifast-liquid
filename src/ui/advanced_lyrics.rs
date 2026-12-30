@@ -500,7 +500,9 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
             if ui.available_width() > 300.0 && (app.lyrics_following || ui.available_width() > 440.0) {
                 theme::text(
                     ui,
-                    if preview_motion(ui.ctx()) {
+                    if ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("stage-live")).unwrap_or(false)) {
+                        if preview_motion(ui.ctx()) { "STAGE   B    /    F8   A/B" } else { "STAGE   A    /    F8   A/B" }
+                    } else if preview_motion(ui.ctx()) {
                         "STAGE   B    /    F8   Compare    F9   Replay"
                     } else if ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("stage-preview")).unwrap_or(false)) {
                         "STAGE   A    /    F8   Compare    F9   Replay"

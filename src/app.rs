@@ -784,6 +784,8 @@ pub struct App {
     pub demo_windows_controls: bool,
     #[cfg(any(test, feature = "demo"))]
     pub stage_preview: bool,
+    #[cfg(any(test, feature = "demo"))]
+    pub stage_live: bool,
     applied_dark: Option<bool>,
     /// Reveals new colours from the middle of the window outwards.
     theme_transition: fastframe_theme::Transition,
@@ -1841,6 +1843,8 @@ impl App {
             demo_windows_controls: false,
             #[cfg(any(test, feature = "demo"))]
             stage_preview: false,
+            #[cfg(any(test, feature = "demo"))]
+            stage_live: false,
             applied_dark: None,
             theme_transition: fastframe_theme::Transition::default(),
             reveal_theme_changes: true,
@@ -3599,6 +3603,11 @@ impl App {
     /// Saves `exp_prefs` atomically off the UI thread via `self.files`, keeping
     /// writes ordered and coalesced so rapid edits never race or lose the latest value.
     pub fn save_experimental_prefs(&self) {
+        // The live preview borrows the listener's profile for this session only.
+        #[cfg(any(test, feature = "demo"))]
+        if self.stage_live {
+            return;
+        }
         match self.exp_prefs.encode() {
             Ok(body) => self.files.write(
                 &crate::experimental_prefs::ExperimentalUiPrefs::file_path(&self.dirs.config),
@@ -18994,7 +19003,7 @@ impl App {
     /// Runs background work with or without a main window.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
         #[cfg(any(test, feature = "demo"))]
-        if self.stage_preview {
+        if self.stage_preview || self.stage_live {
             crate::demo::update_stage_preview(self, ctx);
         }
         if self.autoscroll.cancel_if_unfocused(ctx) {

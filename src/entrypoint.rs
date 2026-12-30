@@ -64,6 +64,11 @@ struct Cli {
     #[arg(long)]
     demo_show: Option<String>,
 
+    /// Compare Liquid Stage motion during normal Spotify playback.
+    #[cfg(feature = "demo")]
+    #[arg(long, conflicts_with_all = ["demo", "demo_shot", "demo_data", "demo_show"])]
+    stage_live: bool,
+
     /// Interface language, in place of the saved setting and the system's.
     /// Requires demo mode.
     #[cfg(feature = "demo")]
@@ -691,6 +696,10 @@ pub(crate) fn run() -> eframe::Result<()> {
         cli.no_librespot,
     );
     app.update_restart_arguments = restart;
+    #[cfg(feature = "demo")]
+    if cli.stage_live {
+        spotifast::demo::enable_live_stage(&mut app);
+    }
     if guarded {
         spotifast::telemetry::set_crash_capture(app.exp_prefs.telemetry.enabled);
         app.remember_newest_run();

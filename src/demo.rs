@@ -967,7 +967,18 @@ fn demo_friends() -> Vec<crate::session_reads::FriendActivity> {
     ]
 }
 
-/// Run the synthetic transcript on a local clock, including its instrumental outro.
+/// Use the normal player, lyrics resolver and session for a temporary visual comparison.
+pub fn enable_live_stage(app: &mut App) {
+    app.stage_live = true;
+    app.exp_prefs.liquid_glass.enabled = true;
+    app.exp_prefs.liquid_glass.variant = crate::experimental_prefs::LiquidGlassVariant::Stage;
+    app.exp_prefs.lyrics.enabled = true;
+    app.exp_prefs.lyrics.animated_background = true;
+    app.exp_prefs.lyrics.cinema_mode = false;
+    app.show_lyrics_panel = true;
+    app.lyrics_following = true;
+}
+
 pub(crate) fn update_stage_preview(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-preview"), true));
     if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
@@ -975,6 +986,10 @@ pub(crate) fn update_stage_preview(app: &mut App, ctx: &egui::Context) {
             let old = data.get_temp_mut_or_default::<bool>(egui::Id::unique("stage-baseline"));
             *old = !*old;
         });
+    }
+    if app.stage_live {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-live"), true));
+        return;
     }
     if ctx.input(|i| i.key_pressed(egui::Key::F9))
         || app.now_playing().is_some_and(|now| now.playing && now.position_ms >= 93_000)
@@ -10039,6 +10054,23 @@ mod tests {
             !placed.iter().any(|(text, _)| text == "Playing from"),
             "the row hides without a context"
         );
+        app.backend.shutdown();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn live_stage_keeps_real_transport_and_does_not_loop_at_demo_end() {
+        let (ctx, mut app) = accessible_app("stage-live");
+        let remote = app.remote.as_mut().unwrap();
+        remote.state.progress_ms = Some(125_000);
+        remote.state.is_playing = true;
+        enable_live_stage(&mut app);
+        assert!(app.exp_prefs.stage_active() && !app.stage_preview);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            update_stage_preview(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.remote.as_ref().unwrap().state.progress_ms, Some(125_000));
         app.backend.shutdown();
     }
 
