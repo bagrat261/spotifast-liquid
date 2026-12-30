@@ -1729,13 +1729,18 @@ async fn preferred_source_persists_without_misusing_other_provider_cache_and_fal
             },
         )
         .unwrap();
+    let cfg_edits_after_lrclib = LyricsProviderConfig {
+        provider_order: vec![LyricsProviderKind::Lrclib, LyricsProviderKind::UserEdits],
+        enabled_providers: vec![LyricsProviderKind::Lrclib, LyricsProviderKind::UserEdits],
+        ..cfg.clone()
+    };
     let switched_away = resolve_lyrics_unified_streaming_with_endpoints(
         LyricsLookupInput {
             uri: track_c.into(),
             query: query.clone(),
             local_file: None,
-            config: cfg.clone(),
-            bypass_cache: false,
+            config: cfg_edits_after_lrclib,
+            bypass_cache: true,
         },
         Some(&http),
         overrides_dir.clone(),

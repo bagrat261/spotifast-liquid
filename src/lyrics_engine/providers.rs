@@ -2865,13 +2865,11 @@ fn provider_is_sufficient(
         return false;
     };
     if let Some(pref) = preferred_provider {
-        if next_provider == pref {
+        // Keep saved edits available alongside the selected online source.
+        if next_provider == pref || next_provider == LyricsProviderKind::UserEdits {
             return false;
         }
-        if *cur_provider == pref {
-            return true;
-        }
-        if cached_fallback_seeded && next_provider != LyricsProviderKind::UserEdits {
+        if *cur_provider == pref || cached_fallback_seeded {
             return true;
         }
     }
