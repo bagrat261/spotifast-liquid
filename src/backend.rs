@@ -1140,6 +1140,9 @@ pub struct LyricsRequest {
     pub provider_config: crate::lyrics_engine::LyricsProviderConfig,
     /// Skip negative/disk caches when the listener explicitly clicks Retry.
     pub bypass_cache: bool,
+    /// Optional non-blocking barrier to wait on pending `lyrics_overrides/` writes
+    /// before reading `UserLyricsStore` on the backend worker.
+    pub override_sync: Option<(crate::experimental_prefs::LyricsOverrideHandle, u64)>,
 }
 
 pub enum Event {
@@ -5864,6 +5867,12 @@ impl Worker {
             self.engine.clone()
         };
         let task = tokio::spawn(async move {
+            if let Some((handle, seq)) = request.override_sync {
+                let _ = tokio::task::spawn_blocking(move || {
+                    handle.wait_for_seq(seq, std::time::Duration::from_secs(2));
+                })
+                .await;
+            }
             let input = crate::lyrics_engine::LyricsLookupInput {
                 uri: request.uri.clone(),
                 query: request.query.clone(),
@@ -9676,6 +9685,7 @@ mod authorization_tests {
             local_file: None,
             provider_config: cfg,
             bypass_cache: true,
+            override_sync: None,
         });
 
         let report = runtime.block_on(async {
@@ -9736,6 +9746,7 @@ mod authorization_tests {
             local_file: None,
             provider_config: cfg.clone(),
             bypass_cache: false,
+            override_sync: None,
         });
 
         let (report, lyrics_res) = runtime.block_on(async {

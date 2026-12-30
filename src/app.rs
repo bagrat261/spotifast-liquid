@@ -3663,6 +3663,14 @@ impl App {
         report.attribution = Some(provider.attribution().into());
         report.instrumental = instrumental;
         report.from_cache = false;
+        if let Some(uri) = self
+            .lyrics_uri
+            .clone()
+            .or_else(|| self.now_playing().map(|now| now.uri))
+        {
+            self.lyrics_overrides
+                .enqueue_preferred_provider(uri, Some(provider));
+        }
     }
 
     /// Opens (or refreshes) the native Lyrics Synchronization Editor session for the
@@ -3712,6 +3720,16 @@ impl App {
             let instrumental = edited.instrumental;
             self.synced_lyrics = Loadable::Loaded(Some(edited.clone()));
             self.lyrics = Loadable::Loaded(Some(basic));
+            if let Some(slot) = self
+                .lyrics_alternatives
+                .iter_mut()
+                .find(|(p, _)| *p == crate::lyrics_engine::LyricsProviderKind::UserEdits)
+            {
+                slot.1 = edited.clone();
+            } else {
+                self.lyrics_alternatives
+                    .insert(0, (crate::lyrics_engine::LyricsProviderKind::UserEdits, edited.clone()));
+            }
             self.lyrics_following = true;
             self.lyrics_line_shown = None;
             let report = self.lyrics_lookup_report.get_or_insert_with(|| {
@@ -3912,6 +3930,21 @@ impl App {
                         let instrumental = imported.instrumental;
                         let basic = imported.to_basic();
                         self.lyrics = Loadable::Loaded(Some(basic));
+                        if let Some(slot) = self
+                            .lyrics_alternatives
+                            .iter_mut()
+                            .find(|(p, _)| *p == crate::lyrics_engine::LyricsProviderKind::UserEdits)
+                        {
+                            slot.1 = imported.clone();
+                        } else {
+                            self.lyrics_alternatives.insert(
+                                0,
+                                (
+                                    crate::lyrics_engine::LyricsProviderKind::UserEdits,
+                                    imported.clone(),
+                                ),
+                            );
+                        }
                         self.synced_lyrics = Loadable::Loaded(Some(imported));
                         self.lyrics_following = true;
                         self.lyrics_line_shown = None;
@@ -4531,7 +4564,17 @@ impl App {
                         if self.lyrics_protected_by_user(&uri) {
                             // Never overwrite a user's chosen source, local edit, import, or open editor;
                             // still merge newly discovered alternatives and update background diagnostics.
+                            let locked_provider = self
+                                .lyrics_lookup_report
+                                .as_ref()
+                                .and_then(|r| r.selected_provider);
                             for (provider, doc) in alternatives {
+                                if (provider == crate::lyrics_engine::LyricsProviderKind::UserEdits
+                                    || Some(provider) == locked_provider)
+                                    && self.lyrics_alternatives.iter().any(|(p, _)| *p == provider)
+                                {
+                                    continue;
+                                }
                                 if let Some(slot) = self
                                     .lyrics_alternatives
                                     .iter_mut()
@@ -6321,6 +6364,7 @@ impl App {
             local_file,
             provider_config: self.exp_prefs.lyrics.providers.clone(),
             bypass_cache,
+            override_sync: self.lyrics_overrides.pending_sync(),
         })));
     }
 
@@ -23702,6 +23746,339 @@ mod tests {
         assert!(matches!(app.lyrics, Loadable::Loading));
         assert!(matches!(app.synced_lyrics, Loadable::Loading));
         assert_eq!(app.lyrics_retries, 1, "paired Event::Lyrics must not double-increment retries");
+
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn lyrics_switch_source_and_offset_persist_across_two_tracks_background_events_and_restart() {
+        use crate::lyrics_engine::{
+            LyricsLookupInput, LyricsLookupReport, LyricsProviderConfig, LyricsProviderKind,
+            LyricsSource, SyncedLyrics, TimingPrecision, UserLyricsStore, parse_lrc_or_elrc,
+            parse_yrc, resolve_lyrics_unified,
+        };
+
+        let mut app = test_app("lyrics-remember-source-two-tracks");
+        app.offline = false;
+        let ctx = egui::Context::default();
+
+        let mk_track = |uri: &str, title: &str| crate::player::LocalTrack {
+            uri: uri.into(),
+            title: title.into(),
+            artists: vec![crate::api::models::ArtistRef {
+                uri: None,
+                id: Some("art_syn".into()),
+                name: "Synth Ensemble".into(),
+            }],
+            duration_ms: 190_000,
+            ..Default::default()
+        };
+
+        let local_lrc: SyncedLyrics = parse_lrc_or_elrc(
+            "[00:04.00]Synthetic local sidecar line\n",
+            LyricsSource::LocalSidecarFile,
+        )
+        .unwrap();
+        let lrclib_line: SyncedLyrics = parse_lrc_or_elrc(
+            "[00:04.00]Synthetic LRCLIB line\n",
+            LyricsSource::Lrclib,
+        )
+        .unwrap();
+        let netease_word: SyncedLyrics = parse_yrc(
+            "[4000,2500](4000,1200,0)Synthetic (5200,1300,0)NetEase\n",
+            LyricsSource::Netease,
+        )
+        .unwrap();
+
+        // Track A: provisional arrives -> user switches to LocalFiles and adjusts offset to +350ms
+        // while request is still in flight -> late background NetEase final must not replace choice.
+        let track_a = "spotify:track:remember_two_a";
+        app.local.track = Some(mk_track(track_a, "Signal Alpha"));
+        app.local.playback = Playback::Playing;
+        app.request_lyrics();
+        let req_a = app.lyrics_request_id;
+
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req_a,
+            uri: track_a.into(),
+            is_final: false,
+            lyrics: Some(lrclib_line.clone()),
+            provider_original: Some(lrclib_line.clone()),
+            alternatives: vec![
+                (LyricsProviderKind::LocalFiles, local_lrc.clone()),
+                (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+            ],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: track_a.into(),
+                selected_provider: Some(LyricsProviderKind::Lrclib),
+                selected_precision: Some(TimingPrecision::Line),
+                searching_for_better: true,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        app.apply(Action::SwitchLyricsSource(LyricsProviderKind::LocalFiles), &ctx);
+        app.set_lyrics_offset(350);
+
+        // Background final response arrives for Track A -> must keep LocalFiles + 350ms.
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: req_a,
+                uri: track_a.into(),
+                is_final: true,
+                lyrics: Some(netease_word.clone()),
+                provider_original: Some(netease_word.clone()),
+                alternatives: vec![
+                    (LyricsProviderKind::LocalFiles, local_lrc.clone()),
+                    (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                    (LyricsProviderKind::Netease, netease_word.clone()),
+                ],
+                offset_ms: 0,
+                report: LyricsLookupReport {
+                    track_uri: track_a.into(),
+                    selected_provider: Some(LyricsProviderKind::Netease),
+                    selected_precision: Some(TimingPrecision::Word),
+                    searching_for_better: false,
+                    ..Default::default()
+                },
+                fatal_error: None,
+            },
+            Event::Lyrics {
+                request_id: req_a,
+                uri: track_a.into(),
+                result: Ok(Some(netease_word.to_basic())),
+            },
+        ]);
+        assert_eq!(
+            app.lyrics_lookup_report.as_ref().unwrap().selected_provider,
+            Some(LyricsProviderKind::LocalFiles)
+        );
+        assert_eq!(app.lyrics_user_offset_ms, 350);
+
+        // Track B: independent choice (LRCLIB -> editor save -> offset -225ms) + late background event.
+        let track_b = "spotify:track:remember_two_b";
+        app.local.track = Some(mk_track(track_b, "Signal Beta"));
+        app.request_lyrics();
+        let req_b = app.lyrics_request_id;
+        assert_eq!(app.lyrics_user_offset_ms, 0, "new track resets active offset");
+
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req_b,
+            uri: track_b.into(),
+            is_final: false,
+            lyrics: Some(netease_word.clone()),
+            provider_original: Some(netease_word.clone()),
+            alternatives: vec![
+                (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                (LyricsProviderKind::Netease, netease_word.clone()),
+            ],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: track_b.into(),
+                selected_provider: Some(LyricsProviderKind::Netease),
+                selected_precision: Some(TimingPrecision::Word),
+                searching_for_better: true,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        app.apply(Action::SwitchLyricsSource(LyricsProviderKind::Lrclib), &ctx);
+        app.set_lyrics_offset(-225);
+        app.open_lyrics_editor();
+        let mut session = app.lyrics_editor.take().unwrap();
+        session.working.lines[0].text = "Synthetic edited Track B line".into();
+        app.save_lyrics_editor_session(&mut session);
+
+        // Late background final for Track B carrying stale UserEdits/NetEase must not clobber edit.
+        let stale_edit = parse_lrc_or_elrc("[00:04.00]Stale edit\n", LyricsSource::UserImport).unwrap();
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req_b,
+            uri: track_b.into(),
+            is_final: true,
+            lyrics: Some(netease_word.clone()),
+            provider_original: Some(netease_word.clone()),
+            alternatives: vec![
+                (LyricsProviderKind::UserEdits, stale_edit),
+                (LyricsProviderKind::Lrclib, lrclib_line.clone()),
+                (LyricsProviderKind::Netease, netease_word.clone()),
+            ],
+            offset_ms: 0,
+            report: LyricsLookupReport {
+                track_uri: track_b.into(),
+                selected_provider: Some(LyricsProviderKind::Netease),
+                selected_precision: Some(TimingPrecision::Word),
+                searching_for_better: false,
+                ..Default::default()
+            },
+            fatal_error: None,
+        }]);
+        assert_eq!(
+            app.lyrics_lookup_report.as_ref().unwrap().selected_provider,
+            Some(LyricsProviderKind::UserEdits)
+        );
+        let saved_b_alt = app
+            .lyrics_alternatives
+            .iter()
+            .find(|(p, _)| *p == LyricsProviderKind::UserEdits)
+            .expect("UserEdits present in alternatives");
+        assert_eq!(saved_b_alt.1.lines[0].text, "Synthetic edited Track B line");
+
+        // Flush async FIFO writer and verify persisted overrides for both tracks.
+        assert!(app.flush_files());
+        let overrides_dir = app.dirs.state.join("lyrics_overrides");
+        let cache_dir = app
+            .dirs
+            .cache
+            .join(crate::lyrics_engine::AUTOMATIC_CACHE_DIR_NAME);
+        let store = UserLyricsStore::new(overrides_dir.clone());
+        let ov_a = store.load(track_a).expect("Track A override persisted");
+        assert_eq!(ov_a.offset_ms, 350);
+        assert_eq!(ov_a.preferred_provider, Some(LyricsProviderKind::LocalFiles));
+        let ov_b = store.load(track_b).expect("Track B override persisted");
+        assert_eq!(ov_b.offset_ms, -225);
+        assert_eq!(ov_b.preferred_provider, Some(LyricsProviderKind::UserEdits));
+        assert!(ov_b.imported.is_some());
+
+        // Simulate restart / return to both tracks using offline local sidecar + synthetic Spotify JSON.
+        let sidecar_dir = app.dirs.state.join("local_audio");
+        std::fs::create_dir_all(&sidecar_dir).unwrap();
+        let fake_audio_a = sidecar_dir.join("signal_alpha.mp3");
+        std::fs::write(&fake_audio_a, b"synthetic").unwrap();
+        let sidecar_a = sidecar_dir.join("signal_alpha.lrc");
+        std::fs::write(&sidecar_a, "[00:04.00]Synthetic local sidecar line\n").unwrap();
+
+        let mut offline_cfg = LyricsProviderConfig::default();
+        offline_cfg.provider_order = vec![
+            LyricsProviderKind::SpotifySession,
+            LyricsProviderKind::LocalFiles,
+            LyricsProviderKind::UserEdits,
+        ];
+        offline_cfg.enabled_providers = offline_cfg.provider_order.clone();
+        offline_cfg.prefer_authentic_word_sync = false;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let restored_a = rt.block_on(resolve_lyrics_unified(
+            LyricsLookupInput {
+                uri: track_a.into(),
+                query: crate::lyrics::Query {
+                    artist: "Synth Ensemble".into(),
+                    title: "Signal Alpha".into(),
+                    album: String::new(),
+                    duration_ms: 190_000,
+                },
+                local_file: Some(fake_audio_a.clone()),
+                config: offline_cfg.clone(),
+                bypass_cache: false,
+            },
+            None,
+            overrides_dir.clone(),
+            cache_dir.clone(),
+            None,
+            false,
+            |_| async {
+                Ok(Some(serde_json::json!({
+                    "lyrics": {
+                        "syncType": "LINE_SYNCED",
+                        "lines": [{ "startTimeMs": "4000", "words": "Synthetic Spotify fallback" }]
+                    }
+                })))
+            },
+        ));
+        // Even though SpotifySession is ranked above LocalFiles, Track A restores LocalFiles + 350ms!
+        assert_eq!(
+            restored_a.report.selected_provider,
+            Some(LyricsProviderKind::LocalFiles)
+        );
+        assert_eq!(restored_a.offset_ms, 350);
+
+        // Return to Track A in App and apply the restored Event::RichLyrics -> state restores cleanly.
+        app.local.track = Some(mk_track(track_a, "Signal Alpha"));
+        app.request_lyrics();
+        let req_a2 = app.lyrics_request_id;
+        app.handle_backend_events(vec![Event::RichLyrics {
+            request_id: req_a2,
+            uri: track_a.into(),
+            is_final: true,
+            lyrics: restored_a.lyrics,
+            provider_original: restored_a.provider_original,
+            alternatives: restored_a.alternatives,
+            offset_ms: restored_a.offset_ms,
+            report: restored_a.report,
+            fatal_error: None,
+        }]);
+        assert_eq!(app.lyrics_user_offset_ms, 350);
+        assert_eq!(
+            app.lyrics_lookup_report.as_ref().unwrap().selected_provider,
+            Some(LyricsProviderKind::LocalFiles)
+        );
+
+        // Track B restores UserEdits + -225ms even when UserEdits is last in provider_order.
+        let restored_b = rt.block_on(resolve_lyrics_unified(
+            LyricsLookupInput {
+                uri: track_b.into(),
+                query: crate::lyrics::Query {
+                    artist: "Synth Ensemble".into(),
+                    title: "Signal Beta".into(),
+                    album: String::new(),
+                    duration_ms: 190_000,
+                },
+                local_file: None,
+                config: offline_cfg.clone(),
+                bypass_cache: false,
+            },
+            None,
+            overrides_dir.clone(),
+            cache_dir.clone(),
+            None,
+            false,
+            |_| async { Err("no-session".into()) },
+        ));
+        assert_eq!(
+            restored_b.report.selected_provider,
+            Some(LyricsProviderKind::UserEdits)
+        );
+        assert_eq!(restored_b.offset_ms, -225);
+        assert_eq!(
+            restored_b.lyrics.as_ref().unwrap().lines[0].text,
+            "Synthetic edited Track B line"
+        );
+
+        // If Track A's preferred LocalFiles sidecar disappears, fallback shows SpotifySession cleanly
+        // while still keeping offset 350ms.
+        let _ = std::fs::remove_file(&sidecar_a);
+        let fallback_a = rt.block_on(resolve_lyrics_unified(
+            LyricsLookupInput {
+                uri: track_a.into(),
+                query: crate::lyrics::Query {
+                    artist: "Synth Ensemble".into(),
+                    title: "Signal Alpha".into(),
+                    album: String::new(),
+                    duration_ms: 190_000,
+                },
+                local_file: Some(fake_audio_a),
+                config: offline_cfg,
+                bypass_cache: true,
+            },
+            None,
+            overrides_dir,
+            cache_dir,
+            None,
+            false,
+            |_| async {
+                Ok(Some(serde_json::json!({
+                    "lyrics": {
+                        "syncType": "LINE_SYNCED",
+                        "lines": [{ "startTimeMs": "4000", "words": "Synthetic Spotify fallback" }]
+                    }
+                })))
+            },
+        ));
+        assert_eq!(
+            fallback_a.report.selected_provider,
+            Some(LyricsProviderKind::SpotifySession)
+        );
+        assert_eq!(fallback_a.offset_ms, 350);
 
         app.backend.shutdown();
     }

@@ -804,6 +804,7 @@ async fn cache_invalidates_on_priority_word_sync_tolerance_and_custom_url_change
             &TrackLyricsOverride {
                 offset_ms: 0,
                 imported: Some(edited),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1391,4 +1392,442 @@ async fn netease_synthetic_checks_version_neg_one_null_fields_nolyric_and_abort(
     );
 
     slow_srv.abort();
+}
+
+#[tokio::test]
+async fn preferred_source_persists_without_misusing_other_provider_cache_and_falls_back_without_delay() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let dir = TempDir::new("remember-source-and-offset");
+    let overrides_dir = dir.0.join("overrides");
+    let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
+    let store = UserLyricsStore::new(overrides_dir.clone());
+
+    // Local loopback synthetic LRCLIB mock with controllable delay/404 and hit counter.
+    let lrc_hits = Arc::new(AtomicUsize::new(0));
+    let lrc_fail = Arc::new(AtomicBool::new(false));
+    let lrc_delay_ms = Arc::new(AtomicUsize::new(0));
+    let lrc_hits_srv = lrc_hits.clone();
+    let lrc_fail_srv = lrc_fail.clone();
+    let lrc_delay_srv = lrc_delay_ms.clone();
+
+    let lrc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lrc_addr = lrc_listener.local_addr().unwrap();
+    let lrc_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = lrc_listener.accept().await {
+            let _ = read_request_path(&mut sock).await;
+            lrc_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let delay = lrc_delay_srv.load(Ordering::SeqCst) as u64;
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            let resp = if lrc_fail_srv.load(Ordering::SeqCst) {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                let body = serde_json::json!({
+                    "trackName": "Glass Beacon",
+                    "artistName": "Synth Wave",
+                    "albumName": "Test Horizon",
+                    "duration": 200.0,
+                    "instrumental": false,
+                    "syncedLyrics": "[00:05.00]Synthetic LRCLIB line one\n[00:10.00]Synthetic LRCLIB line two"
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // Fast loopback synthetic NetEase mock returning Word-synced YRC.
+    let ne_hits = Arc::new(AtomicUsize::new(0));
+    let ne_hits_srv = ne_hits.clone();
+    let ne_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ne_addr = ne_listener.local_addr().unwrap();
+    let ne_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = ne_listener.accept().await {
+            let path = read_request_path(&mut sock).await;
+            ne_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let body = if path.starts_with("/api/search/get/web?") {
+                serde_json::json!({
+                    "code": 200,
+                    "result": {
+                        "songs": [{
+                            "id": 9201,
+                            "name": "Glass Beacon",
+                            "artists": [{ "name": "Synth Wave" }],
+                            "album": { "name": "Test Horizon" },
+                            "duration": 200000,
+                            "alias": []
+                        }]
+                    }
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "code": 200,
+                    "pureMusic": false,
+                    "yrc": {
+                        "lyric": "[5000,3000](5000,1500,0)Synthetic (6500,1500,0)NetEase\n"
+                    }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let http = build_lyrics_http_client().unwrap();
+    let mut cfg = LyricsProviderConfig::default();
+    cfg.provider_order = vec![
+        LyricsProviderKind::UserEdits,
+        LyricsProviderKind::Lrclib,
+        LyricsProviderKind::Netease,
+    ];
+    cfg.enabled_providers = vec![
+        LyricsProviderKind::UserEdits,
+        LyricsProviderKind::Lrclib,
+        LyricsProviderKind::Netease,
+    ];
+    cfg.prefer_authentic_word_sync = true;
+
+    let query = Query {
+        artist: "Synth Wave".into(),
+        title: "Glass Beacon".into(),
+        album: "Test Horizon".into(),
+        duration_ms: 200_000,
+    };
+
+    // 1. Baseline automatic lookup on Track A: NetEase (Word) wins and populates base cache.
+    let track_a = "spotify:track:pref_restore_a";
+    let baseline = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_a.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(baseline.report.selected_provider, Some(LyricsProviderKind::Netease));
+    assert_eq!(baseline.offset_ms, 0);
+
+    // 2. User chooses LRCLIB + offset +275ms. On return/restart, base cache holding NetEase
+    // MUST NOT pretend to match LRCLIB; LRCLIB is restored while NetEase remains available.
+    store
+        .save(
+            track_a,
+            &TrackLyricsOverride {
+                offset_ms: 275,
+                imported: None,
+                preferred_provider: Some(LyricsProviderKind::Lrclib),
+            },
+        )
+        .unwrap();
+    let lrc_before = lrc_hits.load(Ordering::SeqCst);
+    let ne_before = ne_hits.load(Ordering::SeqCst);
+    let mut provisional_seen = Vec::new();
+    let restored = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_a.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |p| {
+            if let Some(prov) = p.report.selected_provider {
+                provisional_seen.push((prov, p.report.from_cache));
+            }
+        },
+    )
+    .await;
+    assert_eq!(restored.report.selected_provider, Some(LyricsProviderKind::Lrclib));
+    assert_eq!(restored.lyrics.as_ref().unwrap().source, LyricsSource::Lrclib);
+    assert_eq!(restored.offset_ms, 275);
+    assert!(
+        lrc_hits.load(Ordering::SeqCst) > lrc_before,
+        "must query LRCLIB instead of serving NetEase base cache as LRCLIB"
+    );
+    assert_eq!(
+        ne_hits.load(Ordering::SeqCst),
+        ne_before,
+        "NetEase base cache should not be redundantly re-queried over HTTP"
+    );
+    assert!(
+        provisional_seen
+            .iter()
+            .any(|(p, cached)| *p == LyricsProviderKind::Netease && *cached),
+        "cached NetEase fallback should surface immediately while LRCLIB is queried"
+    );
+    assert!(
+        restored
+            .alternatives
+            .iter()
+            .any(|(p, _)| *p == LyricsProviderKind::Netease)
+            && restored
+                .alternatives
+                .iter()
+                .any(|(p, _)| *p == LyricsProviderKind::Lrclib),
+        "both preferred LRCLIB and cached NetEase must remain switchable"
+    );
+
+    // 3. Subsequent restart hits preferred LRCLIB cache with zero HTTP calls.
+    let lrc_before_2 = lrc_hits.load(Ordering::SeqCst);
+    let ne_before_2 = ne_hits.load(Ordering::SeqCst);
+    let cached_restart = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_a.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(cached_restart.report.selected_provider, Some(LyricsProviderKind::Lrclib));
+    assert!(cached_restart.report.from_cache);
+    assert_eq!(cached_restart.offset_ms, 275);
+    assert_eq!(lrc_hits.load(Ordering::SeqCst), lrc_before_2);
+    assert_eq!(ne_hits.load(Ordering::SeqCst), ne_before_2);
+    assert_eq!(cached_restart.alternatives.len(), 2);
+
+    // 4. Track B prefers LRCLIB, but LRCLIB is slow (350ms) and absent (404).
+    // Even with prefer_authentic_word_sync = false, fast NetEase streams immediately (no delay),
+    // becomes final with honest NetEase attribution, and never pollutes LRCLIB's preferred cache.
+    let track_b = "spotify:track:pref_missing_b";
+    store
+        .save(
+            track_b,
+            &TrackLyricsOverride {
+                offset_ms: -400,
+                imported: None,
+                preferred_provider: Some(LyricsProviderKind::Lrclib),
+            },
+        )
+        .unwrap();
+    lrc_fail.store(true, Ordering::SeqCst);
+    lrc_delay_ms.store(350, Ordering::SeqCst);
+
+    let mut cfg_no_upgrade = cfg.clone();
+    cfg_no_upgrade.prefer_authentic_word_sync = false;
+
+    let started = Instant::now();
+    let mut b_progress: Vec<(Duration, LyricsProviderKind)> = Vec::new();
+    let fallback_out = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_b.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg_no_upgrade.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |p| {
+            if let Some(prov) = p.report.selected_provider {
+                b_progress.push((started.elapsed(), prov));
+            }
+        },
+    )
+    .await;
+    let total_b = started.elapsed();
+    assert!(
+        !b_progress.is_empty(),
+        "available NetEase fallback must stream immediately without waiting for slow absent LRCLIB"
+    );
+    assert_eq!(b_progress[0].1, LyricsProviderKind::Netease);
+    assert!(
+        b_progress[0].0 + Duration::from_millis(120) < total_b,
+        "fallback arrived at {:?} vs total {total_b:?}",
+        b_progress[0].0
+    );
+    assert_eq!(fallback_out.report.selected_provider, Some(LyricsProviderKind::Netease));
+    assert_eq!(fallback_out.lyrics.as_ref().unwrap().source, LyricsSource::Netease);
+    assert_eq!(fallback_out.offset_ms, -400);
+
+    // When LRCLIB recovers later on Track B, NetEase's fallback cache MUST NOT mask LRCLIB!
+    lrc_fail.store(false, Ordering::SeqCst);
+    lrc_delay_ms.store(0, Ordering::SeqCst);
+    let recovered_b = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_b.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg_no_upgrade,
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(recovered_b.report.selected_provider, Some(LyricsProviderKind::Lrclib));
+    assert_eq!(recovered_b.offset_ms, -400);
+
+    // 5. UserEdits preserved non-destructively when switching to LRCLIB, and restored when preferred
+    // even if UserEdits is not first in provider_order.
+    let track_c = "spotify:track:pref_user_edits_c";
+    let user_edit = parse_auto(
+        "[00:04.00]Synthetic saved user edit\n",
+        LyricsFormatHint::Lrc,
+        LyricsSource::UserImport,
+    )
+    .unwrap();
+    store
+        .save(
+            track_c,
+            &TrackLyricsOverride {
+                offset_ms: 120,
+                imported: Some(user_edit.clone()),
+                preferred_provider: Some(LyricsProviderKind::Lrclib),
+            },
+        )
+        .unwrap();
+    let switched_away = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_c.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg.clone(),
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(switched_away.report.selected_provider, Some(LyricsProviderKind::Lrclib));
+    assert_eq!(switched_away.offset_ms, 120);
+    assert!(
+        switched_away
+            .alternatives
+            .iter()
+            .any(|(p, _)| *p == LyricsProviderKind::UserEdits),
+        "saved user edit must remain available as alternative"
+    );
+
+    // Switch preference back to UserEdits with UserEdits placed LAST in provider_order.
+    store
+        .save(
+            track_c,
+            &TrackLyricsOverride {
+                offset_ms: 120,
+                imported: Some(user_edit),
+                preferred_provider: Some(LyricsProviderKind::UserEdits),
+            },
+        )
+        .unwrap();
+    let mut cfg_user_last = cfg.clone();
+    cfg_user_last.provider_order = vec![
+        LyricsProviderKind::Netease,
+        LyricsProviderKind::Lrclib,
+        LyricsProviderKind::UserEdits,
+    ];
+    let back_to_edit = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_c.into(),
+            query: query.clone(),
+            local_file: None,
+            config: cfg_user_last,
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir.clone(),
+        cache_dir.clone(),
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(back_to_edit.report.selected_provider, Some(LyricsProviderKind::UserEdits));
+    assert_eq!(
+        back_to_edit.lyrics.as_ref().unwrap().lines[0].text,
+        "Synthetic saved user edit"
+    );
+
+    // 6. Legacy profile override JSON (without `preferred_provider`) stays fully compatible.
+    let track_d = "spotify:track:legacy_no_pref_d";
+    store
+        .save(
+            track_d,
+            &serde_json::from_str::<TrackLyricsOverride>(r#"{"offset_ms": -150, "imported": null}"#)
+                .unwrap(),
+        )
+        .unwrap();
+    let legacy_out = resolve_lyrics_unified_streaming_with_endpoints(
+        LyricsLookupInput {
+            uri: track_d.into(),
+            query,
+            local_file: None,
+            config: cfg,
+            bypass_cache: false,
+        },
+        Some(&http),
+        overrides_dir,
+        cache_dir,
+        Some(format!("http://{lrc_addr}/api")),
+        Some(format!("http://{ne_addr}")),
+        false,
+        |_| async { Err("no-session".into()) },
+        |_| {},
+    )
+    .await;
+    assert_eq!(legacy_out.report.selected_provider, Some(LyricsProviderKind::Netease));
+    assert_eq!(legacy_out.offset_ms, -150);
+
+    lrc_srv.abort();
+    ne_srv.abort();
 }

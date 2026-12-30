@@ -2820,14 +2820,61 @@ fn is_third_party_http_provider(provider: LyricsProviderKind) -> bool {
     )
 }
 
+fn is_remote_provider(provider: LyricsProviderKind) -> bool {
+    provider == LyricsProviderKind::SpotifySession || is_third_party_http_provider(provider)
+}
+
+fn preferred_lyrics_cache_key(base_key: &str, provider: LyricsProviderKind) -> String {
+    let tag = match provider {
+        LyricsProviderKind::UserEdits => "u",
+        LyricsProviderKind::LocalFiles => "f",
+        LyricsProviderKind::SpotifySession => "s",
+        LyricsProviderKind::Lrclib => "l",
+        LyricsProviderKind::Netease => "n",
+        LyricsProviderKind::CustomLrclib => "c",
+    };
+    format!("{base_key}|pref:{tag}")
+}
+
+fn strict_source_to_provider(source: LyricsSource) -> Option<LyricsProviderKind> {
+    match source {
+        LyricsSource::UserImport => Some(LyricsProviderKind::UserEdits),
+        LyricsSource::LocalAudioTag | LyricsSource::LocalSidecarFile => {
+            Some(LyricsProviderKind::LocalFiles)
+        }
+        LyricsSource::SpotifySession => Some(LyricsProviderKind::SpotifySession),
+        LyricsSource::Lrclib => Some(LyricsProviderKind::Lrclib),
+        LyricsSource::Netease => Some(LyricsProviderKind::Netease),
+        LyricsSource::CustomLrclib => Some(LyricsProviderKind::CustomLrclib),
+        LyricsSource::Unknown | LyricsSource::SyntheticDemo => None,
+    }
+}
+
+fn cached_source_matches_provider(source: LyricsSource, provider: LyricsProviderKind) -> bool {
+    strict_source_to_provider(source) == Some(provider)
+}
+
 fn provider_is_sufficient(
     best: &Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)>,
     next_provider: LyricsProviderKind,
     prefer_authentic_word_sync: bool,
+    preferred_provider: Option<LyricsProviderKind>,
+    cached_fallback_seeded: bool,
 ) -> bool {
     let Some((cur_provider, cur, cur_delta, _)) = best else {
         return false;
     };
+    if let Some(pref) = preferred_provider {
+        if next_provider == pref {
+            return false;
+        }
+        if *cur_provider == pref {
+            return true;
+        }
+        if cached_fallback_seeded && next_provider != LyricsProviderKind::UserEdits {
+            return true;
+        }
+    }
     let lrclib_has_drift = *cur_provider == LyricsProviderKind::Lrclib
         && next_provider == LyricsProviderKind::Netease
         && cur.precision == TimingPrecision::Line
@@ -2854,6 +2901,8 @@ fn build_provisional_outcome(
     offset_ms: i32,
     base_report: &LyricsLookupReport,
     provider_order: &[LyricsProviderKind],
+    preferred_provider: Option<LyricsProviderKind>,
+    best_from_cache: bool,
 ) -> LyricsLookupOutcome {
     let (provider, lyrics, _, _) = best;
     let mut alts = alternatives.to_vec();
@@ -2864,7 +2913,8 @@ fn build_provisional_outcome(
     report.selected_precision = Some(lyrics.precision);
     report.attribution = Some(provider.attribution().into());
     report.instrumental = lyrics.instrumental;
-    report.searching_for_better = true;
+    report.from_cache = best_from_cache;
+    report.searching_for_better = Some(*provider) != preferred_provider;
     let provider_original = if *provider == LyricsProviderKind::UserEdits {
         None
     } else {
@@ -3145,18 +3195,37 @@ where
     .ok()
     .flatten();
     let offset_ms = user_override.as_ref().map_or(0, |ov| ov.offset_ms);
+    let preferred_provider = user_override.as_ref().and_then(|ov| ov.preferred_provider);
     let user_imported = user_override.and_then(|ov| ov.imported);
+    let active_preferred = preferred_provider.filter(|&p| {
+        cfg.is_enabled(p)
+            && (p != LyricsProviderKind::UserEdits || user_imported.is_some())
+            && (p != LyricsProviderKind::CustomLrclib || cfg.custom_lrclib_url.is_some())
+    });
 
-    // Check bounded positive/negative cache (v5 schema) for provider baseline.
+    // Check bounded positive/negative cache (v5 schema) for provider baseline
+    // and (when a specific provider is preferred) its dedicated preferred cache entry.
     let cache_key = lyrics_cache_key(&input.uri, &input.query, input.local_file.as_deref(), &cfg);
-    let cached_lookup = if input.bypass_cache {
-        CacheLookup::Miss
+    let pref_cache_key = active_preferred
+        .filter(|&p| p != LyricsProviderKind::UserEdits)
+        .map(|p| preferred_lyrics_cache_key(&cache_key, p));
+    let (cached_lookup, pref_cached_lookup) = if input.bypass_cache {
+        (CacheLookup::Miss, CacheLookup::Miss)
     } else {
         let key_c = cache_key.clone();
+        let pref_key_c = pref_cache_key.clone();
         let dir_c = rich_cache_dir.clone();
-        tokio::task::spawn_blocking(move || BoundedLyricsCache::new(dir_c).lookup(&key_c))
-            .await
-            .unwrap_or(CacheLookup::Miss)
+        tokio::task::spawn_blocking(move || {
+            let mut cache = BoundedLyricsCache::new(dir_c);
+            let base = cache.lookup(&key_c);
+            let pref = match pref_key_c {
+                Some(pk) => cache.lookup(&pk),
+                None => CacheLookup::Miss,
+            };
+            (base, pref)
+        })
+        .await
+        .unwrap_or((CacheLookup::Miss, CacheLookup::Miss))
     };
 
     let first_enabled_provider = cfg
@@ -3164,9 +3233,13 @@ where
         .iter()
         .copied()
         .find(|&p| cfg.is_enabled(p));
+    let user_edit_active = cfg.is_enabled(LyricsProviderKind::UserEdits) && user_imported.is_some();
 
-    // Fast path: if UserEdits is the highest-priority enabled provider and we have a user edit
-    if first_enabled_provider == Some(LyricsProviderKind::UserEdits)
+    // Fast path: if UserEdits is explicitly preferred, or is the highest-priority enabled
+    // provider with no other explicit preference and we have a user edit.
+    if (active_preferred == Some(LyricsProviderKind::UserEdits)
+        || (active_preferred.is_none()
+            && first_enabled_provider == Some(LyricsProviderKind::UserEdits)))
         && let Some(mut edited) = user_imported.clone()
     {
         edited.annotate_language();
@@ -3191,89 +3264,190 @@ where
             CacheLookup::Hit(orig) => Some(orig),
             _ => None,
         };
+        let mut alternatives = vec![(LyricsProviderKind::UserEdits, edited.clone())];
+        if let Some(orig) = provider_original.as_ref()
+            && let Some(orig_prov) = strict_source_to_provider(orig.source)
+            && orig_prov != LyricsProviderKind::UserEdits
+            && cfg.is_enabled(orig_prov)
+        {
+            let mut annotated = orig.clone();
+            annotated.annotate_language();
+            alternatives.push((orig_prov, annotated));
+        }
+        sort_by_provider_order(&mut alternatives, &cfg.provider_order, |(p, _)| *p);
         return LyricsLookupOutcome {
             lyrics: Some(edited),
             provider_original,
-            alternatives: Vec::new(),
+            alternatives,
             offset_ms,
             report,
             fatal_error: None,
         };
     }
 
-    // Fast path: cache hit (positive or negative) when UserEdits cannot outrank or upgrade it
-    let user_edit_active = cfg.is_enabled(LyricsProviderKind::UserEdits) && user_imported.is_some();
-    let user_edit_pos = cfg
-        .provider_order
-        .iter()
-        .position(|&p| p == LyricsProviderKind::UserEdits);
-    let cache_can_short_circuit = match (&cached_lookup, user_edit_active, &user_imported) {
-        (_, false, _) => true,
-        (CacheLookup::Hit(cached_lyrics), true, Some(edited)) => {
-            let cached_prov = source_to_provider(cached_lyrics.source);
-            let cached_pos = cfg.provider_order.iter().position(|&p| p == cached_prov);
-            let cached_outranks_user = matches!((cached_pos, user_edit_pos), (Some(cp), Some(up)) if cp < up);
-            cached_outranks_user
-                && (!cfg.prefer_authentic_word_sync
-                    || cached_lyrics.instrumental
-                    || cached_lyrics.precision >= TimingPrecision::Word
-                    || cached_lyrics.precision >= edited.precision)
+    let mut cached_fallback: Option<(LyricsProviderKind, SyncedLyrics)> = None;
+    if let Some(pref) = active_preferred {
+        // Preferred provider cache fast path: only accept a cached entry whose true source
+        // genuinely matches `pref` (never pretend another provider's cache matches `pref`).
+        let matched_cached = match pref_cached_lookup {
+            CacheLookup::Hit(lyrics) if cached_source_matches_provider(lyrics.source, pref) => {
+                Some(lyrics)
+            }
+            _ => match &cached_lookup {
+                CacheLookup::Hit(lyrics) if cached_source_matches_provider(lyrics.source, pref) => {
+                    Some(lyrics.clone())
+                }
+                _ => None,
+            },
+        };
+        if let Some(mut cached_lyrics) = matched_cached {
+            cached_lyrics.annotate_language();
+            report.selected_provider = Some(pref);
+            report.selected_precision = Some(cached_lyrics.precision);
+            report.attribution = Some(pref.attribution().into());
+            report.instrumental = cached_lyrics.instrumental;
+            report.from_cache = true;
+            report.attempts.push(ProviderAttempt {
+                provider: pref,
+                status: if cached_lyrics.instrumental {
+                    AttemptStatus::Instrumental
+                } else {
+                    AttemptStatus::Hit(cached_lyrics.precision)
+                },
+                latency_ms: 0,
+                match_score: None,
+                duration_delta_ms: None,
+                note: Some("Served from bounded LRU cache".into()),
+            });
+            let mut alternatives = vec![(pref, cached_lyrics.clone())];
+            if user_edit_active
+                && let Some(mut edited) = user_imported.clone()
+            {
+                edited.annotate_language();
+                alternatives.push((LyricsProviderKind::UserEdits, edited));
+            }
+            if let CacheLookup::Hit(mut base_lyrics) = cached_lookup
+                && let Some(base_prov) = strict_source_to_provider(base_lyrics.source)
+                && base_prov != pref
+                && cfg.is_enabled(base_prov)
+            {
+                base_lyrics.annotate_language();
+                alternatives.push((base_prov, base_lyrics));
+            }
+            sort_by_provider_order(&mut alternatives, &cfg.provider_order, |(p, _)| *p);
+            return LyricsLookupOutcome {
+                provider_original: Some(cached_lyrics.clone()),
+                lyrics: Some(cached_lyrics),
+                alternatives,
+                offset_ms,
+                report,
+                fatal_error: None,
+            };
         }
-        _ => false,
-    };
+        if matches!(cached_lookup, CacheLookup::NegativeHit) && !user_edit_active {
+            report.from_cache = true;
+            report.negative_cache_hit = true;
+            return LyricsLookupOutcome {
+                lyrics: None,
+                provider_original: None,
+                alternatives: Vec::new(),
+                offset_ms,
+                report,
+                fatal_error: None,
+            };
+        }
+        if let CacheLookup::Hit(mut base_lyrics) = cached_lookup
+            && let Some(base_prov) = strict_source_to_provider(base_lyrics.source)
+            && base_prov != pref
+            && cfg.is_enabled(base_prov)
+        {
+            base_lyrics.annotate_language();
+            cached_fallback = Some((base_prov, base_lyrics));
+        }
+    } else {
+        // Fast path: cache hit (positive or negative) when UserEdits cannot outrank or upgrade it
+        let user_edit_pos = cfg
+            .provider_order
+            .iter()
+            .position(|&p| p == LyricsProviderKind::UserEdits);
+        let cache_can_short_circuit = match (&cached_lookup, user_edit_active, &user_imported) {
+            (_, false, _) => true,
+            (CacheLookup::Hit(cached_lyrics), true, Some(edited)) => {
+                let cached_prov = source_to_provider(cached_lyrics.source);
+                let cached_pos = cfg.provider_order.iter().position(|&p| p == cached_prov);
+                let cached_outranks_user =
+                    matches!((cached_pos, user_edit_pos), (Some(cp), Some(up)) if cp < up);
+                cached_outranks_user
+                    && (!cfg.prefer_authentic_word_sync
+                        || cached_lyrics.instrumental
+                        || cached_lyrics.precision >= TimingPrecision::Word
+                        || cached_lyrics.precision >= edited.precision)
+            }
+            _ => false,
+        };
 
-    if cache_can_short_circuit {
-        match cached_lookup {
-            CacheLookup::Hit(mut cached_lyrics) => {
-                cached_lyrics.annotate_language();
-                let prov = source_to_provider(cached_lyrics.source);
-                report.selected_provider = Some(prov);
-                report.selected_precision = Some(cached_lyrics.precision);
-                report.attribution = Some(prov.attribution().into());
-                report.instrumental = cached_lyrics.instrumental;
-                report.from_cache = true;
-                report.attempts.push(ProviderAttempt {
-                    provider: prov,
-                    status: if cached_lyrics.instrumental {
-                        AttemptStatus::Instrumental
-                    } else {
-                        AttemptStatus::Hit(cached_lyrics.precision)
-                    },
-                    latency_ms: 0,
-                    match_score: None,
-                    duration_delta_ms: None,
-                    note: Some("Served from bounded LRU cache".into()),
-                });
-                return LyricsLookupOutcome {
-                    provider_original: Some(cached_lyrics.clone()),
-                    lyrics: Some(cached_lyrics),
-                    alternatives: Vec::new(),
-                    offset_ms,
-                    report,
-                    fatal_error: None,
-                };
+        if cache_can_short_circuit {
+            match cached_lookup {
+                CacheLookup::Hit(mut cached_lyrics) => {
+                    cached_lyrics.annotate_language();
+                    let prov = source_to_provider(cached_lyrics.source);
+                    report.selected_provider = Some(prov);
+                    report.selected_precision = Some(cached_lyrics.precision);
+                    report.attribution = Some(prov.attribution().into());
+                    report.instrumental = cached_lyrics.instrumental;
+                    report.from_cache = true;
+                    report.attempts.push(ProviderAttempt {
+                        provider: prov,
+                        status: if cached_lyrics.instrumental {
+                            AttemptStatus::Instrumental
+                        } else {
+                            AttemptStatus::Hit(cached_lyrics.precision)
+                        },
+                        latency_ms: 0,
+                        match_score: None,
+                        duration_delta_ms: None,
+                        note: Some("Served from bounded LRU cache".into()),
+                    });
+                    return LyricsLookupOutcome {
+                        provider_original: Some(cached_lyrics.clone()),
+                        lyrics: Some(cached_lyrics),
+                        alternatives: Vec::new(),
+                        offset_ms,
+                        report,
+                        fatal_error: None,
+                    };
+                }
+                CacheLookup::NegativeHit => {
+                    report.from_cache = true;
+                    report.negative_cache_hit = true;
+                    return LyricsLookupOutcome {
+                        lyrics: None,
+                        provider_original: None,
+                        alternatives: Vec::new(),
+                        offset_ms,
+                        report,
+                        fatal_error: None,
+                    };
+                }
+                CacheLookup::Miss => {}
             }
-            CacheLookup::NegativeHit => {
-                report.from_cache = true;
-                report.negative_cache_hit = true;
-                return LyricsLookupOutcome {
-                    lyrics: None,
-                    provider_original: None,
-                    alternatives: Vec::new(),
-                    offset_ms,
-                    report,
-                    fatal_error: None,
-                };
-            }
-            CacheLookup::Miss => {}
         }
     }
 
     // Execute enabled providers in configured priority order, fanning out consecutive
-    // third-party HTTP providers concurrently when authentic word-sync upgrades are desired.
+    // third-party HTTP providers concurrently when authentic word-sync upgrades are desired
+    // or a remote preferred provider is requested so fallback lyrics are never delayed.
     let order = cfg.provider_order.clone();
     let mut best: Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)> = None;
+    let mut best_from_cache = false;
     let mut alternatives: Vec<(LyricsProviderKind, SyncedLyrics)> = Vec::new();
+    let cached_fallback_provider = cached_fallback.as_ref().map(|(p, _)| *p);
+    let cached_fallback_seeded = cached_fallback.is_some();
+    if let Some((base_prov, base_lyrics)) = cached_fallback {
+        alternatives.push((base_prov, base_lyrics.clone()));
+        best = Some((base_prov, base_lyrics, None, 0));
+        best_from_cache = true;
+    }
     let mut had_transient_error = false;
     let mut had_unavailable_remote = false;
     let mut last_error: Option<String> = None;
@@ -3295,23 +3469,69 @@ where
             idx += 1;
             continue;
         }
-        if provider_is_sufficient(&best, provider, cfg.prefer_authentic_word_sync) {
-            report.attempts.push(ProviderAttempt {
-                provider,
-                status: AttemptStatus::Skipped("satisfied by higher-priority provider".into()),
-                latency_ms: 0,
-                match_score: None,
-                duration_delta_ms: None,
-                note: None,
-            });
+        if provider_is_sufficient(
+            &best,
+            provider,
+            cfg.prefer_authentic_word_sync,
+            active_preferred,
+            cached_fallback_seeded,
+        ) {
+            if Some(provider) == cached_fallback_provider
+                && let Some((_, cached_doc)) =
+                    alternatives.iter().find(|(p, _)| *p == provider)
+            {
+                report.attempts.push(ProviderAttempt {
+                    provider,
+                    status: if cached_doc.instrumental {
+                        AttemptStatus::Instrumental
+                    } else {
+                        AttemptStatus::Hit(cached_doc.precision)
+                    },
+                    latency_ms: 0,
+                    match_score: None,
+                    duration_delta_ms: None,
+                    note: Some("Served from bounded LRU cache".into()),
+                });
+            } else {
+                report.attempts.push(ProviderAttempt {
+                    provider,
+                    status: AttemptStatus::Skipped("satisfied by higher-priority provider".into()),
+                    latency_ms: 0,
+                    match_score: None,
+                    duration_delta_ms: None,
+                    note: None,
+                });
+            }
             idx += 1;
             continue;
         }
 
+        // If we already have a cached/local fallback ready before hitting a remote provider,
+        // emit it immediately so the listener sees available lyrics with zero delay.
+        if is_remote_provider(provider)
+            && let Some(ref cur_best) = best
+            && last_emitted.is_none()
+        {
+            let sig = (cur_best.0, cur_best.1.precision);
+            last_emitted = Some(sig);
+            let provisional = build_provisional_outcome(
+                cur_best,
+                &alternatives,
+                offset_ms,
+                &report,
+                &order,
+                active_preferred,
+                best_from_cache,
+            );
+            on_progress(provisional);
+        }
+
         // Concurrent fan-out for consecutive enabled third-party HTTP providers when
-        // looking for authentic word-level sync so slow/failing providers never delay
-        // the first valid lyrics match.
-        if cfg.prefer_authentic_word_sync
+        // looking for authentic word-level sync or a preferred HTTP provider so slow/failing
+        // providers never delay the first valid lyrics match.
+        let should_fan_out_http = cfg.prefer_authentic_word_sync
+            || active_preferred.is_some_and(is_third_party_http_provider);
+        if should_fan_out_http
             && is_third_party_http_provider(provider)
             && let Some(client) = http
         {
@@ -3324,6 +3544,15 @@ where
                     continue;
                 }
                 if !is_third_party_http_provider(p) {
+                    break;
+                }
+                if provider_is_sufficient(
+                    &best,
+                    p,
+                    cfg.prefer_authentic_word_sync,
+                    active_preferred,
+                    cached_fallback_seeded,
+                ) {
                     break;
                 }
                 let can_run = match p {
@@ -3412,8 +3641,16 @@ where
                         if !alternatives.iter().any(|(p, _)| *p == task_res.provider) {
                             alternatives.push((task_res.provider, lyrics.clone()));
                         }
-                        if should_replace_best(&best, task_res.provider, &lyrics, delta, &order) {
+                        if should_replace_best(
+                            &best,
+                            task_res.provider,
+                            &lyrics,
+                            delta,
+                            &order,
+                            active_preferred,
+                        ) {
                             best = Some((task_res.provider, lyrics, delta, score));
+                            best_from_cache = false;
                         }
                     }
 
@@ -3428,6 +3665,8 @@ where
                                         &best,
                                         rem,
                                         cfg.prefer_authentic_word_sync,
+                                        active_preferred,
+                                        cached_fallback_seeded,
                                     )
                             });
                         if more_pending && last_emitted != Some(sig) {
@@ -3438,6 +3677,8 @@ where
                                 offset_ms,
                                 &report,
                                 &order,
+                                active_preferred,
+                                best_from_cache,
                             );
                             on_progress(provisional);
                         }
@@ -3470,8 +3711,16 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, edited.clone()));
                     }
-                    if should_replace_best(&best, provider, &edited, Some(0), &order) {
+                    if should_replace_best(
+                        &best,
+                        provider,
+                        &edited,
+                        Some(0),
+                        &order,
+                        active_preferred,
+                    ) {
                         best = Some((provider, edited, Some(0), 1000));
+                        best_from_cache = false;
                     }
                 } else {
                     report.attempts.push(ProviderAttempt {
@@ -3527,8 +3776,16 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, local_lyrics.clone()));
                     }
-                    if should_replace_best(&best, provider, &local_lyrics, Some(0), &order) {
+                    if should_replace_best(
+                        &best,
+                        provider,
+                        &local_lyrics,
+                        Some(0),
+                        &order,
+                        active_preferred,
+                    ) {
                         best = Some((provider, local_lyrics, Some(0), 900));
+                        best_from_cache = false;
                     }
                 } else {
                     report.attempts.push(ProviderAttempt {
@@ -3561,8 +3818,16 @@ where
                             if !alternatives.iter().any(|(p, _)| *p == provider) {
                                 alternatives.push((provider, rich.clone()));
                             }
-                            if should_replace_best(&best, provider, &rich, Some(0), &order) {
+                            if should_replace_best(
+                                &best,
+                                provider,
+                                &rich,
+                                Some(0),
+                                &order,
+                                active_preferred,
+                            ) {
                                 best = Some((provider, rich, Some(0), 950));
+                                best_from_cache = false;
                             }
                         } else {
                             report.attempts.push(ProviderAttempt {
@@ -3697,8 +3962,16 @@ where
                     if !alternatives.iter().any(|(p, _)| *p == provider) {
                         alternatives.push((provider, lyrics.clone()));
                     }
-                    if should_replace_best(&best, provider, &lyrics, delta, &order) {
+                    if should_replace_best(
+                        &best,
+                        provider,
+                        &lyrics,
+                        delta,
+                        &order,
+                        active_preferred,
+                    ) {
                         best = Some((provider, lyrics, delta, score));
+                        best_from_cache = false;
                     }
                 }
             }
@@ -3710,12 +3983,26 @@ where
             let sig = (cur_best.0, cur_best.1.precision);
             let more_pending = order[idx + 1..].iter().any(|&rem| {
                 cfg.is_enabled(rem)
-                    && !provider_is_sufficient(&best, rem, cfg.prefer_authentic_word_sync)
+                    && !provider_is_sufficient(
+                        &best,
+                        rem,
+                        cfg.prefer_authentic_word_sync,
+                        active_preferred,
+                        cached_fallback_seeded,
+                    )
+                    && (!best_from_cache || is_remote_provider(rem))
             });
             if more_pending && last_emitted != Some(sig) {
                 last_emitted = Some(sig);
-                let provisional =
-                    build_provisional_outcome(cur_best, &alternatives, offset_ms, &report, &order);
+                let provisional = build_provisional_outcome(
+                    cur_best,
+                    &alternatives,
+                    offset_ms,
+                    &report,
+                    &order,
+                    active_preferred,
+                    best_from_cache,
+                );
                 on_progress(provisional);
             }
         }
@@ -3732,12 +4019,18 @@ where
         report.selected_precision = Some(lyrics.precision);
         report.attribution = Some(provider.attribution().into());
         report.instrumental = lyrics.instrumental;
+        report.from_cache = best_from_cache;
 
         log_lookup_diagnostics(&report);
 
-        // Cache provider-sourced results (never overwrite provider cache with UserEdits!)
-        if provider != LyricsProviderKind::UserEdits {
-            let key_c = cache_key.clone();
+        // Cache provider-sourced results (never overwrite provider cache with UserEdits,
+        // and never store a non-matching fallback provider under `pref_cache_key`).
+        if provider != LyricsProviderKind::UserEdits && !best_from_cache {
+            let key_c = if Some(provider) == active_preferred {
+                pref_cache_key.clone().unwrap_or_else(|| cache_key.clone())
+            } else {
+                cache_key.clone()
+            };
             let dir_c = rich_cache_dir.clone();
             let lyrics_c = lyrics.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -3830,10 +4123,19 @@ fn should_replace_best(
     candidate: &SyncedLyrics,
     cand_delta: Option<i32>,
     provider_order: &[LyricsProviderKind],
+    preferred_provider: Option<LyricsProviderKind>,
 ) -> bool {
     let Some((cur_provider, existing, cur_delta, _)) = current else {
         return true;
     };
+    if let Some(pref) = preferred_provider {
+        if *cur_provider == pref {
+            return false;
+        }
+        if cand_provider == pref {
+            return true;
+        }
+    }
     let rank = |p: LyricsProviderKind| {
         provider_order
             .iter()
@@ -4104,7 +4406,8 @@ mod tests {
             LyricsProviderKind::Netease,
             &netease_line,
             Some(236),
-            &order
+            &order,
+            None
         ));
 
         // Symmetric arrival order: if NetEase (Δ+236ms) arrived first in JoinSet,
@@ -4120,7 +4423,8 @@ mod tests {
             LyricsProviderKind::Lrclib,
             &lrclib_line,
             Some(-2000),
-            &order
+            &order,
+            None
         ));
 
         // Deterministic priority in JoinSet: if lower-priority NetEase (Δ+200ms) arrived first,
@@ -4136,14 +4440,16 @@ mod tests {
             LyricsProviderKind::Lrclib,
             &lrclib_line,
             Some(100),
-            &order
+            &order,
+            None
         ));
         assert!(should_replace_best(
             &cur_ne_first,
             LyricsProviderKind::Lrclib,
             &lrclib_line,
             Some(500),
-            &order
+            &order,
+            None
         ));
 
         // Instrumental from lower-priority NetEase arriving first must be replaced by
@@ -4166,7 +4472,8 @@ mod tests {
             LyricsProviderKind::Lrclib,
             &lrc_plain,
             Some(0),
-            &order
+            &order,
+            None
         ));
 
         // Small duration difference does not displace higher-priority LRCLIB.
@@ -4181,13 +4488,14 @@ mod tests {
             LyricsProviderKind::Netease,
             &netease_line,
             Some(150),
-            &order
+            &order,
+            None
         ));
 
         // Exact Line match (<=1000ms) is not replaced by a heavily drifted (>3000ms) Word match.
         let cur_exact = Some((
             LyricsProviderKind::Lrclib,
-            lrclib_line,
+            lrclib_line.clone(),
             Some(500),
             200,
         ));
@@ -4196,7 +4504,8 @@ mod tests {
             LyricsProviderKind::Netease,
             &netease_word,
             Some(3500),
-            &order
+            &order,
+            None
         ));
 
         // Moderate drift (<=3000ms) still upgrades to higher Word precision.
@@ -4205,7 +4514,32 @@ mod tests {
             LyricsProviderKind::Netease,
             &netease_word,
             Some(1200),
-            &order
+            &order,
+            None
+        ));
+
+        // Explicit preferred provider overrides precision/priority and cannot be displaced.
+        assert!(!should_replace_best(
+            &cur_exact,
+            LyricsProviderKind::Netease,
+            &netease_word,
+            Some(0),
+            &order,
+            Some(LyricsProviderKind::Lrclib)
+        ));
+        let cur_word_ne = Some((
+            LyricsProviderKind::Netease,
+            netease_word,
+            Some(0),
+            250,
+        ));
+        assert!(should_replace_best(
+            &cur_word_ne,
+            LyricsProviderKind::Lrclib,
+            &lrclib_line,
+            Some(2000),
+            &order,
+            Some(LyricsProviderKind::Lrclib)
         ));
     }
 }

@@ -1384,6 +1384,7 @@ fn automatic_cache_v4_invalidates_stale_entries_while_preserving_user_edits() {
             &TrackLyricsOverride {
                 offset_ms: -500,
                 imported: Some(edited),
+                ..Default::default()
             },
         )
         .unwrap();

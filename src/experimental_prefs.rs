@@ -361,6 +361,10 @@ enum LyricsOverrideOp {
         uri: String,
         offset_ms: i32,
     },
+    SetPreferredProvider {
+        uri: String,
+        provider: Option<crate::lyrics_engine::LyricsProviderKind>,
+    },
     SaveEditor {
         uri: String,
         offset_ms: i32,
@@ -377,8 +381,15 @@ enum LyricsOverrideOp {
     },
 }
 
+struct QueuedLyricsOverrideOp {
+    seq: u64,
+    op: LyricsOverrideOp,
+}
+
 struct LyricsOverrideQueue {
-    ops: VecDeque<LyricsOverrideOp>,
+    ops: VecDeque<QueuedLyricsOverrideOp>,
+    enqueued_seq: u64,
+    completed_seq: u64,
     worker_started: bool,
     in_flight: bool,
     closed: bool,
@@ -396,21 +407,44 @@ impl LyricsOverrideWriterInner {
         if guard.closed {
             return;
         }
+        let seq = guard.enqueued_seq.wrapping_add(1).max(1);
+        guard.enqueued_seq = seq;
         if let LyricsOverrideOp::SetOffset {
             ref uri,
             offset_ms,
         } = op
-            && let Some(LyricsOverrideOp::SetOffset {
-                uri: prev_uri,
-                offset_ms: prev_offset,
+            && let Some(QueuedLyricsOverrideOp {
+                seq: prev_seq,
+                op:
+                    LyricsOverrideOp::SetOffset {
+                        uri: prev_uri,
+                        offset_ms: prev_offset,
+                    },
             }) = guard.ops.back_mut()
             && prev_uri == uri
         {
             *prev_offset = offset_ms;
+            *prev_seq = seq;
             self.cvar.notify_one();
             return;
         }
-        guard.ops.push_back(op);
+        if let LyricsOverrideOp::SetPreferredProvider { ref uri, provider } = op
+            && let Some(QueuedLyricsOverrideOp {
+                seq: prev_seq,
+                op:
+                    LyricsOverrideOp::SetPreferredProvider {
+                        uri: prev_uri,
+                        provider: prev_provider,
+                    },
+            }) = guard.ops.back_mut()
+            && prev_uri == uri
+        {
+            *prev_provider = provider;
+            *prev_seq = seq;
+            self.cvar.notify_one();
+            return;
+        }
+        guard.ops.push_back(QueuedLyricsOverrideOp { seq, op });
         if !guard.worker_started {
             guard.worker_started = true;
             let worker = Arc::clone(self);
@@ -420,6 +454,8 @@ impl LyricsOverrideWriterInner {
             {
                 guard.worker_started = false;
                 guard.ops.clear();
+                guard.completed_seq = guard.enqueued_seq;
+                self.cvar.notify_all();
                 log::warn!("failed to spawn lyrics override writer thread: {err}");
                 return;
             }
@@ -430,24 +466,33 @@ impl LyricsOverrideWriterInner {
     fn run_worker(self: Arc<Self>) {
         let store = crate::lyrics_engine::UserLyricsStore::new(self.overrides_dir.clone());
         loop {
-            let op = {
+            let queued = {
                 let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 while guard.ops.is_empty() && !guard.closed {
                     guard = self.cvar.wait(guard).unwrap_or_else(|p| p.into_inner());
                 }
-                let Some(op) = guard.ops.pop_front() else {
+                let Some(queued) = guard.ops.pop_front() else {
                     break;
                 };
                 guard.in_flight = true;
-                op
+                queued
             };
 
-            match op {
+            match queued.op {
                 LyricsOverrideOp::SetOffset { uri, offset_ms } => {
                     let mut ov = store.load(&uri).unwrap_or_default();
                     ov.offset_ms = offset_ms;
                     if let Err(err) = store.save(&uri, &ov) {
                         log::warn!("failed to save lyrics offset override for {uri}: {err}");
+                    }
+                }
+                LyricsOverrideOp::SetPreferredProvider { uri, provider } => {
+                    let mut ov = store.load(&uri).unwrap_or_default();
+                    ov.preferred_provider = provider;
+                    if let Err(err) = store.save(&uri, &ov) {
+                        log::warn!(
+                            "failed to save preferred lyrics source override for {uri}: {err}"
+                        );
                     }
                 }
                 LyricsOverrideOp::SaveEditor {
@@ -458,6 +503,7 @@ impl LyricsOverrideWriterInner {
                     let mut ov = store.load(&uri).unwrap_or_default();
                     ov.offset_ms = offset_ms;
                     ov.imported = Some(imported);
+                    ov.preferred_provider = Some(crate::lyrics_engine::LyricsProviderKind::UserEdits);
                     if let Err(err) = store.save(&uri, &ov) {
                         log::warn!("failed to save lyrics editor override for {uri}: {err}");
                     }
@@ -478,10 +524,26 @@ impl LyricsOverrideWriterInner {
 
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.in_flight = false;
-            if guard.ops.is_empty() {
-                self.cvar.notify_all();
-            }
+            guard.completed_seq = guard.completed_seq.max(queued.seq);
+            self.cvar.notify_all();
         }
+    }
+
+    fn wait_for_seq(&self, target_seq: u64, timeout: Duration) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let deadline = Instant::now() + timeout;
+        while guard.completed_seq < target_seq && (!guard.ops.is_empty() || guard.in_flight) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next_guard, _) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|p| p.into_inner());
+            guard = next_guard;
+        }
+        guard.completed_seq >= target_seq
     }
 
     fn flush(&self, timeout: Duration) -> bool {
@@ -513,6 +575,10 @@ pub struct LyricsOverrideHandle {
 }
 
 impl LyricsOverrideHandle {
+    pub fn wait_for_seq(&self, target_seq: u64, timeout: Duration) -> bool {
+        self.inner.wait_for_seq(target_seq, timeout)
+    }
+
     pub fn enqueue_import_file(
         &self,
         uri: String,
@@ -545,6 +611,8 @@ impl LyricsOverrideWriter {
                 overrides_dir,
                 state: Mutex::new(LyricsOverrideQueue {
                     ops: VecDeque::new(),
+                    enqueued_seq: 0,
+                    completed_seq: 0,
                     worker_started: false,
                     in_flight: false,
                     closed: false,
@@ -563,6 +631,32 @@ impl LyricsOverrideWriter {
     pub fn enqueue_offset(&self, uri: String, offset_ms: i32) {
         self.inner
             .enqueue(LyricsOverrideOp::SetOffset { uri, offset_ms });
+    }
+
+    pub fn enqueue_preferred_provider(
+        &self,
+        uri: String,
+        provider: Option<crate::lyrics_engine::LyricsProviderKind>,
+    ) {
+        self.inner
+            .enqueue(LyricsOverrideOp::SetPreferredProvider { uri, provider });
+    }
+
+    /// Returns a non-blocking barrier token if any override writes are currently queued
+    /// or in flight, so background lyrics lookups can wait for prior saves to land on disk
+    /// without blocking the UI thread.
+    pub fn pending_sync(&self) -> Option<(LyricsOverrideHandle, u64)> {
+        let guard = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.completed_seq >= guard.enqueued_seq {
+            None
+        } else {
+            Some((
+                LyricsOverrideHandle {
+                    inner: Arc::clone(&self.inner),
+                },
+                guard.enqueued_seq,
+            ))
+        }
     }
 
     pub fn enqueue_editor_save(
@@ -662,6 +756,105 @@ mod tests {
         let saved_imported = saved.imported.expect("editor import preserved");
         assert_eq!(saved_imported.lines.len(), 1);
         assert_eq!(saved_imported.lines[0].text, "Hello world");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lyrics_override_writer_persists_preferred_provider_offset_and_legacy_profiles() {
+        use crate::lyrics_engine::{LyricsProviderKind, LyricsSource, SyncedLyrics, UserLyricsStore};
+
+        let dir = unique_test_dir("lyrics-ov-preferred");
+        let store = UserLyricsStore::new(dir.clone());
+
+        // 1. Backward compatibility: legacy JSON without `preferred_provider`, plus unknown future value.
+        let legacy_uri = "spotify:track:legacyProfile01";
+        let legacy_ov: crate::lyrics_engine::TrackLyricsOverride =
+            serde_json::from_str(r#"{"offset_ms": -350, "imported": null}"#).expect("legacy parses");
+        assert_eq!(legacy_ov.offset_ms, -350);
+        assert!(legacy_ov.preferred_provider.is_none());
+        store.save(legacy_uri, &legacy_ov).unwrap();
+
+        let unknown_provider_ov: crate::lyrics_engine::TrackLyricsOverride = serde_json::from_str(
+            r#"{"offset_ms": 125, "imported": null, "preferred_provider": "future_provider_v99"}"#,
+        )
+        .expect("unknown future preferred_provider degrades cleanly");
+        assert_eq!(unknown_provider_ov.offset_ms, 125);
+        assert!(unknown_provider_ov.preferred_provider.is_none());
+
+        // 2. Async FIFO writer preserves independent offset + preferred_provider across two tracks,
+        // coalesces rapid source switches, and synchronizes via pending_sync/wait_for_seq.
+        let writer = LyricsOverrideWriter::new(dir.clone());
+        let track_a = "spotify:track:rememberSourceA";
+        let track_b = "spotify:track:rememberSourceB";
+
+        writer.enqueue_offset(track_a.to_owned(), 300);
+        writer.enqueue_preferred_provider(track_a.to_owned(), Some(LyricsProviderKind::Netease));
+        writer.enqueue_preferred_provider(track_a.to_owned(), Some(LyricsProviderKind::Lrclib));
+        writer.enqueue_offset(track_b.to_owned(), -200);
+        writer.enqueue_preferred_provider(
+            track_b.to_owned(),
+            Some(LyricsProviderKind::LocalFiles),
+        );
+
+        if let Some((handle, seq)) = writer.pending_sync() {
+            assert!(handle.wait_for_seq(seq, Duration::from_secs(5)));
+        }
+
+        let saved_a = store.load(track_a).expect("track A persisted");
+        assert_eq!(saved_a.offset_ms, 300);
+        assert_eq!(saved_a.preferred_provider, Some(LyricsProviderKind::Lrclib));
+
+        let saved_b = store.load(track_b).expect("track B persisted");
+        assert_eq!(saved_b.offset_ms, -200);
+        assert_eq!(
+            saved_b.preferred_provider,
+            Some(LyricsProviderKind::LocalFiles)
+        );
+
+        // 3. Editor save updates preferred_provider to UserEdits without losing offset,
+        // and remove_imported clears UserEdits preference while preserving non-zero offset.
+        let edited = SyncedLyrics::from_basic(
+            &crate::lyrics::Lyrics {
+                synced: true,
+                instrumental: false,
+                lines: vec![crate::lyrics::Line {
+                    at_ms: Some(1_000),
+                    text: "Synthetic edit line".to_owned(),
+                    words: Vec::new(),
+                }],
+            },
+            LyricsSource::UserImport,
+        );
+        writer.enqueue_editor_save(track_a.to_owned(), 300, edited);
+        assert!(writer.flush(Duration::from_secs(5)));
+
+        let saved_a_edit = store.load(track_a).expect("track A edit persisted");
+        assert_eq!(saved_a_edit.offset_ms, 300);
+        assert_eq!(
+            saved_a_edit.preferred_provider,
+            Some(LyricsProviderKind::UserEdits)
+        );
+        assert!(saved_a_edit.imported.is_some());
+
+        // Switching away keeps imported lyrics non-destructively; remove_imported preserves other preference.
+        writer.enqueue_preferred_provider(track_a.to_owned(), Some(LyricsProviderKind::Lrclib));
+        assert!(writer.flush(Duration::from_secs(5)));
+        let switched_a = store.load(track_a).expect("track A switched");
+        assert_eq!(
+            switched_a.preferred_provider,
+            Some(LyricsProviderKind::Lrclib)
+        );
+        assert!(switched_a.imported.is_some());
+
+        store.remove_imported(track_a);
+        let after_remove = store.load(track_a).expect("track A keeps offset + Lrclib pref");
+        assert!(after_remove.imported.is_none());
+        assert_eq!(after_remove.offset_ms, 300);
+        assert_eq!(
+            after_remove.preferred_provider,
+            Some(LyricsProviderKind::Lrclib)
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

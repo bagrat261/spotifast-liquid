@@ -332,13 +332,30 @@ fn estimate_bytes(lyrics: &SyncedLyrics) -> usize {
     total
 }
 
-/// Persistent per-track user overrides (imported `.ttml`/`.lrc`/`.elrc` files & manual timing offsets).
+/// Persistent per-track user overrides (imported `.ttml`/`.lrc`/`.elrc` files,
+/// manually chosen lyrics source, & manual timing offsets).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TrackLyricsOverride {
     #[serde(default)]
     pub offset_ms: i32,
     #[serde(default)]
     pub imported: Option<SyncedLyrics>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_provider"
+    )]
+    pub preferred_provider: Option<super::LyricsProviderKind>,
+}
+
+fn deserialize_optional_provider<'de, D>(
+    deserializer: D,
+) -> Result<Option<super::LyricsProviderKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// Manages user-imported lyrics files and per-track timing offsets under `<state_dir>/lyrics_overrides/`.
@@ -381,7 +398,10 @@ impl UserLyricsStore {
     pub fn remove_imported(&self, track_uri: &str) {
         if let Some(mut ov) = self.load(track_uri) {
             ov.imported = None;
-            if ov.offset_ms == 0 {
+            if ov.preferred_provider == Some(super::LyricsProviderKind::UserEdits) {
+                ov.preferred_provider = None;
+            }
+            if ov.offset_ms == 0 && ov.preferred_provider.is_none() {
                 let _ = std::fs::remove_file(self.path_for(track_uri));
             } else {
                 let _ = self.save(track_uri, &ov);
@@ -419,6 +439,7 @@ impl UserLyricsStore {
 
         let mut ov = self.load(track_uri).unwrap_or_default();
         ov.imported = Some(parsed.clone());
+        ov.preferred_provider = Some(super::LyricsProviderKind::UserEdits);
         self.save(track_uri, &ov)?;
         Ok(parsed)
     }
