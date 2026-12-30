@@ -265,8 +265,11 @@ fn unicode_rtl_cjk_romanization_and_furigana_work_without_network() {
     let zh = romanize_line("我爱星光和夜空", Some(ScriptKind::Chinese)).unwrap();
     assert!(zh.contains("wo ai"), "got {zh}");
 
-    let ru = romanize_line("Свет ночных звёзд", Some(ScriptKind::Cyrillic)).unwrap();
-    assert!(ru.contains("Svet"), "got {ru}");
+    assert!(!spotifast::lyrics_engine::needs_romanization("Свет ночных звёзд"));
+    assert_eq!(
+        romanize_line("Свет ночных звёзд", Some(ScriptKind::Cyrillic)),
+        None
+    );
 
     let rtl = parse_auto(
         "[00:01.00]نور القمر يهدي الطريق\n[00:04.00]אור הכוכבים בלילה",

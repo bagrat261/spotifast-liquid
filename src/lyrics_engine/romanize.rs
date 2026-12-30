@@ -1,11 +1,11 @@
-//! Clean-room MIT-licensed CJK & non-Latin romanization and Japanese furigana engine.
+//! Clean-room MIT-licensed CJK romanization and Japanese furigana engine.
 //!
 //! Zero external dictionaries or network requests required:
 //! - Korean (Hangul): exact algorithmic Unicode Jamo decomposition -> Revised Romanization.
 //! - Japanese (Hiragana/Katakana + high-frequency lyrical Kanji vocabulary + ruby tags):
 //!   Hepburn romaji AND structured `FuriganaSpan` readings for above-line rendering.
 //! - Chinese (Han): compact high-frequency lyrical Pinyin mapping.
-//! - Cyrillic: standard Latin transliteration.
+//! - Cyrillic/Latin/RTL lines are displayed in their original script without transliteration.
 
 use serde::{Deserialize, Serialize};
 
@@ -66,16 +66,16 @@ pub fn detect_script(text: &str) -> ScriptKind {
     }
 }
 
-/// Returns whether a line benefits from romanization display.
+/// Returns whether a line benefits from romanization display (CJK scripts only).
 pub fn needs_romanization(text: &str) -> bool {
     matches!(
         detect_script(text),
-        ScriptKind::Japanese | ScriptKind::Korean | ScriptKind::Chinese | ScriptKind::Cyrillic
+        ScriptKind::Japanese | ScriptKind::Korean | ScriptKind::Chinese
     )
 }
 
-/// Romanizes `text` into Latin letters when a supported non-Latin script is present.
-/// Returns `None` for pure Latin/RTL lines without romanization mappings.
+/// Romanizes `text` into Latin letters when a supported CJK script is present.
+/// Returns `None` for Latin, Cyrillic, and RTL lines.
 pub fn romanize_line(text: &str, song_script_hint: Option<ScriptKind>) -> Option<String> {
     let script = match detect_script(text) {
         ScriptKind::Chinese if song_script_hint == Some(ScriptKind::Japanese) => {
@@ -88,8 +88,7 @@ pub fn romanize_line(text: &str, song_script_hint: Option<ScriptKind>) -> Option
         ScriptKind::Japanese => romanize_japanese(text),
         ScriptKind::Korean => romanize_korean(text),
         ScriptKind::Chinese => romanize_chinese(text),
-        ScriptKind::Cyrillic => romanize_cyrillic(text),
-        ScriptKind::Latin | ScriptKind::Rtl => return None,
+        ScriptKind::Cyrillic | ScriptKind::Latin | ScriptKind::Rtl => return None,
     };
     let trimmed = out.trim().to_string();
     (!trimmed.is_empty() && trimmed != text.trim()).then_some(trimmed)
@@ -579,34 +578,6 @@ fn lookup_zh_pinyin(c: char) -> Option<&'static str> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Cyrillic -> Standard Latin Transliteration
-// ---------------------------------------------------------------------------
-
-pub fn romanize_cyrillic(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for c in input.chars() {
-        let rep = match c {
-            'А' => "A", 'Б' => "B", 'В' => "V", 'Г' => "G", 'Д' => "D", 'Е' => "E", 'Ё' => "Yo",
-            'Ж' => "Zh", 'З' => "Z", 'И' => "I", 'Й' => "Y", 'К' => "K", 'Л' => "L", 'М' => "M",
-            'Н' => "N", 'О' => "O", 'П' => "P", 'Р' => "R", 'С' => "S", 'Т' => "T", 'У' => "U",
-            'Ф' => "F", 'Х' => "Kh", 'Ц' => "Ts", 'Ч' => "Ch", 'Ш' => "Sh", 'Щ' => "Shch",
-            'Ъ' => "", 'Ы' => "Y", 'Ь' => "", 'Э' => "E", 'Ю' => "Yu", 'Я' => "Ya",
-            'а' => "a", 'б' => "b", 'в' => "v", 'г' => "g", 'д' => "d", 'е' => "e", 'ё' => "yo",
-            'ж' => "zh", 'з' => "z", 'и' => "i", 'й' => "y", 'к' => "k", 'л' => "l", 'м' => "m",
-            'н' => "n", 'о' => "o", 'п' => "p", 'р' => "r", 'с' => "s", 'т' => "t", 'у' => "u",
-            'ф' => "f", 'х' => "kh", 'ц' => "ts", 'ч' => "ch", 'ш' => "sh", 'щ' => "shch",
-            'ъ' => "", 'ы' => "y", 'ь' => "", 'э' => "e", 'ю' => "yu", 'я' => "ya",
-            _ => {
-                out.push(c);
-                continue;
-            }
-        };
-        out.push_str(rep);
-    }
-    out
-}
-
 fn is_han(c: char) -> bool {
     let u = c as u32;
     (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u)
@@ -652,5 +623,15 @@ mod tests {
         assert!(romanize_japanese("9時に寝るのは何か嫌だった").contains("9 ji"));
         assert!(romanize_japanese("なんせ俺達の夜は忙しい").contains("yoru wa isogashii"));
         assert!(romanize_japanese("なんと無くただ勿体無かった").contains("mottainakatta"));
+    }
+
+    #[test]
+    fn cyrillic_lines_are_not_romanized() {
+        assert!(!needs_romanization("Свет ночных звёзд"));
+        assert_eq!(
+            romanize_line("Свет ночных звёзд", Some(ScriptKind::Cyrillic)),
+            None
+        );
+        assert_eq!(romanize_line("Привет, как дела", None), None);
     }
 }

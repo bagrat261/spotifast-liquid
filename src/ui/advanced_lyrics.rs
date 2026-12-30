@@ -397,6 +397,56 @@ fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
     (card, lyrics)
 }
 
+fn centered_cover_card(area: Rect, full: bool, under_cover_controls: bool) -> Rect {
+    let footer_h = if under_cover_controls { 126.0 } else { 78.0 };
+    let status_reserve = 48.0;
+    let max_side = if full { 480.0 } else { 400.0 };
+    let side = (area.height() - footer_h - status_reserve)
+        .min(area.width() * 0.56)
+        .min(max_side)
+        .max(0.0);
+    let total_h = side + footer_h;
+    let center_y = area.center().y - status_reserve * 0.35;
+    Rect::from_min_size(
+        pos2(
+            area.center().x - side * 0.5,
+            (center_y - total_h * 0.5).max(area.top()),
+        ),
+        vec2(side, total_h),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageEmptyKind {
+    NoLyrics { failed: bool },
+    Instrumental,
+}
+
+fn stage_empty_kind(lyrics: &Loadable<Option<SyncedLyrics>>) -> Option<StageEmptyKind> {
+    match lyrics {
+        Loadable::Loaded(None) => Some(StageEmptyKind::NoLyrics { failed: false }),
+        Loadable::Failed(_) => Some(StageEmptyKind::NoLyrics { failed: true }),
+        Loadable::Loaded(Some(l)) if l.instrumental || l.lines.is_empty() => {
+            Some(StageEmptyKind::Instrumental)
+        }
+        _ => None,
+    }
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    let t = t.clamp(0.0, 1.0);
+    Rect::from_min_max(
+        pos2(
+            egui::lerp(a.min.x..=b.min.x, t),
+            egui::lerp(a.min.y..=b.min.y, t),
+        ),
+        pos2(
+            egui::lerp(a.max.x..=b.max.x, t),
+            egui::lerp(a.max.y..=b.max.y, t),
+        ),
+    )
+}
+
 fn preview_motion(ctx: &egui::Context) -> bool {
     ctx.data(|data| {
         data.get_temp::<bool>(Id::unique("stage-preview")).unwrap_or(false)
@@ -560,23 +610,68 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     }
 
     let (card, lyrics) = columns(area, full, show_under_cover);
+    let resolved_lyrics = resolve_synced_lyrics(app);
+    let empty_kind = stage_empty_kind(&resolved_lyrics);
+    let centered_card = centered_cover_card(area, full, show_under_cover);
+    let use_centered_cover = !prefs.cinema_mode
+        && empty_kind.is_some()
+        && app.now_playing().is_some()
+        && centered_card.width() >= 96.0;
+    let center_t = if crate::motion::reduced(ui.ctx()) || prefs.low_power {
+        if use_centered_cover { 1.0 } else { 0.0 }
+    } else {
+        ui.ctx().animate_bool_with_time(
+            Id::unique(("stage-center-cover", full)),
+            use_centered_cover,
+            0.30,
+        )
+    };
     let single = prefs.cinema_mode
         || card.width() < 76.0
         || lyrics.width() < 160.0
         || app.now_playing().is_none();
-    let body = if single {
-        area.shrink2(vec2(margin, 0.0))
+    let scrolling = if use_centered_cover {
+        let target_card = if single {
+            centered_card
+        } else {
+            lerp_rect(card, centered_card, center_t)
+        };
+        paint_cover_column(app, ui, target_card, pos_ms, show_under_cover);
+        if let (Some(now), Some(kind)) = (app.now_playing(), empty_kind) {
+            let status_rect = Rect::from_min_max(
+                pos2(area.left() + margin, (target_card.bottom() + 8.0).min(area.bottom())),
+                pos2(area.right() - margin, area.bottom()),
+            );
+            if status_rect.height() >= 22.0 {
+                let mut status_ui = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(status_rect)
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                status_ui.multiply_opacity(center_t.max(0.25));
+                paint_centered_stage_status(app, &mut status_ui, &now.uri, kind);
+            }
+        }
+        center_t < 0.999
     } else {
-        paint_cover_column(app, ui, card, pos_ms, show_under_cover);
-        lyrics
+        let body = if single {
+            area.shrink2(vec2(margin, 0.0))
+        } else {
+            let active_card = lerp_rect(card, centered_card, center_t);
+            paint_cover_column(app, ui, active_card, pos_ms, show_under_cover);
+            lyrics
+        };
+        let mut content = ui.new_child(UiBuilder::new().max_rect(body));
+        content.shrink_clip_rect(body);
+        if !single && center_t > 0.01 {
+            content.multiply_opacity((1.0 - center_t).clamp(0.0, 1.0));
+        }
+        if single && let Some(now) = app.now_playing() {
+            cinema_track_strip(app, &mut content, &now);
+            content.add_space(10.0);
+        }
+        render_karaoke_list(app, &mut content, pos_ms, full) || (!single && center_t > 0.001)
     };
-    let mut content = ui.new_child(UiBuilder::new().max_rect(body));
-    content.shrink_clip_rect(body);
-    if single && let Some(now) = app.now_playing() {
-        cinema_track_strip(app, &mut content, &now);
-        content.add_space(10.0);
-    }
-    let scrolling = render_karaoke_list(app, &mut content, pos_ms, full);
     // Keep the controls registered for Tab navigation while they are transparent.
     if show_bottom_rail {
         ui.scope(|ui| {
@@ -1242,6 +1337,47 @@ fn lookup_empty_description(report: Option<&LyricsLookupReport>, failed: bool) -
     }
 }
 
+fn paint_centered_stage_status(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    track_uri: &str,
+    kind: StageEmptyKind,
+) {
+    let palette = theme::Palette::dark();
+    ui.spacing_mut().item_spacing.y = 6.0;
+    match kind {
+        StageEmptyKind::Instrumental => {
+            ui.label(
+                egui::RichText::new(gettext(app.locale, "Instrumental"))
+                    .font(theme::medium(12.5))
+                    .color(Color32::from_gray(175)),
+            );
+        }
+        StageEmptyKind::NoLyrics { failed } => {
+            let report = app
+                .lyrics_lookup_report
+                .as_ref()
+                .filter(|report| report.track_uri == track_uri);
+            let tooltip = gettext(app.locale, lookup_empty_description(report, failed));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    egui::RichText::new(gettext(app.locale, "No lyrics"))
+                        .font(theme::medium(12.5))
+                        .color(Color32::from_gray(175)),
+                )
+                .on_hover_text(tooltip);
+                if theme::pill_button(ui, &palette, &gettext(app.locale, "Retry search"), false)
+                    .clicked()
+                {
+                    app.actions.push(Action::RetryLyrics);
+                }
+                lyrics_source_menu(app, ui);
+            });
+        }
+    }
+}
+
 fn lyrics_lookup_empty(app: &mut App, ui: &mut egui::Ui, track_uri: &str, failed: bool) {
     let palette = theme::Palette::dark();
     let report = app
@@ -1641,8 +1777,10 @@ fn paint_lyric_line(
                 )
             };
 
-            // Optional Romanization subtitle underneath
+            // Optional Romanization subtitle underneath (CJK scripts only, also hiding
+            // any stale cached Cyrillic transliteration from older cache entries).
             if prefs.show_romanization
+                && crate::lyrics_engine::needs_romanization(&line.text)
                 && let Some(roman) = &line.romanized
             {
                 let rom_size = ((line_font_size * 0.46).clamp(11.0, 17.0) * 0.5).round() * 2.0;
@@ -2242,6 +2380,34 @@ fn schedule_animation_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_centers_cover_when_no_lyrics_or_instrumental() {
+        let area = Rect::from_min_size(pos2(0.0, 50.0), vec2(1280.0, 700.0));
+        let centered = centered_cover_card(area, true, false);
+        assert!(centered.width() >= 280.0);
+        assert!(
+            (centered.center().x - area.center().x).abs() < 1.0,
+            "centered cover must align horizontally with stage center"
+        );
+        assert_eq!(
+            stage_empty_kind(&Loadable::Loaded(None)),
+            Some(StageEmptyKind::NoLyrics { failed: false })
+        );
+        assert_eq!(
+            stage_empty_kind(&Loadable::Failed("err".into())),
+            Some(StageEmptyKind::NoLyrics { failed: true })
+        );
+        assert_eq!(stage_empty_kind(&Loadable::Loading), None);
+        let inst = SyncedLyrics {
+            instrumental: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            stage_empty_kind(&Loadable::Loaded(Some(inst))),
+            Some(StageEmptyKind::Instrumental)
+        );
+    }
 
     #[test]
     fn stage_emphasis_settles_at_word_boundaries_and_holds_long_notes() {

@@ -4179,13 +4179,24 @@ where
                 .await;
             }
         }
+        let had_definitive_remote_miss = report
+            .attempts
+            .iter()
+            .any(|a| is_remote_provider(a.provider) && matches!(a.status, AttemptStatus::Miss));
         LyricsLookupOutcome {
             lyrics: None,
             provider_original: None,
             alternatives: Vec::new(),
             offset_ms,
             report,
-            fatal_error: if had_transient_error { last_error } else { None },
+            // Only escalate to a retriable fatal error when no remote provider confirmed a
+            // clean miss. A single flaky provider (e.g. NetEase timeout) must not trap songs
+            // without lyrics in multi-minute retry loops after Spotify/LRCLIB returned 404.
+            fatal_error: if had_transient_error && !had_definitive_remote_miss {
+                last_error
+            } else {
+                None
+            },
         }
     }
 }
@@ -4646,5 +4657,75 @@ mod tests {
             &order,
             Some(LyricsProviderKind::Lrclib)
         ));
+    }
+
+    #[tokio::test]
+    async fn definitive_remote_miss_does_not_loop_as_fatal_error_when_other_provider_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "spotifast-lyrics-partial-miss-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let overrides = dir.join("overrides");
+        let cache = dir.join("cache");
+        let client = build_lyrics_http_client().unwrap();
+        let mut cfg = LyricsProviderConfig::default();
+        cfg.enabled_providers = vec![
+            LyricsProviderKind::SpotifySession,
+            LyricsProviderKind::Lrclib,
+        ];
+        cfg.provider_order = vec![
+            LyricsProviderKind::SpotifySession,
+            LyricsProviderKind::Lrclib,
+        ];
+        let input = LyricsLookupInput {
+            uri: "spotify:track:no_lyrics_partial_miss".into(),
+            query: crate::lyrics::Query {
+                artist: "Artist".into(),
+                title: "Instrumental Track".into(),
+                album: "Album".into(),
+                duration_ms: 180_000,
+            },
+            local_file: None,
+            config: cfg,
+            bypass_cache: true,
+        };
+        // SpotifySession returns a clean Miss while LRCLIB hits an unreachable port (transient error).
+        let outcome = resolve_lyrics_unified_streaming_with_endpoints(
+            input,
+            Some(&client),
+            overrides,
+            cache,
+            Some("http://127.0.0.1:1".into()),
+            Some(String::new()),
+            true,
+            |_uri| async { Ok(None) },
+            |_| {},
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(outcome.lyrics.is_none());
+        assert!(
+            outcome.fatal_error.is_none(),
+            "a clean Miss from SpotifySession must not become a retriable fatal_error when LRCLIB fails: {:?}",
+            outcome.fatal_error
+        );
+        assert!(
+            outcome
+                .report
+                .attempts
+                .iter()
+                .any(|a| a.provider == LyricsProviderKind::SpotifySession
+                    && matches!(a.status, AttemptStatus::Miss))
+        );
+        assert!(
+            outcome
+                .report
+                .attempts
+                .iter()
+                .any(|a| a.provider == LyricsProviderKind::Lrclib
+                    && matches!(a.status, AttemptStatus::Error(_)))
+        );
     }
 }

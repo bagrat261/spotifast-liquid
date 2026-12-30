@@ -636,7 +636,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 });
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, "CJK/Cyrillic Romanization")
+                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, "CJK Romanization")
                         .changed();
                     changed |= ui
                         .checkbox(&mut app.exp_prefs.lyrics.show_furigana, "Japanese Furigana")
