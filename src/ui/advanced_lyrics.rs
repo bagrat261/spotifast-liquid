@@ -398,8 +398,8 @@ fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
 }
 
 fn centered_cover_card(area: Rect, full: bool, under_cover_controls: bool) -> Rect {
-    let footer_h = if under_cover_controls { 126.0 } else { 78.0 };
-    let status_reserve = 48.0;
+    let footer_h = if under_cover_controls { 126.0 } else { 88.0 };
+    let status_reserve = 64.0;
     let max_side = if full { 480.0 } else { 400.0 };
     let side = (area.height() - footer_h - status_reserve)
         .min(area.width() * 0.56)
@@ -1359,21 +1359,18 @@ fn paint_centered_stage_status(
                 .as_ref()
                 .filter(|report| report.track_uri == track_uri);
             let tooltip = gettext(app.locale, lookup_empty_description(report, failed));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(
-                    egui::RichText::new(gettext(app.locale, "No lyrics"))
-                        .font(theme::medium(12.5))
-                        .color(Color32::from_gray(175)),
-                )
-                .on_hover_text(tooltip);
-                if theme::pill_button(ui, &palette, &gettext(app.locale, "Retry search"), false)
-                    .clicked()
-                {
-                    app.actions.push(Action::RetryLyrics);
-                }
-                lyrics_source_menu(app, ui);
-            });
+            ui.label(
+                egui::RichText::new(gettext(app.locale, "No lyrics"))
+                    .font(theme::medium(12.5))
+                    .color(Color32::from_gray(175)),
+            )
+            .on_hover_text(tooltip);
+            if theme::pill_button(ui, &palette, &gettext(app.locale, "Retry search"), false)
+                .clicked()
+            {
+                app.actions.push(Action::RetryLyrics);
+            }
+            lyrics_source_menu(app, ui);
         }
     }
 }
