@@ -172,24 +172,26 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             changed = true;
                         }
                         ui.end_row();
-                        if preset_tile(
-                            ui,
-                            &palette,
-                            "Liquid Stage",
-                            "Cover + centered lyrics",
-                            [Color32::from_gray(9), Color32::from_gray(230)],
-                            app.exp_prefs.liquid_glass.enabled
-                                && app.exp_prefs.liquid_glass.variant == LiquidGlassVariant::Stage
-                                && app.exp_prefs.liquid_glass.imported_palette.is_none(),
-                        ) {
-                            let glass = &mut app.exp_prefs.liquid_glass;
-                            glass.enabled = true;
-                            glass.variant = LiquidGlassVariant::Stage;
-                            glass.imported_palette = None;
-                            glass.imported_theme_name = None;
-                            glass.imported_diagnostics.clear();
-                            app.exp_prefs.lyrics.enabled = true;
-                            changed = true;
+                        use crate::experimental_prefs::StageStyle;
+                        for (style, name, detail, accent) in [
+                            (StageStyle::Classic, "Liquid Stage A", "Classic", Color32::from_gray(230)),
+                            (StageStyle::Flow, "Liquid Stage B", "Whole app", Color32::from_rgb(128, 209, 255)),
+                            (StageStyle::FullscreenFlow, "Stage A + B", "B in full screen", Color32::from_rgb(190, 166, 255)),
+                        ] {
+                            let selected = app.exp_prefs.stage_active()
+                                && app.exp_prefs.liquid_glass.stage_style == style
+                                && app.exp_prefs.liquid_glass.imported_palette.is_none();
+                            if preset_tile(ui, &palette, name, detail, [Color32::from_gray(9), accent], selected) {
+                                let glass = &mut app.exp_prefs.liquid_glass;
+                                glass.enabled = true;
+                                glass.variant = LiquidGlassVariant::Stage;
+                                glass.stage_style = style;
+                                glass.imported_palette = None;
+                                glass.imported_theme_name = None;
+                                glass.imported_diagnostics.clear();
+                                app.exp_prefs.lyrics.enabled = true;
+                                changed = true;
+                            }
                         }
                         ui.end_row();
                     });

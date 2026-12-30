@@ -389,7 +389,9 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
         FluidShaderParams {
             colors: app.album_colors.colors(),
             time_sec: app.album_colors.phase_sec(),
-            mode: if lg.is_oled() {
+            mode: if app.exp_prefs.stage_flow(false) {
+                5.0
+            } else if lg.is_oled() {
                 3.0
             } else if dark {
                 1.0
@@ -403,7 +405,9 @@ pub fn paint_window_backdrop(app: &mut App, ui: &egui::Ui) {
             } else {
                 0.72
             },
-            brightness: if dark { 0.88 } else { 0.96 },
+            brightness: if app.exp_prefs.stage_flow(false) {
+                0.82
+            } else if dark { 0.88 } else { 0.96 },
             frost: lg.blur_strength,
         },
     );
@@ -420,7 +424,9 @@ pub fn paint_panel_chrome(app: &App, ui: &Ui, rect: Rect) {
     let tint = lg
         .dynamic_album_colors
         .then(|| crate::ui::advanced_lyrics::primary_album_tint(app));
-    let effective_alpha = if oled {
+    let effective_alpha = if app.exp_prefs.stage_flow(false) {
+        (lg.transparency * 0.64).clamp(0.30, 0.62)
+    } else if oled {
         lg.transparency
     } else {
         (lg.transparency.clamp(0.35, 0.92) * GLASS_PANEL_ALPHA_SCALE).clamp(0.32, 0.78)

@@ -127,6 +127,15 @@ pub enum LiquidGlassVariant {
     Light,
 }
 
+/// Scope of the alternate Stage lighting and word motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageStyle {
+    #[default]
+    Classic,
+    Flow,
+    FullscreenFlow,
+}
+
 /// Settings for the experimental native Liquid Glass theme & Spicetify theme importer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +144,7 @@ pub struct LiquidGlassPrefs {
     pub enabled: bool,
     /// Dark/light glass tone or follow Spotifast's active palette.
     pub variant: LiquidGlassVariant,
+    pub stage_style: StageStyle,
     /// Translucent glass fill opacity (`0.35..=0.92`; lower = more transparent).
     pub transparency: f32,
     /// Corner radius in logical points (`4.0..=28.0`) for glass panels & floating playbar.
@@ -170,6 +180,7 @@ impl Default for LiquidGlassPrefs {
         Self {
             enabled: false,
             variant: LiquidGlassVariant::FollowPalette,
+            stage_style: StageStyle::Classic,
             transparency: 0.56,
             corner_radius: 16.0,
             floating_player_bar: true,
@@ -310,6 +321,15 @@ impl ExperimentalUiPrefs {
         self.lyrics.enabled
             && self.liquid_glass.enabled
             && self.liquid_glass.variant == LiquidGlassVariant::Stage
+    }
+
+    pub fn stage_flow(&self, fullscreen: bool) -> bool {
+        self.stage_active()
+            && match self.liquid_glass.stage_style {
+                StageStyle::Classic => false,
+                StageStyle::Flow => true,
+                StageStyle::FullscreenFlow => fullscreen,
+            }
     }
 
     pub fn file_path(config_dir: &Path) -> PathBuf {

@@ -414,7 +414,8 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let prefs = app.exp_prefs.lyrics.clone();
     let (pos_ms, playing, moving) = prepare_playback_and_colors(app, ui.ctx(), true);
     let glass_enabled = super::liquid_glass::is_enabled(app);
-    if preview_motion(ui.ctx()) && prefs.animated_background {
+    let flow = app.exp_prefs.stage_flow(full) || preview_motion(ui.ctx());
+    if flow && prefs.animated_background && (full || preview_motion(ui.ctx())) {
         let params = FluidShaderParams {
             colors: app.album_colors.colors(),
             time_sec: app.album_colors.phase_sec(),
@@ -501,7 +502,7 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
                 theme::text(
                     ui,
                     if ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("stage-live")).unwrap_or(false)) {
-                        if preview_motion(ui.ctx()) { "STAGE   B    /    F8   A/B" } else { "STAGE   A    /    F8   A/B" }
+                        if flow { "STAGE   B    /    F8   A/B" } else { "STAGE   A    /    F8   A/B" }
                     } else if preview_motion(ui.ctx()) {
                         "STAGE   B    /    F8   Compare    F9   Replay"
                     } else if ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("stage-preview")).unwrap_or(false)) {
@@ -1367,6 +1368,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     // Quantized base font size (multiples of 2 pt) so the font atlas stays compact (#954),
     // scaling proportionally from compact sidebars up to 1440p/4K widescreen displays.
     let stage = app.exp_prefs.stage_active();
+    let flow = app.exp_prefs.stage_flow(is_fullscreen) || preview_motion(ui.ctx());
     let raw_size = if !stage && is_fullscreen {
         ((ui.available_width() * 0.045).clamp(24.0, 44.0) * prefs.font_scale).clamp(20.0, 56.0)
     } else if !stage {
@@ -1450,6 +1452,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
                 viewport,
                 visible,
                 stage,
+                flow,
             );
             if is_primary {
                 let line_center_rel = (line_top + resp.rect.height() * 0.5) - content_top;
@@ -1530,6 +1533,7 @@ fn paint_lyric_line(
     viewport: Rect,
     visible: bool,
     stage: bool,
+    flow: bool,
 ) -> egui::Response {
     // When minimized/occluded, skip egui bool animations so zero rapid repaints are requested.
     let lit = if !visible {
@@ -1602,6 +1606,7 @@ fn paint_lyric_line(
                     avail_w,
                     right_aligned,
                     stage,
+                    flow,
                 )
             } else if show_furi {
                 paint_furigana_line(
@@ -1679,6 +1684,7 @@ fn paint_word_synced_line(
     avail_w: f32,
     right_aligned: bool,
     centered: bool,
+    flow: bool,
 ) -> egui::Response {
     let unlit_color = Color32::from_white_alpha((base_alpha * 0.65 * 255.0).round() as u8);
     let space_w = ui
@@ -1739,7 +1745,8 @@ fn paint_word_synced_line(
         );
     }
 
-    let lift_words = centered && lit > 0.0 && preview_motion(ui.ctx()) && !crate::motion::reduced(ui.ctx());
+    let animate_letters = centered && lit > 0.0 && !crate::motion::reduced(ui.ctx());
+    let lift_words = animate_letters && flow;
     let highlight_alpha = (255.0 * lit).round() as u8;
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
@@ -1759,13 +1766,6 @@ fn paint_word_synced_line(
             painter.galley(pos, word.galley.clone(), unlit_color);
 
             if word.progress > 0.0 && highlight_alpha != 0 {
-                let fill_width = width * word.progress;
-                // Keep the soft edge inside the elapsed part of the word.
-                let feather = (if lift_words { 0.23 } else { 0.12 } * width)
-                    .min(if lift_words { 18.0 } else { 10.0 })
-                    .min(fill_width)
-                    .min(width - fill_width);
-                let solid_width = fill_width - feather;
                 let paint_band = |from, to, alpha| {
                     let clip = Rect::from_min_max(
                         pos2(x + from, pos.y - 2.0),
@@ -1777,11 +1777,26 @@ fn paint_word_synced_line(
                         Color32::from_white_alpha(alpha),
                     );
                 };
-                paint_band(-1.0, solid_width, highlight_alpha);
-                if feather > 0.0 {
-                    let split = solid_width + feather * 0.55;
-                    paint_band(solid_width, split, highlight_alpha / 2);
-                    paint_band(split, fill_width, highlight_alpha / 4);
+                // Reuse the shaped row: splitting the string would lose kerning and
+                // combining marks. Each successive glyph fades in on its own beat.
+                if animate_letters && word.progress < 1.0
+                    && let Some(row) = word.galley.rows.first()
+                    && let Some((left, right, opacity)) = letter_band(&row.row.glyphs, width, word.progress)
+                {
+                    if left > 0.0 {
+                        paint_band(-1.0, left, highlight_alpha);
+                    }
+                    paint_band(left, right, (opacity * f32::from(highlight_alpha)).round() as u8);
+                } else {
+                    let fill_width = width * word.progress;
+                    let feather = (0.12 * width).min(10.0).min(fill_width).min(width - fill_width);
+                    let solid_width = fill_width - feather;
+                    paint_band(-1.0, solid_width, highlight_alpha);
+                    if feather > 0.0 {
+                        let split = solid_width + feather * 0.55;
+                        paint_band(solid_width, split, highlight_alpha / 2);
+                        paint_band(split, fill_width, highlight_alpha / 4);
+                    }
                 }
             }
             x += width;
@@ -1792,6 +1807,23 @@ fn paint_word_synced_line(
 }
 
 #[inline]
+/// Estimate the current letter inside a supplied word or syllable interval.
+/// Zero-advance marks stay with the preceding glyph.
+fn letter_band(glyphs: &[egui::epaint::text::Glyph], width: f32, progress: f32) -> Option<(f32, f32, f32)> {
+    let mut visible = glyphs.iter().filter(|glyph| glyph.advance_width > 0.01);
+    let count = visible.clone().count();
+    if count == 0 {
+        return None;
+    }
+    let cursor = progress.clamp(0.0, 1.0) * count as f32;
+    let index = (cursor as usize).min(count - 1);
+    let current = visible.nth(index)?;
+    let left = if index == 0 { -1.0 } else { current.pos.x };
+    let right = visible.next().map_or(width + 1.0, |next| next.pos.x);
+    let t = cursor - index as f32;
+    Some((left, right, t * t * (3.0 - 2.0 * t)))
+}
+
 fn aligned_row_start_x(rect: Rect, row_w: f32, right_aligned: bool, centered: bool) -> f32 {
     if right_aligned {
         (rect.right() - row_w).max(rect.left())
@@ -2128,6 +2160,45 @@ fn schedule_animation_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_letter_fade_follows_glyphs_not_pixel_width() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "Wi".into(), egui::FontId::proportional(32.0), Color32::WHITE,
+            );
+            let glyphs = &galley.rows[0].row.glyphs;
+            let width = galley.size().x;
+            let (_, edge, alpha) = letter_band(glyphs, width, 0.25).unwrap();
+            assert_eq!(edge, glyphs[1].pos.x);
+            assert_eq!(alpha, 0.5);
+            assert_eq!(letter_band(glyphs, width, 0.5).unwrap(), (edge, width + 1.0, 0.0));
+            assert_eq!(letter_band(glyphs, width, 1.0).unwrap().2, 1.0);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn stage_scope_round_trips_and_old_presets_default_to_a() {
+        use crate::experimental_prefs::{ExperimentalUiPrefs, StageStyle};
+        let mut prefs: ExperimentalUiPrefs = serde_json::from_str(
+            r#"{"liquid_glass":{"enabled":true,"variant":"Stage"},"lyrics":{"enabled":true}}"#,
+        ).unwrap();
+        assert_eq!(prefs.liquid_glass.stage_style, StageStyle::Classic);
+        for (style, window, full) in [
+            (StageStyle::Classic, false, false),
+            (StageStyle::Flow, true, true),
+            (StageStyle::FullscreenFlow, false, true),
+        ] {
+            prefs.liquid_glass.stage_style = style;
+            let saved: ExperimentalUiPrefs = serde_json::from_str(&prefs.encode().unwrap()).unwrap();
+            assert_eq!(saved.stage_flow(false), window);
+            assert_eq!(saved.stage_flow(true), full);
+        }
+        prefs.liquid_glass.enabled = false;
+        assert!(!prefs.stage_flow(true));
+    }
 
     #[test]
     fn timed_furigana_uses_real_word_boundaries() {

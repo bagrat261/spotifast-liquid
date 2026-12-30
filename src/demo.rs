@@ -970,6 +970,9 @@ fn demo_friends() -> Vec<crate::session_reads::FriendActivity> {
 /// Use the normal player, lyrics resolver and session for a temporary visual comparison.
 pub fn enable_live_stage(app: &mut App) {
     app.stage_live = true;
+    if !app.exp_prefs.stage_active() {
+        app.exp_prefs.liquid_glass.stage_style = crate::experimental_prefs::StageStyle::Flow;
+    }
     app.exp_prefs.liquid_glass.enabled = true;
     app.exp_prefs.liquid_glass.variant = crate::experimental_prefs::LiquidGlassVariant::Stage;
     app.exp_prefs.lyrics.enabled = true;
@@ -980,16 +983,24 @@ pub fn enable_live_stage(app: &mut App) {
 }
 
 pub(crate) fn update_stage_preview(app: &mut App, ctx: &egui::Context) {
+    if app.stage_live {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-live"), true));
+        if ctx.input(|i| i.key_pressed(egui::Key::F8)) && app.exp_prefs.stage_active() {
+            use crate::experimental_prefs::StageStyle;
+            app.exp_prefs.liquid_glass.stage_style = if app.exp_prefs.stage_flow(app.lyrics_fullscreen.is_some()) {
+                StageStyle::Classic
+            } else {
+                StageStyle::Flow
+            };
+        }
+        return;
+    }
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-preview"), true));
     if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
         ctx.data_mut(|data| {
             let old = data.get_temp_mut_or_default::<bool>(egui::Id::unique("stage-baseline"));
             *old = !*old;
         });
-    }
-    if app.stage_live {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-live"), true));
-        return;
     }
     if ctx.input(|i| i.key_pressed(egui::Key::F9))
         || app.now_playing().is_some_and(|now| now.playing && now.position_ms >= 93_000)
