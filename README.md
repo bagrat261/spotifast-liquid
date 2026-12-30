@@ -53,7 +53,7 @@
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. При запуске самого EXE параметры SNI не добавляются.
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. Основной EXE автоматически использует SNI, если рядом находится `sni-proxies.txt`.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI-режим)
@@ -61,9 +61,9 @@
 ```bat
 spotifast.exe --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liquid\sni-proxies.txt"
 ```
-Локальная Cargo-сборка тоже принимает тот же флаг. Для проверки сетевого маршрута с выключенным WARP запускай её с этим списком адресов, как установленный ярлык.
+Основной Windows EXE сам читает `sni-proxies.txt` рядом с собой. В локальной Cargo-сборке без этого файла укажи путь явно.
 
-Для работы без SNI (напрямую или через локальный SOCKS5/HTTP прокси) используй ярлык **Spotifast Liquid (Direct or Proxy)**, а для проверки адресов — **Spotifast Liquid (Check SNI)** (`Check-SNI.cmd`).
+Для работы без SNI запускай `spotifast.exe --no-sni` или используй ярлык **Spotifast Liquid (Direct or Proxy)**, созданный новым установщиком. Для проверки адресов есть ярлык **Spotifast Liquid (Check SNI)** (`Check-SNI.cmd`).
 
 Приложение автоматически проверит список кандидатов из `sni-proxies.txt`, отсеет геоблокированные адреса и выберет самый быстрый рабочий SNI-маршрут.
 

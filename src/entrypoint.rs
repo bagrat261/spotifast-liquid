@@ -88,7 +88,7 @@ struct Cli {
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_demo_size)]
     demo_size: Option<[f32; 2]>,
 
-    /// Experimental opt-in SNI mode (without WARP): candidate IP(s) or exact
+    /// Experimental SNI mode (without WARP): candidate IP(s) or exact
     /// Spotify `host=IP` mappings (repeatable or comma-separated). Temporarily
     /// overrides any saved proxy for this session only without modifying settings
     /// or OS DNS/hosts.
@@ -109,6 +109,10 @@ struct Cli {
     /// route or refusal diagnostics, and exit without starting the GUI.
     #[arg(long = "sni-check")]
     sni_check: bool,
+
+    /// Skip the SNI list beside the Windows executable and use the saved proxy settings.
+    #[arg(long, conflicts_with_all = ["sni_ip", "sni_list", "sni_host", "sni_check"])]
+    no_sni: bool,
 
     /// Force-disable the built-in librespot playback engine for this session
     /// (official Web API and Soloist only).
@@ -443,12 +447,25 @@ pub(crate) fn run() -> eframe::Result<()> {
     if let Some(control) = cli.control {
         std::process::exit(run_control(control));
     }
-    // Experimental opt-in SNI mode: validate explicit CLI inputs before acquiring
-    // single-instance or touching any profile directories. Never falls back silently.
+    #[cfg(feature = "demo")]
+    let demo = cli.demo || cli.demo_shot.is_some();
+    #[cfg(not(feature = "demo"))]
+    let demo = false;
+    #[cfg(windows)]
+    let bundled_list =
+        bundled_sni_list(&cli, demo, std::env::current_exe).unwrap_or_else(|error| {
+            eprintln!("Unable to find the Windows SNI list: {error}");
+            std::process::exit(2);
+        });
+    #[cfg(not(windows))]
+    let bundled_list: Option<std::path::PathBuf> = None;
+    let sni_list = cli.sni_list.as_deref().or(bundled_list.as_deref());
+
+    // Validate the route before acquiring single-instance or touching profile directories.
     let sni_requested =
-        !cli.sni_ip.is_empty() || cli.sni_list.is_some() || !cli.sni_host.is_empty() || cli.sni_check;
+        !cli.sni_ip.is_empty() || sni_list.is_some() || !cli.sni_host.is_empty() || cli.sni_check;
     let (initial_sni, initial_sni_input) = if sni_requested {
-        if cli.sni_ip.is_empty() && cli.sni_list.is_none() {
+        if cli.sni_ip.is_empty() && sni_list.is_none() {
             eprintln!(
                 "Experimental SNI mode requires at least one --sni-ip <IP> or --sni-list <FILE>"
             );
@@ -456,7 +473,7 @@ pub(crate) fn run() -> eframe::Result<()> {
         }
         let spec = match spotifast::sni::SniSpec::from_inputs(
             &cli.sni_ip,
-            cli.sni_list.as_deref(),
+            sni_list,
             &cli.sni_host,
         ) {
             Ok(spec) => spec,
@@ -490,7 +507,7 @@ pub(crate) fn run() -> eframe::Result<()> {
             }
         }
         let mut display_input = cli.sni_ip.join("\n");
-        if let Some(path) = &cli.sni_list
+        if let Some(path) = sni_list
             && let Ok(text) = std::fs::read_to_string(path)
         {
             if !display_input.is_empty() {
@@ -522,12 +539,7 @@ pub(crate) fn run() -> eframe::Result<()> {
 
     // A second launch surfaces the instance already running instead of
     // starting a rival one. Held for the lifetime of the process.
-    #[cfg(feature = "demo")]
-    let demo = cli.demo || cli.demo_shot.is_some();
-    #[cfg(feature = "demo")]
     let guarded = !demo;
-    #[cfg(not(feature = "demo"))]
-    let guarded = true;
     let instance = if guarded {
         let hidden = cli.start_hidden && link.is_none();
         match single_instance::acquire(&waker, link.as_deref(), hidden) {
@@ -952,6 +964,20 @@ impl MiniWindow {
     }
 }
 
+/// Windows packages opt in by shipping the list beside the binary.
+#[cfg(any(windows, test))]
+fn bundled_sni_list(
+    cli: &Cli,
+    demo: bool,
+    executable: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    if demo || cli.no_sni || cli.sni_list.is_some() || !cli.sni_ip.is_empty() {
+        return Ok(None);
+    }
+    let list = executable()?.with_file_name("sni-proxies.txt");
+    Ok(list.try_exists()?.then_some(list))
+}
+
 fn startup_arguments(cli: &Cli) -> Vec<String> {
     let mut arguments = session_arguments(cli);
     arguments.extend(cli.link.iter().cloned());
@@ -969,6 +995,9 @@ fn session_arguments(cli: &Cli) -> Vec<String> {
     }
     if cli.no_librespot {
         arguments.push("--no-librespot".to_owned());
+    }
+    if cli.no_sni {
+        arguments.push("--no-sni".to_owned());
     }
     if let Some(path) = &cli.sni_list {
         // The update helper may relaunch from a different working directory.
@@ -1812,6 +1841,55 @@ fn app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_sni_is_used_for_normal_launch_and_check() {
+        let list = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("packaging/windows/sni-proxies.txt");
+        let executable = list.with_file_name("spotifast.exe");
+        for args in [vec!["spotifast"], vec!["spotifast", "--sni-check"]] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(
+                bundled_sni_list(&cli, false, || Ok(executable.clone())).unwrap(),
+                Some(list.clone())
+            );
+            assert_eq!(
+                bundled_sni_list(&cli, true, || unreachable!()).unwrap(),
+                None
+            );
+        }
+        let cli = Cli::try_parse_from(["spotifast", "--sni-ip", "192.0.2.1"]).unwrap();
+        assert_eq!(
+            bundled_sni_list(&cli, false, || unreachable!()).unwrap(),
+            None
+        );
+        let cli = Cli::try_parse_from(["spotifast", "--sni-list", "explicit.txt"]).unwrap();
+        assert_eq!(
+            bundled_sni_list(&cli, false, || unreachable!()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn direct_or_proxy_shortcut_disables_bundled_sni_across_restarts() {
+        let script = include_str!("../packaging/windows/spotifast-liquid.iss");
+        let shortcut = script
+            .lines()
+            .find(|line| line.contains("(Direct or Proxy)"))
+            .unwrap();
+        assert!(shortcut.contains(r#"Parameters: "--no-sni""#));
+        let cli = Cli::try_parse_from(["spotifast", "--no-sni"]).unwrap();
+        let relaunched = Cli::try_parse_from(
+            std::iter::once("spotifast".to_owned()).chain(session_arguments(&cli)),
+        )
+        .unwrap();
+        assert!(relaunched.no_sni);
+        assert_eq!(
+            bundled_sni_list(&relaunched, false, || unreachable!()).unwrap(),
+            None
+        );
+        assert!(Cli::try_parse_from(["spotifast", "--no-sni", "--sni-check"]).is_err());
+    }
 
     #[test]
     fn installer_preserves_existing_sni_list() {

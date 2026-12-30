@@ -1007,15 +1007,16 @@ these fields clears it. See [password storage and migration](/settings-and-files
 
 ### Experimental SNI mode
 
-Spotifast also provides an explicit, opt-in experimental SNI mode for connecting
+Spotifast Liquid provides an experimental SNI mode for connecting
 without WARP or a system VPN, equivalent to `curl --resolve <host>:443:<ip>`
 inside the Spotifast process:
 
-- **Explicit activation**: disabled by default. Activated only by passing
-  `--sni-ip <IP|host=IP>` or `--sni-list <FILE>` on the command line, or by
-  clicking **Probe & Enable SNI** under **Settings → Proxy**. Use
-  `--sni-check` with `--sni-ip` / `--sni-list` to verify candidates from the
-  command line without opening the GUI.
+- **Activation**: the Windows executable automatically uses SNI when
+  `sni-proxies.txt` is beside it. The **Direct or Proxy** shortcut created
+  by the installer passes `--no-sni` to keep the saved proxy policy.
+  Without a packaged list, you can pass `--sni-ip` or `--sni-list` on the
+  command line, or click **Probe & Enable SNI** under **Settings → Proxy**.
+  Use `--sni-check` to verify the configured candidates without opening the GUI.
 - **Exact Spotify host allowlist**: applies only to exact allowlisted Spotify
   service hostnames (`api.spotify.com`, `accounts.spotify.com`,
   `spclient.wg.spotify.com`, plus auxiliary endpoints

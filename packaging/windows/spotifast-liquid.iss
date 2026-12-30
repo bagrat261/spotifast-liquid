@@ -82,7 +82,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"
-Name: "{autoprograms}\{#AppName} (Direct or Proxy)"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#AppName} (Direct or Proxy)"; Filename: "{app}\{#AppExeName}"; Parameters: "--no-sni"; WorkingDir: "{app}"
 Name: "{autoprograms}\{#AppName} (Check SNI)"; Filename: "{app}\Check-SNI.cmd"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--sni-list ""{app}\sni-proxies.txt"""; WorkingDir: "{app}"; Tasks: desktopicon
 
