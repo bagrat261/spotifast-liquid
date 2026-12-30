@@ -39577,8 +39577,10 @@ mod tests {
                     viewport.fullscreen = Some(fullscreen);
                     viewport.minimized = Some(minimized);
                     let mut output = ctx.run_ui(input, |ui| {
-                        // Process the UI's scroll actions without starting unrelated
-                        // background timers that affect the viewport repaint delay.
+                        // Apply the inputs that affect lyric drawing without
+                        // scheduling unrelated background polling.
+                        app.sync_power(ui.ctx());
+                        app.sync_motion(ui.ctx());
                         app.apply_actions(ui.ctx());
                         app.frame_ui(ui);
                     });
