@@ -61,6 +61,8 @@
 ```bat
 spotifast.exe --sni-list "%LOCALAPPDATA%\Programs\Spotifast Liquid\sni-proxies.txt"
 ```
+Локальная Cargo-сборка тоже принимает тот же флаг. Для проверки сетевого маршрута с выключенным WARP запускай её с этим списком адресов, как установленный ярлык.
+
 Для работы без SNI (напрямую или через локальный SOCKS5/HTTP прокси) используй ярлык **Spotifast Liquid (Direct or Proxy)**, а для проверки адресов — **Spotifast Liquid (Check SNI)** (`Check-SNI.cmd`).
 
 Приложение автоматически проверит список кандидатов из `sni-proxies.txt`, отсеет геоблокированные адреса и выберет самый быстрый рабочий SNI-маршрут.
