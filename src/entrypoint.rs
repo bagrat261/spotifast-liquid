@@ -663,7 +663,7 @@ pub(crate) fn run() -> eframe::Result<()> {
         options.autostart = false;
     }
     #[cfg(feature = "demo")]
-    if cli.demo_shot.is_some() {
+    if cli.demo_shot.is_some() || (demo && cli.demo_show.as_deref() == Some("stage-preview")) {
         options = app::AppOptions {
             media_controls: false,
             restore_sign_in: false,

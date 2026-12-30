@@ -782,6 +782,8 @@ pub struct App {
     pub taskbar_hiding_supported: bool,
     #[cfg(any(test, feature = "demo"))]
     pub demo_windows_controls: bool,
+    #[cfg(any(test, feature = "demo"))]
+    pub stage_preview: bool,
     applied_dark: Option<bool>,
     /// Reveals new colours from the middle of the window outwards.
     theme_transition: fastframe_theme::Transition,
@@ -1837,6 +1839,8 @@ impl App {
             taskbar_hiding_supported: cfg!(windows),
             #[cfg(any(test, feature = "demo"))]
             demo_windows_controls: false,
+            #[cfg(any(test, feature = "demo"))]
+            stage_preview: false,
             applied_dark: None,
             theme_transition: fastframe_theme::Transition::default(),
             reveal_theme_changes: true,
@@ -16833,6 +16837,10 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        #[cfg(any(test, feature = "demo"))]
+        if self.stage_preview && crate::demo::stage_transport(self, &action) {
+            return;
+        }
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
         let held = self.soloist_recovering()
@@ -18985,6 +18993,10 @@ impl App {
 impl App {
     /// Runs background work with or without a main window.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
+        #[cfg(any(test, feature = "demo"))]
+        if self.stage_preview {
+            crate::demo::update_stage_preview(self, ctx);
+        }
         if self.autoscroll.cancel_if_unfocused(ctx) {
             self.scrolling.stop();
         }

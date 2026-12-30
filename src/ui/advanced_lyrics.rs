@@ -397,6 +397,13 @@ fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
     (card, lyrics)
 }
 
+fn preview_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(Id::unique("stage-preview")).unwrap_or(false)
+            && !data.get_temp::<bool>(Id::unique("stage-baseline")).unwrap_or(false)
+    })
+}
+
 fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     if !window_is_visible(app, ui.ctx()) {
         app.frame_pacer.idle();
@@ -407,7 +414,17 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     let prefs = app.exp_prefs.lyrics.clone();
     let (pos_ms, playing, moving) = prepare_playback_and_colors(app, ui.ctx(), true);
     let glass_enabled = super::liquid_glass::is_enabled(app);
-    if let Some(params) = stage_backdrop_params(
+    if preview_motion(ui.ctx()) && prefs.animated_background {
+        let params = FluidShaderParams {
+            colors: app.album_colors.colors(),
+            time_sec: app.album_colors.phase_sec(),
+            mode: 5.0,
+            warp: if prefs.low_power { 0.28 } else { 0.62 },
+            brightness: 0.82,
+            frost: 0.55,
+        };
+        liquid_shader::paint_fluid_backdrop(&ui.painter().with_clip_rect(rect), rect, params);
+    } else if let Some(params) = stage_backdrop_params(
         &prefs,
         glass_enabled,
         full,
@@ -483,7 +500,13 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
             if ui.available_width() > 300.0 && (app.lyrics_following || ui.available_width() > 440.0) {
                 theme::text(
                     ui,
-                    "L I Q U I D   K A R A O K E",
+                    if preview_motion(ui.ctx()) {
+                        "STAGE   B    /    F8   Compare    F9   Replay"
+                    } else if ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("stage-preview")).unwrap_or(false)) {
+                        "STAGE   A    /    F8   Compare    F9   Replay"
+                    } else {
+                        "L I Q U I D   K A R A O K E"
+                    },
                     theme::bold(11.0),
                     Color32::from_gray(220),
                 );
@@ -1714,28 +1737,37 @@ fn paint_word_synced_line(
         );
     }
 
+    let lift_words = centered && lit > 0.0 && preview_motion(ui.ctx()) && !crate::motion::reduced(ui.ctx());
     let highlight_alpha = (255.0 * lit).round() as u8;
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
         let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
         for word in row_words {
             x += word.leading_space;
-            let pos = pos2(x, y);
+            // The syllable rises and settles within its own timing interval.
+            // Keep its layout and the hit area stationary throughout the phrase.
+            let lift = if lift_words {
+                let pulse = (word.progress * std::f32::consts::PI).sin().max(0.0);
+                (font.size * 0.062).min(3.2) * pulse * pulse * lit
+            } else {
+                0.0
+            };
+            let pos = pos2(x, y - lift);
             let width = word.galley.size().x;
             painter.galley(pos, word.galley.clone(), unlit_color);
 
             if word.progress > 0.0 && highlight_alpha != 0 {
                 let fill_width = width * word.progress;
                 // Keep the soft edge inside the elapsed part of the word.
-                let feather = (0.12 * width)
-                    .min(10.0)
+                let feather = (if lift_words { 0.23 } else { 0.12 } * width)
+                    .min(if lift_words { 18.0 } else { 10.0 })
                     .min(fill_width)
                     .min(width - fill_width);
                 let solid_width = fill_width - feather;
                 let paint_band = |from, to, alpha| {
                     let clip = Rect::from_min_max(
-                        pos2(x + from, y - 2.0),
-                        pos2(x + to, y + row_h + 2.0),
+                        pos2(x + from, pos.y - 2.0),
+                        pos2(x + to, pos.y + row_h + 2.0),
                     );
                     painter.with_clip_rect(clip).galley(
                         pos,

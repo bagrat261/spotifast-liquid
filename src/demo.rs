@@ -967,6 +967,41 @@ fn demo_friends() -> Vec<crate::session_reads::FriendActivity> {
     ]
 }
 
+/// Run the synthetic transcript on a local clock, including its instrumental outro.
+pub(crate) fn update_stage_preview(app: &mut App, ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("stage-preview"), true));
+    if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
+        ctx.data_mut(|data| {
+            let old = data.get_temp_mut_or_default::<bool>(egui::Id::unique("stage-baseline"));
+            *old = !*old;
+        });
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::F9))
+        || app.now_playing().is_some_and(|now| now.playing && now.position_ms >= 93_000)
+    {
+        stage_transport(app, &Action::Seek(7_000));
+    }
+}
+
+pub(crate) fn stage_transport(app: &mut App, action: &Action) -> bool {
+    let Some(remote) = &mut app.remote else { return false };
+    let state = &mut remote.state;
+    match action {
+        Action::TogglePlay => {
+            if state.is_playing {
+                state.progress_ms = Some(state.progress_ms.unwrap_or(0)
+                    .saturating_add(remote.received_at.elapsed().as_millis() as u32));
+            }
+            state.is_playing = !state.is_playing;
+        }
+        Action::Seek(ms) => state.progress_ms = Some((*ms).min(92_999)),
+        _ => return false,
+    }
+    remote.received_at = std::time::Instant::now();
+    app.lyrics_following = true;
+    true
+}
+
 /// Applies `--demo-page` and `--demo-show`.
 /// Makes the displayed song this computer's playback, with that song's own
 /// metadata, so the player bar draws the same as without it.
@@ -1538,7 +1573,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.dialog = Some(Dialog::ThemeManager);
                 }
             }
-            "advanced-lyrics-embedded"
+            "stage-preview"
+            | "advanced-lyrics-embedded"
             | "advanced-lyrics"
             | "advanced-lyrics-fullscreen"
             | "advanced-lyrics-cinema"
@@ -1556,7 +1592,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 if surface == "lyrics-editor" {
                     app.open_lyrics_editor();
                     app.dialog = Some(Dialog::LyricsEditor);
-                } else if surface == "advanced-lyrics-embedded" {
+                } else if matches!(surface, "advanced-lyrics-embedded" | "stage-preview") {
+                    app.stage_preview = surface == "stage-preview";
+                    if app.stage_preview {
+                        app.exp_prefs.lyrics.animated_background = true;
+                        app.exp_prefs.lyrics.stage_controls =
+                            crate::experimental_prefs::StageControlsPlacement::UnderCover;
+                    }
                     app.exp_prefs.liquid_glass.enabled = true;
                     app.exp_prefs.liquid_glass.variant = crate::experimental_prefs::LiquidGlassVariant::Stage;
                     app.show_lyrics_panel = true;
@@ -1567,7 +1609,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.lyrics_fullscreen = Some(false);
                 }
                 if let Some(remote) = &mut app.remote {
-                    remote.state.progress_ms = Some(16_950);
+                    if app.stage_preview {
+                        if let Some(PlayableItem::Track(track)) = &mut remote.state.item {
+                            track.duration_ms = 93_000;
+                        }
+                        remote.received_at = std::time::Instant::now();
+                        remote.state.progress_ms = Some(7_000);
+                    } else {
+                        remote.state.progress_ms = Some(16_950);
+                    }
                     remote.state.is_playing = true;
                 }
             }
@@ -9989,6 +10039,22 @@ mod tests {
             !placed.iter().any(|(text, _)| text == "Playing from"),
             "the row hides without a context"
         );
+        app.backend.shutdown();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn stage_preview_pauses_seeks_and_replays_locally() {
+        let (ctx, mut app) = accessible_app("stage-preview");
+        apply_flags(&mut app, None, Some("stage-preview"));
+        assert!(app.stage_preview && app.exp_prefs.stage_active());
+        app.apply(Action::TogglePlay, &ctx);
+        app.apply(Action::Seek(18_100), &ctx);
+        let state = &app.remote.as_ref().unwrap().state;
+        assert!(!state.is_playing);
+        assert_eq!(state.progress_ms, Some(18_100));
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.remote.as_ref().unwrap().state.is_playing);
         app.backend.shutdown();
     }
 

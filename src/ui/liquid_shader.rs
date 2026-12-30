@@ -397,7 +397,14 @@ void main() {
     vec3 col = (u_c0 * w0 + u_c1 * w1 + u_c2 * w2 + u_c3 * w3) / wsum;
 
     // Gentle Liquid Glass caustic dispersion in glass modes (mode >= 0.5)
-    if (u_mode >= 3.5) {
+    if (u_mode >= 4.5) {
+        // Keep the brightest album colour around the artwork, away from the lyrics.
+        vec2 light = vec2(-0.56 + 0.13 * sin(t * 0.59), 0.08 + 0.19 * cos(t * 0.72));
+        vec2 delta = (p - light + 0.12 * (r - p)) * vec2(1.05, 1.35);
+        float halo = exp(-2.35 * dot(delta, delta));
+        float silk = 0.5 + 0.5 * sin(2.3 * r.x + 1.65 * r.y + t * 0.68);
+        col = col * (0.19 + 0.20 * silk + 0.67 * halo) + u_c0 * (0.16 * halo);
+    } else if (u_mode >= 3.5) {
         // Karaoke: keep a soft, drifting pool of light behind the artwork.
         vec2 d = (p + vec2(0.32, 0.03) + 0.12 * r) * vec2(1.3, 1.8);
         float glow = exp(-dot(d, d) * 2.1);
