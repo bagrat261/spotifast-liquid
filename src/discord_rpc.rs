@@ -220,6 +220,43 @@ pub fn spotify_open_url(uri: &str) -> Option<String> {
     Some(format!("https://open.spotify.com/{kind}/{id}"))
 }
 
+/// Select an external cover Discord can load, including the smaller candidate
+/// when the main cover only exists on this computer.
+pub(crate) fn select_activity_art(
+    primary: Option<&str>,
+    alternative: Option<&str>,
+) -> Option<String> {
+    primary
+        .and_then(activity_art_url)
+        .or_else(|| alternative.and_then(activity_art_url))
+}
+
+fn activity_art_url(raw: &str) -> Option<String> {
+    if let Some(image_id) = raw.strip_prefix("spotify:image:")
+        && image_id.len() == 40
+        && image_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Some(format!(
+            "https://i.scdn.co/image/{}",
+            image_id.to_ascii_lowercase()
+        ));
+    }
+    if !raw.starts_with("https://") || raw.len() > MAX_ART_URL_LEN {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    let domain = url.domain()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || !domain.contains('.')
+        || domain.ends_with(".localhost")
+        || domain.ends_with(".local")
+    {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
 /// Builds the JSON body for a Discord `SET_ACTIVITY` command.
 ///
 /// Clears presence (`"activity": null`) when disabled, stopped, or paused with
@@ -277,10 +314,7 @@ pub fn build_set_activity_payload(
     }
 
     let mut assets = serde_json::Map::new();
-    if let Some(url) = track.art_url.as_deref()
-        && url.starts_with("https://")
-        && url.len() <= MAX_ART_URL_LEN
-    {
+    if let Some(url) = track.art_url.as_deref().and_then(activity_art_url) {
         assets.insert("large_image".to_owned(), json!(url));
     }
     let album_text = sanitize_field(&track.album_name, MAX_FIELD_CHARS);
@@ -1433,6 +1467,30 @@ mod tests {
             &next_seeked,
             t0 + Duration::from_millis(1_000)
         ));
+    }
+
+    #[test]
+    fn discord_uses_a_public_alternate_if_the_primary_cover_is_unusable() {
+        let fallback = "https://i.scdn.co/image/small-cover";
+        let too_long = format!("https://i.scdn.co/image/{}", "x".repeat(MAX_ART_URL_LEN));
+        for primary in [
+            "file:///C:/music/cover.jpg",
+            "https://user:password@example.com/cover.jpg",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                select_activity_art(Some(primary), Some(fallback)).as_deref(),
+                Some(fallback)
+            );
+        }
+        let image = "ab".repeat(20);
+        let mut track = sample_track(true);
+        track.art_url = select_activity_art(Some(&format!("spotify:image:{image}")), Some(fallback));
+        let payload = build_set_activity_payload(42, 3, Some(&track), &DiscordRpcPrefs::default(), 0);
+        assert_eq!(
+            payload["args"]["activity"]["assets"]["large_image"],
+            format!("https://i.scdn.co/image/{image}")
+        );
     }
 
     #[test]

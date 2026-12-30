@@ -6385,7 +6385,10 @@ impl App {
                 title: now.title,
                 artists_label: now.subtitle,
                 album_name: now.album_name,
-                art_url: now.art_url.or(now.art_small),
+                art_url: crate::discord_rpc::select_activity_art(
+                    now.art_url.as_deref(),
+                    now.art_small.as_deref(),
+                ),
                 position_ms: now.position_ms,
                 duration_ms: now.duration_ms,
                 playing: now.playing,
