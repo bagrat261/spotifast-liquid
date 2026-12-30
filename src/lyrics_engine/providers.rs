@@ -51,6 +51,9 @@ const MAX_NETEASE_SEARCH_REQUESTS: usize = 2;
 /// Hard cap on NetEase lyric detail fetches per track lookup.
 const MAX_NETEASE_LYRIC_FETCHES: usize = 2;
 /// Hard upper bound on a single third-party HTTP response body (512 KiB).
+#[path = "unison.rs"]
+mod unison;
+
 const MAX_PROVIDER_BODY_BYTES: usize = 512 * 1024;
 /// Maximum number of validated HTTPS redirects followed per provider request.
 const MAX_PROVIDER_REDIRECTS: usize = 3;
@@ -76,6 +79,7 @@ pub enum LyricsProviderKind {
     SpotifySession,
     Lrclib,
     Netease,
+    Unison,
     CustomLrclib,
 }
 
@@ -87,6 +91,7 @@ impl LyricsProviderKind {
             Self::SpotifySession => "Spotify Session",
             Self::Lrclib => "LRCLIB (lrclib.net)",
             Self::Netease => "NetEase Cloud Music",
+            Self::Unison => "Unison",
             Self::CustomLrclib => "Custom LRCLIB Server",
         }
     }
@@ -98,6 +103,7 @@ impl LyricsProviderKind {
             Self::SpotifySession => "Spotify (Authorized Session)",
             Self::Lrclib => "LRCLIB Community Database (lrclib.net)",
             Self::Netease => "NetEase Cloud Music (Public Lyrics API)",
+            Self::Unison => "Unison Community Lyrics",
             Self::CustomLrclib => "User-Configured LRCLIB Endpoint",
         }
     }
@@ -109,6 +115,7 @@ impl LyricsProviderKind {
             Self::SpotifySession => LyricsSource::SpotifySession,
             Self::Lrclib => LyricsSource::Lrclib,
             Self::Netease => LyricsSource::Netease,
+            Self::Unison => LyricsSource::Unison,
             Self::CustomLrclib => LyricsSource::CustomLrclib,
         }
     }
@@ -130,6 +137,7 @@ impl LyricsProviderKind {
             Self::SpotifySession,
             Self::Lrclib,
             Self::Netease,
+            Self::Unison,
             Self::CustomLrclib,
         ]
     }
@@ -163,7 +171,7 @@ impl Default for LyricsProviderConfig {
     fn default() -> Self {
         Self {
             auto_fetch_on_track_start: true,
-            provider_order: LyricsProviderKind::default_priority(),
+            provider_order: LyricsProviderKind::all_known().to_vec(),
             enabled_providers: LyricsProviderKind::default_priority(),
             prefer_authentic_word_sync: true,
             duration_tolerance_secs: STRICT_MAX_DURATION_TOLERANCE_SECS,
@@ -504,6 +512,7 @@ pub fn parse_spotify_rich_lyrics(json: &serde_json::Value) -> Option<SyncedLyric
         source: LyricsSource::SpotifySession,
         offset_ms: 0,
         language: None,
+        unison_credit: None,
     };
     doc.recompute_interludes();
     doc.annotate_language();
@@ -532,14 +541,35 @@ pub struct LrclibRecord {
     #[serde(default)]
     pub instrumental: bool,
     #[serde(default)]
+    pub has_word_sync: Option<bool>,
+    #[serde(default)]
     pub synced_lyrics: Option<String>,
     #[serde(default)]
     pub plain_lyrics: Option<String>,
+    #[serde(default)]
+    pub lyricsfile: Option<String>,
 }
 
 impl LrclibRecord {
-    /// Converts an LRCLIB record into rich `SyncedLyrics` preserving authentic Enhanced LRC
-    /// `<mm:ss.xx>` word timestamps when present, and NEVER fabricating word timing otherwise.
+    fn duration_ms(&self) -> Option<u32> {
+        self.duration
+            .filter(|d| d.is_finite() && *d > 0.0 && (*d * 1000.0) <= f64::from(u32::MAX))
+            .map(|d| (d * 1000.0).round() as u32)
+    }
+
+    fn parsed_lyricsfile(&self, source: LyricsSource) -> Option<SyncedLyrics> {
+        let raw = self.lyricsfile.as_deref()?;
+        if raw.trim().is_empty() {
+            return None;
+        }
+        super::lyricsfile::parse_lyricsfile_with_duration(raw, source, self.duration_ms())
+    }
+
+    /// Converts an LRCLIB record into rich `SyncedLyrics`, preferring a valid Lyricsfile
+    /// YAML document when it provides strictly higher timing precision (or when legacy
+    /// fields are absent), preserving authentic Enhanced LRC `<mm:ss.xx>` word timestamps,
+    /// and cleanly falling back to `syncedLyrics` / `plainLyrics` on empty or invalid YAML.
+    /// NEVER fabricates word timing or trusts `hasWordSync: true` without real parsed words.
     pub fn to_synced_lyrics(&self, source: LyricsSource) -> Option<SyncedLyrics> {
         if self.instrumental {
             return Some(SyncedLyrics {
@@ -550,18 +580,60 @@ impl LrclibRecord {
                 source,
                 offset_ms: 0,
                 language: None,
+                unison_credit: None,
             });
         }
-        if let Some(synced) = self.synced_lyrics.as_deref()
-            && !synced.trim().is_empty()
-            && let Some(mut parsed) = parse_lrc_or_elrc(synced, source)
-        {
-            if is_instrumental_lyrics(&parsed) {
-                parsed.instrumental = true;
+
+        let lrc_doc = self
+            .synced_lyrics
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| parse_lrc_or_elrc(s, source));
+        let lf_doc = self.parsed_lyricsfile(source);
+
+        if let Some(mut lf) = lf_doc {
+            if lf.instrumental {
+                if lrc_doc.is_none()
+                    && !self
+                        .plain_lyrics
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+                {
+                    return Some(lf);
+                }
+            } else if let Some(mut lrc) = lrc_doc {
+                if lf.precision > lrc.precision {
+                    if is_instrumental_lyrics(&lf) {
+                        lf.instrumental = true;
+                    }
+                    lf.annotate_language();
+                    return Some(lf);
+                }
+                if is_instrumental_lyrics(&lrc) {
+                    lrc.instrumental = true;
+                }
+                lrc.annotate_language();
+                return Some(lrc);
+            } else if lf.precision > TimingPrecision::Plain
+                || !self
+                    .plain_lyrics
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+            {
+                if is_instrumental_lyrics(&lf) {
+                    lf.instrumental = true;
+                }
+                lf.annotate_language();
+                return Some(lf);
             }
-            parsed.annotate_language();
-            return Some(parsed);
+        } else if let Some(mut lrc) = lrc_doc {
+            if is_instrumental_lyrics(&lrc) {
+                lrc.instrumental = true;
+            }
+            lrc.annotate_language();
+            return Some(lrc);
         }
+
         if let Some(plain) = self.plain_lyrics.as_deref()
             && !plain.trim().is_empty()
         {
@@ -1449,25 +1521,42 @@ pub fn score_candidate_match(
     )?;
 
     // Prefer authentic word/syllable sync > line sync > instrumental > plain text
+    // (never trust `hasWordSync: true` blindly without parsed Lyricsfile word timings).
+    let mut best_bonus: Option<i32> = None;
     if let Some(synced) = record.synced_lyrics.as_deref()
         && !synced.trim().is_empty()
     {
-        if synced.contains('<') && synced.contains('>') {
-            score += 60;
+        best_bonus = Some(if synced.contains('<') && synced.contains('>') {
+            60
         } else {
-            score += 35;
-        }
-    } else if record.instrumental {
-        score += 20;
-    } else if record
+            35
+        });
+    }
+    if best_bonus.is_none_or(|b| b < 60)
+        && let Some(lf) = record.parsed_lyricsfile(LyricsSource::Lrclib)
+    {
+        let lf_bonus = if lf.instrumental {
+            20
+        } else {
+            match lf.precision {
+                TimingPrecision::Syllable | TimingPrecision::Word => 60,
+                TimingPrecision::Line => 35,
+                TimingPrecision::Plain => 10,
+            }
+        };
+        best_bonus = Some(best_bonus.map_or(lf_bonus, |b| b.max(lf_bonus)));
+    }
+    if record.instrumental {
+        best_bonus = Some(best_bonus.map_or(20, |b| b.max(20)));
+    }
+    if record
         .plain_lyrics
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
     {
-        score += 10;
-    } else {
-        return None;
+        best_bonus = Some(best_bonus.map_or(10, |b| b.max(10)));
     }
+    score += best_bonus?;
 
     Some((score, duration_delta_ms))
 }
@@ -1865,7 +1954,7 @@ pub async fn fetch_lrclib_rich(
     let primary_str = if primary.is_empty() { artist } else { primary.as_str() };
     let album = query.album.trim();
     let base = api_base.trim_end_matches('/');
-    if lrclib_cooldown_active(base) {
+    if endpoint_cooldown_active(base) {
         return Err("LRCLIB rate-limited; honoring Retry-After cooldown".into());
     }
     let duration_secs = ((f64::from(query.duration_ms)) / 1000.0).round() as u32;
@@ -2396,6 +2485,7 @@ fn parse_netease_lyric_response(
             source: LyricsSource::Netease,
             offset_ms: 0,
             language: None,
+            unison_credit: None,
         });
     }
     // Priority 1: Authentic YRC word/syllable-synced karaoke
@@ -2480,35 +2570,35 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> RetryAfterPolicy {
     }
 }
 
-fn lrclib_cooldown_store() -> &'static Mutex<HashMap<[u8; 32], Instant>> {
+fn endpoint_cooldown_store() -> &'static Mutex<HashMap<[u8; 32], Instant>> {
     static STORE: OnceLock<Mutex<HashMap<[u8; 32], Instant>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn lrclib_endpoint_hash(api_base: &str) -> [u8; 32] {
+fn endpoint_cooldown_key(api_base: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(api_base.trim().trim_end_matches('/').as_bytes());
     hasher.finalize().into()
 }
 
-fn lrclib_cooldown_active(api_base: &str) -> bool {
-    let key = lrclib_endpoint_hash(api_base);
+fn endpoint_cooldown_active(api_base: &str) -> bool {
+    let key = endpoint_cooldown_key(api_base);
     let now = Instant::now();
-    let mut guard = lrclib_cooldown_store()
+    let mut guard = endpoint_cooldown_store()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     guard.retain(|_, until| *until > now);
     guard.get(&key).is_some_and(|until| *until > now)
 }
 
-fn record_lrclib_cooldown(api_base: &str, duration: Duration) {
+fn record_endpoint_cooldown(api_base: &str, duration: Duration) {
     if duration.is_zero() {
         return;
     }
-    let key = lrclib_endpoint_hash(api_base);
+    let key = endpoint_cooldown_key(api_base);
     let now = Instant::now();
     let until = now + duration;
-    let mut guard = lrclib_cooldown_store()
+    let mut guard = endpoint_cooldown_store()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     guard.retain(|_, existing| *existing > now);
@@ -2537,7 +2627,7 @@ async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
     url: &str,
     params: &[(&str, &str)],
 ) -> Result<Option<T>, LrclibHttpError> {
-    if lrclib_cooldown_active(api_base) {
+    if endpoint_cooldown_active(api_base) {
         return Err(LrclibHttpError::RateLimited(
             "LRCLIB rate-limited; honoring Retry-After cooldown".into(),
         ));
@@ -2563,7 +2653,7 @@ async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
                         continue;
                     }
                     RetryAfterPolicy::TooLong(cooldown) => {
-                        record_lrclib_cooldown(api_base, cooldown);
+                        record_endpoint_cooldown(api_base, cooldown);
                         return Err(LrclibHttpError::RateLimited(format!(
                             "LRCLIB rate-limited ({status}); honoring Retry-After without early retry"
                         )));
@@ -2572,19 +2662,19 @@ async fn lrclib_get_json<T: serde::de::DeserializeOwned>(
             } else {
                 match policy {
                     RetryAfterPolicy::TooLong(cooldown) => {
-                        record_lrclib_cooldown(api_base, cooldown);
+                        record_endpoint_cooldown(api_base, cooldown);
                         return Err(LrclibHttpError::RateLimited(format!(
                             "LRCLIB rate-limited ({status}); honoring Retry-After after retry"
                         )));
                     }
                     RetryAfterPolicy::Wait(d) if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                        record_lrclib_cooldown(api_base, d.max(Duration::from_secs(1)));
+                        record_endpoint_cooldown(api_base, d.max(Duration::from_secs(1)));
                         return Err(LrclibHttpError::RateLimited(format!(
                             "LRCLIB rate-limited ({status}) after retry"
                         )));
                     }
                     RetryAfterPolicy::Absent if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                        record_lrclib_cooldown(api_base, Duration::from_secs(5));
+                        record_endpoint_cooldown(api_base, Duration::from_secs(5));
                         return Err(LrclibHttpError::RateLimited(format!(
                             "LRCLIB rate-limited ({status}) after retry"
                         )));
@@ -2644,7 +2734,9 @@ fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Pa
     sanitized.sanitize();
 
     let mut hasher = Sha256::new();
-    hasher.update(b"spotifast-lyrics-cfg-v1\0");
+    // Bumped from v1 -> v2 when LRCLIB Lyricsfile YAML word-timing parsing was added
+    // so stale line-synced/negative cache entries re-evaluate without deleting user overrides.
+    hasher.update(b"spotifast-lyrics-cfg-v2\0");
 
     // Ordered enabled non-UserEdits providers (exact priority order matters!).
     hasher.update(b"order:");
@@ -2658,6 +2750,7 @@ fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Pa
             LyricsProviderKind::SpotifySession => b"s",
             LyricsProviderKind::Lrclib => b"l",
             LyricsProviderKind::Netease => b"n",
+            LyricsProviderKind::Unison => b"unison",
             LyricsProviderKind::CustomLrclib => b"c",
         };
         hasher.update(tag);
@@ -2816,6 +2909,7 @@ fn is_third_party_http_provider(provider: LyricsProviderKind) -> bool {
         provider,
         LyricsProviderKind::Lrclib
             | LyricsProviderKind::Netease
+            | LyricsProviderKind::Unison
             | LyricsProviderKind::CustomLrclib
     )
 }
@@ -2831,6 +2925,7 @@ fn preferred_lyrics_cache_key(base_key: &str, provider: LyricsProviderKind) -> S
         LyricsProviderKind::SpotifySession => "s",
         LyricsProviderKind::Lrclib => "l",
         LyricsProviderKind::Netease => "n",
+        LyricsProviderKind::Unison => "unison",
         LyricsProviderKind::CustomLrclib => "c",
     };
     format!("{base_key}|pref:{tag}")
@@ -2845,6 +2940,7 @@ fn strict_source_to_provider(source: LyricsSource) -> Option<LyricsProviderKind>
         LyricsSource::SpotifySession => Some(LyricsProviderKind::SpotifySession),
         LyricsSource::Lrclib => Some(LyricsProviderKind::Lrclib),
         LyricsSource::Netease => Some(LyricsProviderKind::Netease),
+        LyricsSource::Unison => Some(LyricsProviderKind::Unison),
         LyricsSource::CustomLrclib => Some(LyricsProviderKind::CustomLrclib),
         LyricsSource::Unknown | LyricsSource::SyntheticDemo => None,
     }
@@ -2992,11 +3088,22 @@ async fn run_third_party_http_provider(
                 },
             }
         }
-        LyricsProviderKind::Netease => {
-            let api = netease_base_override
-                .as_deref()
-                .unwrap_or(DEFAULT_NETEASE_API);
-            match fetch_netease_rich(&client, api, &query, tolerance_secs).await {
+        LyricsProviderKind::Netease | LyricsProviderKind::Unison => {
+            let (name, result) = if provider == LyricsProviderKind::Unison {
+                (
+                    "Unison",
+                    unison::fetch(&client, unison::ENDPOINT, &query, tolerance_secs).await,
+                )
+            } else {
+                let api = netease_base_override
+                    .as_deref()
+                    .unwrap_or(DEFAULT_NETEASE_API);
+                (
+                    "NetEase",
+                    fetch_netease_rich(&client, api, &query, tolerance_secs).await,
+                )
+            };
+            match result {
                 Ok(Some((lyrics, score, delta))) => RemoteProviderTaskResult {
                     provider,
                     attempt: ProviderAttempt {
@@ -3009,7 +3116,7 @@ async fn run_third_party_http_provider(
                         latency_ms: t0.elapsed().as_millis() as u32,
                         match_score: Some(score),
                         duration_delta_ms: delta,
-                        note: Some(format!("NetEase match score {score}")),
+                        note: Some(format!("{name} match score {score}")),
                     },
                     found: Some((lyrics, score, delta)),
                     transient_error: None,
@@ -3876,6 +3983,7 @@ where
             }
             LyricsProviderKind::Lrclib
             | LyricsProviderKind::Netease
+            | LyricsProviderKind::Unison
             | LyricsProviderKind::CustomLrclib => {
                 if provider == LyricsProviderKind::Netease
                     && matches!(netease_base_override.as_deref(), Some(""))
@@ -4196,6 +4304,7 @@ fn source_to_provider(source: LyricsSource) -> LyricsProviderKind {
         LyricsSource::SpotifySession => LyricsProviderKind::SpotifySession,
         LyricsSource::Lrclib => LyricsProviderKind::Lrclib,
         LyricsSource::Netease => LyricsProviderKind::Netease,
+        LyricsSource::Unison => LyricsProviderKind::Unison,
         LyricsSource::CustomLrclib => LyricsProviderKind::CustomLrclib,
         LyricsSource::Unknown | LyricsSource::SyntheticDemo => LyricsProviderKind::LocalFiles,
     }

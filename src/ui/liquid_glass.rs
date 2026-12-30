@@ -14,6 +14,7 @@ use egui::{
 
 use crate::app::App;
 use crate::experimental_prefs::{ALLOWED_FPS_CAPS, LiquidGlassVariant};
+use crate::i18n::gettext;
 use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::advanced_lyrics::window_is_visible;
@@ -786,7 +787,14 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 for (idx, provider) in order_snapshot.into_iter().enumerate() {
                     let mut on = app.exp_prefs.lyrics.providers.is_enabled(provider);
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut on, provider.label()).changed() {
+                        let mut control = ui.checkbox(&mut on, provider.label());
+                        if provider == crate::lyrics_engine::LyricsProviderKind::Unison {
+                            control = control.on_hover_text(gettext(
+                                app.locale,
+                                "Sends the track title, artist, album and duration to Unison.",
+                            ));
+                        }
+                        if control.changed() {
                             app.exp_prefs.lyrics.providers.set_enabled(provider, on);
                             changed = true;
                         }

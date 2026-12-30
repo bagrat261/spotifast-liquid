@@ -79,6 +79,7 @@ impl LyricsEditorSession {
             source: LyricsSource::UserImport,
             offset_ms: 0,
             language: None,
+            unison_credit: None,
         });
         Self {
             track_uri,

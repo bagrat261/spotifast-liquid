@@ -113,6 +113,7 @@ pub fn parse_plain(raw: &str, source: LyricsSource) -> SyncedLyrics {
         source,
         offset_ms: 0,
         language: None,
+        unison_credit: None,
     }
 }
 
@@ -231,6 +232,7 @@ pub fn parse_lrc_or_elrc(raw: &str, source: LyricsSource) -> Option<SyncedLyrics
                 source,
                 offset_ms: file_offset_ms,
                 language: None,
+                unison_credit: None,
             });
         }
         return None;
@@ -259,6 +261,7 @@ pub fn parse_lrc_or_elrc(raw: &str, source: LyricsSource) -> Option<SyncedLyrics
         source,
         offset_ms: file_offset_ms,
         language: None,
+        unison_credit: None,
     })
 }
 
@@ -536,6 +539,7 @@ pub fn parse_ttml(raw: &str, source: LyricsSource) -> Option<SyncedLyrics> {
         source,
         offset_ms: 0,
         language: None,
+        unison_credit: None,
     })
 }
 
@@ -1460,6 +1464,7 @@ pub fn parse_yrc(raw: &str, source: LyricsSource) -> Option<SyncedLyrics> {
                 source,
                 offset_ms: 0,
                 language: None,
+                unison_credit: None,
             });
         }
         return None;
@@ -1489,6 +1494,7 @@ pub fn parse_yrc(raw: &str, source: LyricsSource) -> Option<SyncedLyrics> {
         source,
         offset_ms: 0,
         language: None,
+        unison_credit: None,
     })
 }
 
@@ -1550,6 +1556,7 @@ pub fn parse_netease_lrc(
                 source: LyricsSource::Netease,
                 offset_ms: parsed.offset_ms,
                 language: None,
+                unison_credit: None,
             });
         }
         return None;

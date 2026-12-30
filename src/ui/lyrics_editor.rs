@@ -102,6 +102,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    super::advanced_lyrics::show_unison_credit(ui, &session.working);
+
     let prec_label = match session.working.precision {
         TimingPrecision::Syllable => "Syllable-synced",
         TimingPrecision::Word => "Word-synced",

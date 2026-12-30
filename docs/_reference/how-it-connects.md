@@ -321,8 +321,11 @@ song whose audio does not arrive is skipped as before.
   the track's artist, title, album, and length to
   [lrclib.net](https://lrclib.net) and (as an optional token-free word/line
   sync source) to NetEase Cloud Music's public lyrics API (`music.163.com`),
-  strictly without Spotify credentials, cookies, or OAuth tokens. It also checks
-  api.github.com once a day for updates. You can turn off automatic checks in
+  strictly without Spotify credentials, cookies, or OAuth tokens. If enabled
+  in Liquid Karaoke’s provider settings, [Unison](https://unison.betterlyrics.org) receives
+  the same track metadata through the same unauthenticated client. Spotifast
+  accepts its word-timed TTML and links to the source and the submitter beside
+  the lyrics. The application also checks api.github.com once a day for updates. You can turn off automatic checks in
   Settings, or request one there at any time. On macOS, **Check for Updates**
   is also in the application menu. On a connection the system reports as
   metered (Windows), the daily check, automatic downloads, and the large cover
@@ -951,7 +954,7 @@ The mode selects the protocol. Host and port are separate fields.
 These settings apply to Spotifast's requests. The external browser used
 for Spotify approval keeps its own network and proxy settings.
 
-The Web API, artwork, third-party lyrics (LRCLIB and NetEase Cloud Music), update checks and downloads,
+The Web API, artwork, third-party lyrics (LRCLIB, NetEase Cloud Music, and Unison), update checks and downloads,
 and MilkDrop preset downloads follow that mode. Update downloads retain their
 release-host redirect restrictions and checksum verification. Local receivers on
 the LAN are never routed through this proxy.
@@ -1019,7 +1022,7 @@ inside the Spotifast process:
   `api-partner.spotify.com`, `apresolve.spotify.com`, `login5.spotify.com`,
   and `clienttoken.spotify.com` when explicitly requested or verified). Wildcards,
   non-443 ports, and non-Spotify hostnames are rejected. All non-Spotify traffic
-  (artwork CDNs, LRCLIB, NetEase Cloud Music, GitHub updates, MilkDrop presets, LAN receivers) stays
+  (artwork CDNs, LRCLIB, NetEase Cloud Music, Unison, GitHub updates, MilkDrop presets, LAN receivers) stays
   direct.
 - **Standard TLS verification & token-free probes**: candidate IPs are probed
   automatically with credential-free `HEAD` requests over standard `rustls` TLS

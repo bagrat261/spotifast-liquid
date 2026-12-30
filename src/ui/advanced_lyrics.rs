@@ -918,12 +918,27 @@ fn next_lyrics_alternative(
     let short = match next_provider {
         crate::lyrics_engine::LyricsProviderKind::Lrclib => "LRCLIB",
         crate::lyrics_engine::LyricsProviderKind::Netease => "NetEase",
+        crate::lyrics_engine::LyricsProviderKind::Unison => "Unison",
         crate::lyrics_engine::LyricsProviderKind::CustomLrclib => "Custom",
         crate::lyrics_engine::LyricsProviderKind::SpotifySession => "Spotify",
         crate::lyrics_engine::LyricsProviderKind::LocalFiles => "Local",
         crate::lyrics_engine::LyricsProviderKind::UserEdits => "Edited",
     };
     Some((next_provider, short))
+}
+
+pub(super) fn show_unison_credit(ui: &mut egui::Ui, lyrics: &SyncedLyrics) {
+    let Some(credit) = &lyrics.unison_credit else {
+        return;
+    };
+    let Some((song, curator)) = credit.links() else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.hyperlink_to("Lyrics from Unison", song);
+        ui.label("·");
+        ui.hyperlink_to(&credit.curator_name, curator);
+    });
 }
 
 fn lyrics_attribution_badge(app: &App) -> Option<String> {
@@ -943,6 +958,7 @@ fn lyrics_attribution_badge(app: &App) -> Option<String> {
             LyricsSource::SpotifySession => "Spotify",
             LyricsSource::Lrclib => "LRCLIB",
             LyricsSource::Netease => "NetEase",
+            LyricsSource::Unison => "Unison",
             LyricsSource::CustomLrclib => "Custom LRCLIB",
             LyricsSource::UserImport => "User Import",
             LyricsSource::LocalSidecarFile => "Local File",
@@ -1296,6 +1312,8 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
         }
         Loadable::Loaded(Some(l)) => l,
     };
+
+    show_unison_credit(ui, &lyrics);
 
     let prefs = app.exp_prefs.lyrics.clone();
     let offset_ms = app.total_lyrics_offset_ms();

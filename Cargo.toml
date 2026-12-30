@@ -227,6 +227,10 @@ hmac = "0.12"
 pbkdf2 = "0.12"
 aes = "0.8"
 ctr = "0.9"
+# Parses LRCLIB Lyricsfile YAML documents safely (#![forbid(unsafe_code)],
+# strict resource budgets, duplicate keys/tags/aliases rejected). Deserialize
+# only leaves out comments, serializer, and filesystem includes.
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 
 [target.'cfg(unix)'.dependencies]
 # Tells a Soloist that has fully exited from one still dying (`soloist/mod.rs`).

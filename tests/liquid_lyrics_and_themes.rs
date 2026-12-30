@@ -799,6 +799,8 @@ fn synthetic_record(title: &str, artist: &str, duration_s: f64) -> LrclibRecord 
         instrumental: false,
         synced_lyrics: Some("[00:05.00]Synthetic line one\n[00:10.00]Synthetic line two".into()),
         plain_lyrics: None,
+        has_word_sync: None,
+        lyricsfile: None,
     }
 }
 

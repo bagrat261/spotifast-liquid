@@ -4489,3 +4489,6 @@ msgstr "По строкам"
 
 msgid "Plain text"
 msgstr "Без синхронизации"
+
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Отправляет название трека, исполнителя, альбом и длительность в Unison."

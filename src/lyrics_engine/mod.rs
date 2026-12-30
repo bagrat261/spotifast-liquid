@@ -14,6 +14,7 @@
 pub mod cache;
 pub mod editor;
 mod jp_kanji;
+pub mod lyricsfile;
 pub mod parsers;
 pub mod providers;
 pub mod romanize;
@@ -30,6 +31,7 @@ pub use cache::{
 pub use editor::{
     LyricsEditorSession, LyricsExportFormat, export_lyrics, format_lrc_clock, format_ttml_clock,
 };
+pub use lyricsfile::{MAX_LYRICSFILE_BYTES, parse_lyricsfile, parse_lyricsfile_with_duration};
 pub use parsers::{
     LyricsFormatHint, is_technical_metadata_line, parse_auto, parse_clock_timestamp,
     parse_lrc_or_elrc, parse_netease_lrc, parse_plain, parse_ttml, parse_yrc,
@@ -80,6 +82,7 @@ pub enum LyricsSource {
     SpotifySession,
     Lrclib,
     Netease,
+    Unison,
     CustomLrclib,
     LocalAudioTag,
     LocalSidecarFile,
@@ -207,6 +210,33 @@ impl LyricLine {
     }
 }
 
+/// Credit for community timing supplied by Unison, retained with cached lyrics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnisonCredit {
+    pub(crate) video_id: String,
+    pub(crate) curator_id: String,
+    pub(crate) curator_name: String,
+}
+
+impl UnisonCredit {
+    pub(crate) fn links(&self) -> Option<(String, String)> {
+        if self.video_id.len() != 11
+            || !self
+                .video_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || self.curator_id.len() != 64
+            || !self.curator_id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        Some((
+            format!("https://unison.betterlyrics.org/song/{}", self.video_id),
+            format!("https://unison.betterlyrics.org/curator/{}", self.curator_id),
+        ))
+    }
+}
+
 /// Full universal synchronized lyrics document.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncedLyrics {
@@ -222,6 +252,8 @@ pub struct SyncedLyrics {
     pub offset_ms: i32,
     #[serde(default)]
     pub language: Option<ScriptKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unison_credit: Option<UnisonCredit>,
 }
 
 impl SyncedLyrics {
@@ -239,6 +271,7 @@ impl SyncedLyrics {
                 source,
                 offset_ms: 0,
                 language: None,
+                unison_credit: None,
             };
         }
         if !basic.synced {
@@ -260,6 +293,7 @@ impl SyncedLyrics {
                 source,
                 offset_ms: 0,
                 language: None,
+                unison_credit: None,
             };
             out.annotate_language();
             return out;
@@ -397,6 +431,7 @@ impl SyncedLyrics {
             source,
             offset_ms: 0,
             language: None,
+            unison_credit: None,
         };
         out.annotate_language();
         out

@@ -585,6 +585,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
+    if let Loadable::Loaded(Some(rich)) = &app.synced_lyrics {
+        super::advanced_lyrics::show_unison_credit(ui, rich);
+    }
     let total_offset_ms = classic_total_offset_ms(app);
     let effective_pos = effective_lyric_position_ms(now.position_ms, total_offset_ms);
     let active = lyrics.active_line(effective_pos);
@@ -1421,6 +1424,9 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
+    if let Loadable::Loaded(Some(rich)) = &app.synced_lyrics {
+        super::advanced_lyrics::show_unison_credit(ui, rich);
+    }
     let total_offset_ms = classic_total_offset_ms(app);
     let effective_pos = effective_lyric_position_ms(now.position_ms, total_offset_ms);
     let active = lyrics.active_line(effective_pos);
