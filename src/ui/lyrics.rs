@@ -165,7 +165,7 @@ fn drawn_from(grown: f32) -> (f32, f32) {
 
 /// `galley` drawn `scale` times as large, from the letters it already has
 /// in the font atlas.
-fn scaled(galley: std::sync::Arc<egui::Galley>, scale: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn scaled(galley: std::sync::Arc<egui::Galley>, scale: f32) -> std::sync::Arc<egui::Galley> {
     if scale == 1.0 {
         return galley;
     }

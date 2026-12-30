@@ -1559,6 +1559,12 @@ fn paint_lyric_line(
         )
     };
     let effective_alpha = egui::lerp(quiet_alpha..=1.0, lit);
+    let depth = if flow && visible && !prefs.low_power && !crate::motion::reduced(ui.ctx()) {
+        (distance.saturating_sub(1) as f32 * 0.32 * prefs.inactive_soft_blur)
+            .min(1.0) * (1.0 - lit)
+    } else {
+        0.0
+    };
 
     let is_bg = line.role == VocalRole::Background;
     // Keep font size quantized cleanly (background lines 0.76x, lead lines 1.0x)
@@ -1607,6 +1613,8 @@ fn paint_lyric_line(
                     right_aligned,
                     stage,
                     flow,
+                    depth,
+                    prefs.low_power,
                 )
             } else if show_furi {
                 paint_furigana_line(
@@ -1629,6 +1637,7 @@ fn paint_lyric_line(
                     avail_w,
                     right_aligned,
                     stage,
+                    depth,
                 )
             };
 
@@ -1685,6 +1694,8 @@ fn paint_word_synced_line(
     right_aligned: bool,
     centered: bool,
     flow: bool,
+    depth: f32,
+    low_power: bool,
 ) -> egui::Response {
     let unlit_color = Color32::from_white_alpha((base_alpha * 0.65 * 255.0).round() as u8);
     let space_w = ui
@@ -1698,6 +1709,7 @@ fn paint_word_synced_line(
         galley: std::sync::Arc<egui::Galley>,
         progress: f32,
         leading_space: f32,
+        duration_ms: u32,
     }
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
@@ -1725,6 +1737,7 @@ fn paint_word_synced_line(
             galley,
             progress,
             leading_space,
+            duration_ms: word.end_ms.map_or(0, |end| end.saturating_sub(word.start_ms)),
         });
         row.1 += leading_space + size.x;
         row.2 = row.2.max(size.y);
@@ -1750,37 +1763,56 @@ fn paint_word_synced_line(
     let highlight_alpha = (255.0 * lit).round() as u8;
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
+        if y + row_h + 6.0 < painter.clip_rect().top() || y - 6.0 > painter.clip_rect().bottom() {
+            y += row_h + row_gap;
+            continue;
+        }
         let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
-        for word in row_words {
+        let mut words = row_words.into_iter().peekable();
+        let mut first = true;
+        while let Some(word) = words.next() {
             x += word.leading_space;
-            // The syllable rises and settles within its own timing interval.
-            // Keep its layout and the hit area stationary throughout the phrase.
-            let lift = if lift_words {
-                let pulse = (word.progress * std::f32::consts::PI).sin().max(0.0);
-                (font.size * 0.062).min(3.2) * pulse * pulse * lit
+            let advance = word.galley.size().x;
+            let pulse = if lift_words {
+                word_pulse(word.progress, word.duration_ms) * lit
             } else {
                 0.0
             };
-            let pos = pos2(x, y - lift);
-            let width = word.galley.size().x;
-            painter.galley(pos, word.galley.clone(), unlit_color);
+            // Scale around the original centre, keeping the measured row and seek target fixed.
+            let left_room = if first { x - rect.left() } else { word.leading_space };
+            first = false;
+            let right_room = words.peek().map_or(rect.right() - x - advance, |next| next.leading_space);
+            let room = left_room.min(right_room);
+            let growth = if pulse > 0.0 && !low_power && room > 0.0 {
+                (advance * 0.055).min(room * 0.78).min(6.0) * pulse
+            } else {
+                0.0
+            };
+            let galley = super::lyrics::scaled(word.galley, 1.0 + growth / advance.max(1.0));
+            let width = galley.size().x;
+            let lift = (font.size * 0.078).min(4.2) * pulse;
+            let pos = pos2(x - (width - advance) * 0.5, y - lift - (galley.size().y - row_h) * 0.5);
+            if pulse > 0.0 && !low_power {
+                soft_copies(painter, pos, &galley, 1.2 + pulse * 1.6, 18.0 * pulse);
+            }
+            paint_with_depth(painter, pos, &galley, unlit_color, depth);
 
             if word.progress > 0.0 && highlight_alpha != 0 {
                 let paint_band = |from, to, alpha| {
                     let clip = Rect::from_min_max(
-                        pos2(x + from, pos.y - 2.0),
-                        pos2(x + to, pos.y + row_h + 2.0),
+                        pos2(pos.x + from, pos.y - 2.0),
+                        pos2(pos.x + to, pos.y + galley.size().y + 2.0),
                     );
                     painter.with_clip_rect(clip).galley(
                         pos,
-                        word.galley.clone(),
+                        galley.clone(),
                         Color32::from_white_alpha(alpha),
                     );
                 };
                 // Reuse the shaped row: splitting the string would lose kerning and
                 // combining marks. Each successive glyph fades in on its own beat.
                 if animate_letters && word.progress < 1.0
-                    && let Some(row) = word.galley.rows.first()
+                    && let Some(row) = galley.rows.first()
                     && let Some((left, right, opacity)) = letter_band(&row.row.glyphs, width, word.progress)
                 {
                     if left > 0.0 {
@@ -1799,7 +1831,7 @@ fn paint_word_synced_line(
                     }
                 }
             }
-            x += width;
+            x += advance;
         }
         y += row_h + row_gap;
     }
@@ -1835,6 +1867,41 @@ fn aligned_row_start_x(rect: Rect, row_w: f32, right_aligned: bool, centered: bo
 }
 
 #[allow(clippy::too_many_arguments)]
+fn word_pulse(progress: f32, duration_ms: u32) -> f32 {
+    if !(0.0..1.0).contains(&progress) || progress == 0.0 {
+        return 0.0;
+    }
+    // Hold the emphasis through a sustained note without pulsing repeatedly.
+    let ramp = if duration_ms > 800 { 0.25 } else { 0.5 };
+    let t = (progress.min(1.0 - progress) / ramp).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn soft_copies(
+    painter: &egui::Painter, pos: egui::Pos2, galley: &std::sync::Arc<egui::Galley>,
+    radius: f32, alpha: f32,
+) {
+    let color = Color32::from_white_alpha(alpha.round() as u8);
+    for offset in [vec2(radius, 0.0), vec2(-radius, 0.0), vec2(0.0, radius), vec2(0.0, -radius)] {
+        painter.galley_with_override_text_color(pos + offset, galley.clone(), color);
+    }
+}
+
+fn paint_with_depth(
+    painter: &egui::Painter, pos: egui::Pos2, galley: &std::sync::Arc<egui::Galley>,
+    color: Color32, depth: f32,
+) {
+    if depth > 0.0 && painter.clip_rect().intersects(galley.rect.translate(pos.to_vec2())) {
+        let alpha = f32::from(color.a());
+        soft_copies(painter, pos, galley, depth * 1.6, alpha * 0.17 * depth);
+        painter.galley_with_override_text_color(
+            pos, galley.clone(), Color32::from_white_alpha((alpha * (1.0 - 0.65 * depth)) as u8),
+        );
+    } else {
+        painter.galley(pos, galley.clone(), color);
+    }
+}
+
 fn paint_line_synced_text(
     ui: &mut egui::Ui,
     text: &str,
@@ -1843,6 +1910,7 @@ fn paint_line_synced_text(
     avail_w: f32,
     right_aligned: bool,
     centered: bool,
+    depth: f32,
 ) -> egui::Response {
     let color = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, avail_w);
@@ -1871,7 +1939,7 @@ fn paint_line_synced_text(
     } else {
         rect.left_top()
     };
-    ui.painter().galley(pos, galley, color);
+    paint_with_depth(ui.painter(), pos, &galley, color, depth);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -2160,6 +2228,17 @@ fn schedule_animation_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_emphasis_settles_at_word_boundaries_and_holds_long_notes() {
+        for duration in [0, 240, 1_600] {
+            assert_eq!(word_pulse(0.0, duration), 0.0);
+            assert_eq!(word_pulse(1.0, duration), 0.0);
+            assert_eq!(word_pulse(0.5, duration), 1.0);
+        }
+        assert!(word_pulse(0.25, 240) < word_pulse(0.25, 1_600));
+        assert_eq!(word_pulse(0.75, 1_600), 1.0);
+    }
 
     #[test]
     fn stage_letter_fade_follows_glyphs_not_pixel_width() {
