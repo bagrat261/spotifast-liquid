@@ -50,6 +50,9 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.19.0-liquid.10" type="development" date="2026-12-30">
+      <description><p>Centered album cover in Liquid Stage when lyrics are unavailable or instrumental, faster empty-lyrics resolution, and CJK-only romanization.</p></description>
+    </release>
     <release version="0.19.0-liquid.9" type="development" date="2026-12-30">
       <description><p>Liquid Stage A/B karaoke motion styles, next-track lyrics prefetching, and improved Soloist stability diagnostics.</p></description>
     </release>
