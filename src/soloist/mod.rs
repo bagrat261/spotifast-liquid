@@ -159,6 +159,15 @@ pub struct FailureDiagnostics {
     pub trigger: Option<&'static str>,
 }
 
+#[derive(Clone, Copy)]
+struct ProcessState {
+    ran: Duration,
+    api_up: bool,
+    logged_in: bool,
+    played: bool,
+    audio_routed: bool,
+}
+
 impl FailureDiagnostics {
     /// Inserts non-PII scalar/enum diagnostic fields into a telemetry `extra` map.
     pub fn insert_extra(&self, extra: &mut std::collections::BTreeMap<String, serde_json::Value>) {
@@ -200,36 +209,25 @@ impl FailureDiagnostics {
         }
     }
 
-    fn record_state(
-        &mut self,
-        ran: Duration,
-        api_up: bool,
-        logged_in: bool,
-        played: bool,
-        audio_routed: bool,
-    ) {
-        self.ran_secs = Some(ran.as_secs());
-        self.api_up = Some(api_up);
-        self.logged_in = Some(logged_in);
-        self.played = Some(played);
-        self.audio_routed = Some(audio_routed);
+    fn record_state(&mut self, state: ProcessState) {
+        self.ran_secs = Some(state.ran.as_secs());
+        self.api_up = Some(state.api_up);
+        self.logged_in = Some(state.logged_in);
+        self.played = Some(state.played);
+        self.audio_routed = Some(state.audio_routed);
     }
 
     fn record_exit(
         &mut self,
         exit: &std::process::ExitStatus,
-        ran: Duration,
-        api_up: bool,
-        logged_in: bool,
-        played: bool,
-        audio_routed: bool,
+        state: ProcessState,
         early: Option<bool>,
         trigger: &'static str,
     ) {
         self.exit_code = exit.code();
         self.exit_code_hex = exit.code().map(format_exit_code_hex);
         self.signal = exit_signal(exit);
-        self.record_state(ran, api_up, logged_in, played, audio_routed);
+        self.record_state(state);
         self.early = early;
         self.trigger = Some(trigger);
     }
@@ -258,8 +256,8 @@ fn sanitize_version(version: &str) -> Option<String> {
     let clean: String = version
         .trim()
         .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .take(32)
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .collect();
     (!clean.is_empty()).then_some(clean)
 }
@@ -350,6 +348,7 @@ pub struct Handle {
 impl Handle {
     pub fn start(config: Config) -> Self {
         let (stop, stopped) = watch::channel(false);
+        let stopped_check = stopped.clone();
         let client = Client::default();
         let running = client.clone();
         let account = config.account.clone();
@@ -358,6 +357,9 @@ impl Handle {
             let diag: DiagSlot = Arc::new(std::sync::Mutex::new(None));
             let result = run(config, running.clone(), stopped, diag.clone()).await;
             running.clear();
+            if *stopped_check.borrow() {
+                return;
+            }
             if let Err(error) = result {
                 log::warn!("Soloist failed: {error:#}");
                 let failure = error
@@ -563,9 +565,8 @@ async fn run(
                     notify(Update::Status(Status::Downloading { received, total }))
                 })
                 .await
-                .map_err(|error| {
+                .inspect_err(|_| {
                     update_diag(&diag, |d| d.trigger = Some("download_error"));
-                    error
                 })
                 .context(Failure::Download)?;
                 if trial.is_bad(&build.digest) {
@@ -685,14 +686,14 @@ async fn run(
             Outcome::Update(next) => build = next,
             Outcome::Expired if expired_retries == 0 => {
                 expired_retries += 1;
+                *diag.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let progress = |received, total| {
                     notify(Update::Status(Status::Downloading { received, total }))
                 };
                 build = tokio::select! {
                     _ = stopped.changed() => return Ok(()),
-                    result = install::download(&root, &http, &progress) => result.map_err(|error| {
+                    result = install::download(&root, &http, &progress) => result.inspect_err(|_| {
                         update_diag(&diag, |d| d.trigger = Some("download_error"));
-                        error
                     }).context(Failure::Download)?,
                 };
                 ensure!(
@@ -884,9 +885,8 @@ async fn process(
     // is let go only after the child has been reaped below.
     let (mut child, bond) = owned::spawn(command)
         .await
-        .map_err(|error| {
+        .inspect_err(|_| {
             update_diag(diag, |d| d.trigger = Some("spawn_error"));
-            error
         })
         .context(Failure::NotReady)?;
     let started = Instant::now();
@@ -935,11 +935,13 @@ async fn process(
                     update_diag(diag, |d| {
                         d.record_exit(
                             &exit,
-                            ran,
-                            false,
-                            false,
-                            false,
-                            false,
+                            ProcessState {
+                                ran,
+                                api_up: false,
+                                logged_in: false,
+                                played: false,
+                                audio_routed: false,
+                            },
                             None,
                             "exit_before_ready",
                         );
@@ -967,12 +969,17 @@ async fn process(
             }
         })
         .await
-        .map_err(|error| {
+        .inspect_err(|_| {
             update_diag(diag, |d| {
-                d.record_state(started.elapsed(), false, false, false, false);
+                d.record_state(ProcessState {
+                    ran: started.elapsed(),
+                    api_up: false,
+                    logged_in: false,
+                    played: false,
+                    audio_routed: false,
+                });
                 d.trigger = Some("port_timeout");
             });
-            error
         })
         .context(Failure::SlowStart)??;
         let Some(port) = port else {
@@ -980,12 +987,17 @@ async fn process(
         };
         let mut socket = tokio::time::timeout(Duration::from_secs(5), protocol::connect(port))
             .await
-            .map_err(|error| {
+            .inspect_err(|_| {
                 update_diag(diag, |d| {
-                    d.record_state(started.elapsed(), false, false, false, false);
+                    d.record_state(ProcessState {
+                        ran: started.elapsed(),
+                        api_up: false,
+                        logged_in: false,
+                        played: false,
+                        audio_routed: false,
+                    });
                     d.trigger = Some("ws_connect_timeout");
                 });
-                error
             })
             .context(Failure::SlowStart)??;
         install::adopt(root, build).await?;
@@ -1024,7 +1036,13 @@ async fn process(
                     if bridge.failed() {
                         if !cfg!(target_os = "linux") {
                             update_diag(diag, |d| {
-                                d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                                d.record_state(ProcessState {
+                                    ran: started.elapsed(),
+                                    api_up,
+                                    logged_in,
+                                    played,
+                                    audio_routed,
+                                });
                                 d.trigger = Some("audio_lost_non_linux");
                             });
                             bail!(Failure::AudioLost);
@@ -1037,7 +1055,13 @@ async fn process(
                             }
                             audio::Repair::GiveUp => {
                                 update_diag(diag, |d| {
-                                    d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                                    d.record_state(ProcessState {
+                                        ran: started.elapsed(),
+                                        api_up,
+                                        logged_in,
+                                        played,
+                                        audio_routed,
+                                    });
                                     d.trigger = Some("audio_lost_repair_limit");
                                 });
                                 bail!(Failure::AudioLost);
@@ -1052,7 +1076,13 @@ async fn process(
                     if rebuilt_at.is_some_and(|at| at.elapsed() >= REROUTE_LIMIT) && bridge.playing() {
                         log::warn!("Soloist did not return to its rebuilt audio route");
                         update_diag(diag, |d| {
-                            d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                            d.record_state(ProcessState {
+                                ran: started.elapsed(),
+                                api_up,
+                                logged_in,
+                                played,
+                                audio_routed,
+                            });
                             d.trigger = Some("audio_lost_reroute");
                         });
                         bail!(Failure::AudioLost);
@@ -1079,11 +1109,13 @@ async fn process(
                     update_diag(diag, |d| {
                         d.record_exit(
                             &exit,
-                            ran,
-                            api_up,
-                            logged_in,
-                            played,
-                            audio_routed,
+                            ProcessState {
+                                ran,
+                                api_up,
+                                logged_in,
+                                played,
+                                audio_routed,
+                            },
                             Some(early),
                             "child_exit",
                         );
@@ -1190,7 +1222,13 @@ async fn process(
                 // that won't hold a connection, and retrying would spin.
                 if last_reconnect.is_some_and(|at: Instant| at.elapsed() < RECONNECT_WINDOW) {
                     update_diag(diag, |d| {
-                        d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                        d.record_state(ProcessState {
+                            ran: started.elapsed(),
+                            api_up,
+                            logged_in,
+                            played,
+                            audio_routed,
+                        });
                         d.trigger = Some("reconnect_unstable");
                     });
                     bail!(Failure::Unstable);
@@ -1237,11 +1275,13 @@ async fn process(
                     update_diag(diag, |d| {
                         d.record_exit(
                             &exit,
-                            ran,
-                            api_up,
-                            logged_in,
-                            played,
-                            audio_routed,
+                            ProcessState {
+                                ran,
+                                api_up,
+                                logged_in,
+                                played,
+                                audio_routed,
+                            },
                             Some(early),
                             "ws_error_then_exit",
                         );
@@ -1255,7 +1295,13 @@ async fn process(
                 _ if *cancellation.borrow() => Ok(Outcome::Stopped),
                 _ => {
                     update_diag(diag, |d| {
-                        d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                        d.record_state(ProcessState {
+                            ran: started.elapsed(),
+                            api_up,
+                            logged_in,
+                            played,
+                            audio_routed,
+                        });
                         if d.trigger.is_none() {
                             d.trigger = Some("ws_error");
                         }
@@ -1735,7 +1781,7 @@ mod tests {
         assert_eq!(sanitize_version("1.4.0.7").as_deref(), Some("1.4.0.7"));
         assert_eq!(
             sanitize_version("1.4.0.7 C:\\Users\\alice\\secret").as_deref(),
-            Some("1.4.0.7CUsersalicesecret")
+            Some("1.4.0.7")
         );
         assert_eq!(sanitize_version("   "), None);
         assert_eq!(failure_kind(&Failure::Stopped), "stopped");

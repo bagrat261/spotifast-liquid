@@ -4904,7 +4904,15 @@ impl App {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| crate::soloist::failure_kind(failure));
                     extra.insert("failure_kind".into(), serde_json::json!(kind));
-                    extra.insert("retry_index".into(), serde_json::json!(self.soloist_retries));
+                    let retry_index = if self
+                        .soloist_bound_at
+                        .is_some_and(|at| at.elapsed() >= SOLOIST_STABLE)
+                    {
+                        0
+                    } else {
+                        self.soloist_retries
+                    };
+                    extra.insert("retry_index".into(), serde_json::json!(retry_index));
                     extra.insert(
                         "was_active_device".into(),
                         serde_json::json!(was_active_device),

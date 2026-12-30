@@ -1838,12 +1838,25 @@ fn paint_word_synced_line(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-#[inline]
 /// Estimate the current letter inside a supplied word or syllable interval.
-/// Zero-advance marks stay with the preceding glyph.
-fn letter_band(glyphs: &[egui::epaint::text::Glyph], width: f32, progress: f32) -> Option<(f32, f32, f32)> {
+/// Zero-advance marks stay with the preceding glyph. Returns `None` for
+/// right-to-left / non-monotonic glyph runs so callers fall back to sweep.
+#[inline]
+fn letter_band(
+    glyphs: &[egui::epaint::text::Glyph],
+    width: f32,
+    progress: f32,
+) -> Option<(f32, f32, f32)> {
     let mut visible = glyphs.iter().filter(|glyph| glyph.advance_width > 0.01);
-    let count = visible.clone().count();
+    let mut count = 0usize;
+    let mut prev_x = f32::NEG_INFINITY;
+    for glyph in visible.clone() {
+        if glyph.pos.x < prev_x {
+            return None;
+        }
+        prev_x = glyph.pos.x;
+        count += 1;
+    }
     if count == 0 {
         return None;
     }
@@ -1856,6 +1869,7 @@ fn letter_band(glyphs: &[egui::epaint::text::Glyph], width: f32, progress: f32) 
     Some((left, right, t * t * (3.0 - 2.0 * t)))
 }
 
+#[inline]
 fn aligned_row_start_x(rect: Rect, row_w: f32, right_aligned: bool, centered: bool) -> f32 {
     if right_aligned {
         (rect.right() - row_w).max(rect.left())
@@ -1866,7 +1880,6 @@ fn aligned_row_start_x(rect: Rect, row_w: f32, right_aligned: bool, centered: bo
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn word_pulse(progress: f32, duration_ms: u32) -> f32 {
     if !(0.0..1.0).contains(&progress) || progress == 0.0 {
         return 0.0;
@@ -1902,6 +1915,7 @@ fn paint_with_depth(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_line_synced_text(
     ui: &mut egui::Ui,
     text: &str,
@@ -2254,6 +2268,11 @@ mod tests {
             assert_eq!(alpha, 0.5);
             assert_eq!(letter_band(glyphs, width, 0.5).unwrap(), (edge, width + 1.0, 0.0));
             assert_eq!(letter_band(glyphs, width, 1.0).unwrap().2, 1.0);
+
+            // Reversed/RTL glyph x-positions fall back cleanly to sweep instead of inverting clip_rect.
+            let mut reversed = glyphs.clone();
+            reversed.reverse();
+            assert!(letter_band(&reversed, width, 0.5).is_none());
         });
         output.textures_delta.clear();
     }
