@@ -26,7 +26,7 @@ use crate::experimental_prefs::{ALLOWED_FPS_CAPS, AdvancedLyricsPrefs, StageCont
 use crate::i18n::gettext;
 use crate::lyrics_engine::{
     AttemptStatus, DuetSide, LyricLine, LyricWord, LyricsLookupReport, LyricsSource, SyncedLyrics,
-    TimingPrecision, VocalRole,
+    TimingPrecision, VocalRole, timed_words_at,
 };
 use crate::model::{Action, Loadable};
 use crate::theme::{self, Icon};
@@ -1391,12 +1391,17 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
         let content_top = ui.cursor().top();
         ui.add_space(top_pad);
 
-        // Intro interlude indicator (pulsing dots) before first lyric
-        if let Some((_, prog)) = active_interlude
-            && primary_active.is_none()
-        {
-            paint_interlude_dots(ui, prog, stage);
+        let intro = lyrics.interludes.first().filter(|gap| gap.start_ms == 0);
+        let intro_progress = intro
+            .filter(|_| primary_active.is_none())
+            .and_then(|gap| gap.progress_at(effective_pos));
+        if intro_progress.is_some() || (stage && intro.is_some()) {
+            // Keep Stage's first line in place when the dots disappear.
+            paint_interlude_dots(ui, intro_progress, stage);
             ui.add_space(gap * 0.8);
+            if stage && primary_active.is_none() {
+                target_scroll_y = Some(0.0);
+            }
         }
 
         for (idx, line) in lyrics.lines.iter().enumerate() {
@@ -1417,7 +1422,6 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
                 dist,
                 base_size,
                 &prefs,
-                app.palette.accent,
                 viewport,
                 visible,
                 stage,
@@ -1441,7 +1445,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
                     .is_some_and(|e| inter.start_ms >= e.saturating_sub(250))
             {
                 ui.add_space(gap * 0.45);
-                paint_interlude_dots(ui, prog, stage);
+                paint_interlude_dots(ui, Some(prog), stage);
             }
 
             ui.add_space(if line.role == VocalRole::Background {
@@ -1498,7 +1502,6 @@ fn paint_lyric_line(
     distance: usize,
     base_size: f32,
     prefs: &AdvancedLyricsPrefs,
-    accent: Color32,
     viewport: Rect,
     visible: bool,
     stage: bool,
@@ -1517,18 +1520,16 @@ fn paint_lyric_line(
     // Distance-based soft optical attenuation for inactive lines
     let dist_falloff = (1.0 - (distance as f32 * 0.14 * prefs.inactive_soft_blur)).clamp(0.32, 1.0);
     let inactive_alpha = (prefs.inactive_opacity * dist_falloff).clamp(0.10, 0.85);
-    let target_alpha = inactive_alpha + (1.0 - inactive_alpha) * lit;
-    // Animate final opacity smoothly so neighboring lines never snap brightness in 1 frame
-    // when the primary active line advances and distance falloff shifts.
-    let effective_alpha = if !visible {
-        target_alpha
+    let quiet_alpha = if !visible {
+        inactive_alpha
     } else {
         ui.ctx().animate_value_with_time(
             Id::unique("adv-lyric-alpha").with((track_uri, idx)),
-            target_alpha,
-            crate::motion::seconds(ui.ctx(), 0.24),
+            inactive_alpha,
+            crate::motion::seconds(ui.ctx(), 0.20),
         )
     };
+    let effective_alpha = egui::lerp(quiet_alpha..=1.0, lit);
 
     let is_bg = line.role == VocalRole::Background;
     // Keep font size quantized cleanly (background lines 0.76x, lead lines 1.0x)
@@ -1571,12 +1572,10 @@ fn paint_lyric_line(
                     pos_ms,
                     lit,
                     effective_alpha,
-                    prefs.inactive_soft_blur,
                     font.clone(),
                     avail_w,
                     right_aligned,
                     stage,
-                    accent,
                 )
             } else if show_furi {
                 paint_furigana_line(
@@ -1649,189 +1648,110 @@ fn paint_word_synced_line(
     pos_ms: u32,
     lit: f32,
     base_alpha: f32,
-    soft_blur: f32,
     font: egui::FontId,
     avail_w: f32,
     right_aligned: bool,
     centered: bool,
-    accent: Color32,
 ) -> egui::Response {
-    // Pre-layout each word once in quiet unlit color to compute clean wrapped rows.
-    let unlit_alpha = ((base_alpha * (0.58 + 0.14 * lit)).clamp(0.12, 0.72) * 255.0).round() as u8;
-    let unlit_color = Color32::from_rgba_unmultiplied(255, 255, 255, unlit_alpha);
-    let bright_color = Color32::WHITE;
-    let glow_color = Color32::from_rgba_unmultiplied(
-        accent.r().saturating_add(90),
-        accent.g().saturating_add(90),
-        accent.b().saturating_add(90),
-        (52.0 * lit) as u8,
-    );
-
+    let unlit_color = Color32::from_white_alpha((base_alpha * 0.65 * 255.0).round() as u8);
     let space_w = ui
         .painter()
-        .layout_no_wrap(" ".to_string(), font.clone(), unlit_color)
+        .layout_no_wrap(" ".into(), font.clone(), unlit_color)
         .size()
         .x
         .max(4.0);
 
     struct LaidWord {
-        galley_dim: std::sync::Arc<egui::Galley>,
-        galley_lit: std::sync::Arc<egui::Galley>,
+        galley: std::sync::Arc<egui::Galley>,
         progress: f32,
-        trailing_space: bool,
-        width: f32,
-        height: f32,
+        leading_space: f32,
     }
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
-    for (idx, w) in words.iter().enumerate() {
-        // Lay out with `Color32::PLACEHOLDER` so `painter.galley(..., color)` applies
-        // translucent glow, feathered leading-edge, and halo colors instead of baked opaque white.
-        let g_dim = ui
-            .painter()
-            .layout_no_wrap(w.text.clone(), font.clone(), Color32::PLACEHOLDER);
-        let g_lit = ui
-            .painter()
-            .layout_no_wrap(w.text.clone(), font.clone(), Color32::PLACEHOLDER);
-        let sz = g_dim.size();
-        let has_sp = w.trailing_space && idx + 1 < words.len();
-        let extra = if has_sp { space_w } else { 0.0 };
-
-        let cur = rows.last_mut().unwrap();
-        if !cur.0.is_empty() && cur.1 + sz.x > avail_w {
+    let mut previous_has_space = false;
+    for (word, progress) in timed_words_at(words, pos_ms) {
+        let galley = ui.painter().layout_no_wrap(
+            word.text.clone(),
+            font.clone(),
+            Color32::PLACEHOLDER,
+        );
+        let size = galley.size();
+        let row = rows.last().unwrap();
+        let mut leading_space = if previous_has_space && !row.0.is_empty() {
+            space_w
+        } else {
+            0.0
+        };
+        if !row.0.is_empty() && row.1 + leading_space + size.x > avail_w {
             rows.push((Vec::new(), 0.0, 0.0));
+            leading_space = 0.0;
         }
-        let cur = rows.last_mut().unwrap();
-        cur.0.push(LaidWord {
-            galley_dim: g_dim,
-            galley_lit: g_lit,
-            progress: w.progress_at(pos_ms),
-            trailing_space: has_sp,
-            width: sz.x,
-            height: sz.y,
+
+        let row = rows.last_mut().unwrap();
+        row.0.push(LaidWord {
+            galley,
+            progress,
+            leading_space,
         });
-        cur.1 += sz.x + extra;
-        cur.2 = cur.2.max(sz.y);
+        row.1 += leading_space + size.x;
+        row.2 = row.2.max(size.y);
+        previous_has_space = word.trailing_space;
     }
 
     let row_gap = 4.0;
-    let total_h: f32 = rows
-        .iter()
-        .enumerate()
-        .map(|(i, (_, _, h))| *h + if i > 0 { row_gap } else { 0.0 })
-        .sum::<f32>()
+    let total_h = (rows.iter().map(|(_, _, height)| height).sum::<f32>()
+        + row_gap * rows.len().saturating_sub(1) as f32)
         .max(font.size);
-    let total_w = avail_w;
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h + 4.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, total_h + 4.0), Sense::click());
     let painter = ui.painter();
     if resp.hovered() {
         painter.rect_filled(
             rect.expand2(vec2(10.0, 4.0)),
             CornerRadius::same(10),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            Color32::from_white_alpha(16),
         );
     }
 
-    let reduced = crate::motion::reduced(ui.ctx());
+    let highlight_alpha = (255.0 * lit).round() as u8;
     let mut y = rect.top() + 2.0;
     for (row_words, row_w, row_h) in rows {
         let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
-        for lw in row_words {
-            // Subtle Apple Music-style active-word upward lift (`-2.2 px` while singing)
-            let lift = if !reduced && lit > 0.05 && lw.progress > 0.0 && lw.progress < 1.0 {
-                -2.2 * (lw.progress * std::f32::consts::PI).sin() * lit
-            } else {
-                0.0
-            };
-            let pos = pos2(x, y + lift);
+        for word in row_words {
+            x += word.leading_space;
+            let pos = pos2(x, y);
+            let width = word.galley.size().x;
+            painter.galley(pos, word.galley.clone(), unlit_color);
 
-            // Soft optical bloom / depth blur layer for inactive lines when `soft_blur > 0`
-            if lit < 0.25 && soft_blur > 0.15 {
-                let halo_a = ((unlit_alpha as f32 * 0.22 * soft_blur) as u8).max(4);
-                let halo = Color32::from_rgba_unmultiplied(255, 255, 255, halo_a);
-                painter.galley(
-                    pos + vec2(0.8 * soft_blur, 0.0),
-                    lw.galley_dim.clone(),
-                    halo,
-                );
-                painter.galley(
-                    pos - vec2(0.8 * soft_blur, 0.0),
-                    lw.galley_dim.clone(),
-                    halo,
-                );
-            }
-
-            // Base unlit word
-            painter.galley(pos, lw.galley_dim, unlit_color);
-
-            // Progressive illuminated sweep with soft 3-band feathered leading edge
-            if lw.progress > 0.001 && lit > 0.02 {
-                let sweep_w = (lw.width * lw.progress).clamp(0.0, lw.width);
-                let feather = if lw.progress < 0.995 {
-                    (lw.width * 0.14).clamp(6.0, 18.0)
-                } else {
-                    0.0
+            if word.progress > 0.0 && highlight_alpha != 0 {
+                let fill_width = width * word.progress;
+                // Keep the soft edge inside the elapsed part of the word.
+                let feather = (0.12 * width)
+                    .min(10.0)
+                    .min(fill_width)
+                    .min(width - fill_width);
+                let solid_width = fill_width - feather;
+                let paint_band = |from, to, alpha| {
+                    let clip = Rect::from_min_max(
+                        pos2(x + from, y - 2.0),
+                        pos2(x + to, y + row_h + 2.0),
+                    );
+                    painter.with_clip_rect(clip).galley(
+                        pos,
+                        word.galley.clone(),
+                        Color32::from_white_alpha(alpha),
+                    );
                 };
-                let core_w = (sweep_w - feather * 0.45).max(0.0);
-                let clip_core = Rect::from_min_size(
-                    pos2(x - 1.0, y - 6.0),
-                    vec2(core_w + 1.5, lw.height + 12.0),
-                )
-                .intersect(painter.clip_rect());
-
-                // Soft ambient radiant bloom behind actively illuminated glyphs
-                if glow_color.a() > 0 {
-                    painter.with_clip_rect(clip_core).galley(
-                        pos + vec2(0.0, 0.9),
-                        lw.galley_lit.clone(),
-                        glow_color,
-                    );
-                    painter.with_clip_rect(clip_core).galley(
-                        pos - vec2(0.0, 0.5),
-                        lw.galley_lit.clone(),
-                        Color32::from_rgba_unmultiplied(
-                            glow_color.r(),
-                            glow_color.g(),
-                            glow_color.b(),
-                            glow_color.a() / 2,
-                        ),
-                    );
-                }
-                painter
-                    .with_clip_rect(clip_core)
-                    .galley(pos, lw.galley_lit.clone(), bright_color);
-
-                // Feathered leading-edge gradient bands for liquid Apple Music light glide
-                if feather > 0.5 && core_w < lw.width {
-                    let mid_clip = Rect::from_min_size(
-                        pos2(x + core_w, y - 6.0),
-                        vec2(feather * 0.55, lw.height + 12.0),
-                    )
-                    .intersect(painter.clip_rect());
-                    let tip_clip = Rect::from_min_size(
-                        pos2(x + core_w + feather * 0.55, y - 6.0),
-                        vec2(feather * 0.55, lw.height + 12.0),
-                    )
-                    .intersect(painter.clip_rect());
-                    painter.with_clip_rect(mid_clip).galley(
-                        pos,
-                        lw.galley_lit.clone(),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 200),
-                    );
-                    painter.with_clip_rect(tip_clip).galley(
-                        pos,
-                        lw.galley_lit,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 115),
-                    );
+                paint_band(-1.0, solid_width, highlight_alpha);
+                if feather > 0.0 {
+                    let split = solid_width + feather * 0.55;
+                    paint_band(solid_width, split, highlight_alpha / 2);
+                    paint_band(split, fill_width, highlight_alpha / 4);
                 }
             }
-
-            x += lw.width + if lw.trailing_space { space_w } else { 0.0 };
+            x += width;
         }
         y += row_h + row_gap;
     }
-
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1940,9 +1860,9 @@ fn furigana_word_progress(
     {
         return None;
     }
-    let mut coverage = words.iter().flat_map(|word| {
+    let mut coverage = timed_words_at(words, position_ms).flat_map(|(word, progress)| {
         let length = letters(&word.text).count();
-        let covered = word.progress_at(position_ms) * length as f32;
+        let covered = progress * length as f32;
         (0..length).map(move |index| (covered - index as f32).clamp(0.0, 1.0))
     });
     Some(
@@ -2074,9 +1994,12 @@ fn paint_furigana_line(
 }
 
 /// Three Apple Music-style pulsing dots indicating an instrumental interlude.
-fn paint_interlude_dots(ui: &mut egui::Ui, progress: f32, centered: bool) {
+fn paint_interlude_dots(ui: &mut egui::Ui, progress: Option<f32>, centered: bool) {
     let width = if centered { ui.available_width() } else { 60.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    let Some(progress) = progress else {
+        return;
+    };
     let p = ui.painter();
     for i in 0..3 {
         let seg_start = i as f32 / 3.0;
@@ -2237,7 +2160,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 ui.add_space(12.0);
                 midpoint = ui.available_rect_before_wrap().center().x;
-                paint_interlude_dots(ui, 0.5, true);
+                paint_interlude_dots(ui, Some(0.5), true);
             });
             out.textures_delta.clear();
             let centers: Vec<_> = out
@@ -2253,6 +2176,19 @@ mod tests {
                 assert!((center - midpoint - offset).abs() < 0.5);
             }
         }
+    }
+
+    #[test]
+    fn stage_intro_indicator_reserves_the_same_space_when_it_disappears() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let start = ui.cursor().top();
+            paint_interlude_dots(ui, Some(0.5), true);
+            let hidden_start = ui.cursor().top();
+            paint_interlude_dots(ui, None, true);
+            assert!((hidden_start - start - (ui.cursor().top() - hidden_start)).abs() < 0.5);
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

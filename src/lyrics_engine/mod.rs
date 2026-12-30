@@ -112,43 +112,57 @@ pub struct LyricWord {
 }
 
 impl LyricWord {
-    /// Progressive highlight fraction in `[0.0, 1.0]` at `position_ms`.
-    /// Uses syllable timing when available, otherwise interpolates across `[start_ms, end_ms]`.
+    /// Returns the highlighted fraction of the word at the supplied position.
     pub fn progress_at(&self, position_ms: u32) -> f32 {
+        self.progress_until(position_ms, None)
+    }
+
+    fn progress_until(&self, position_ms: u32, next_word: Option<u32>) -> f32 {
         if position_ms < self.start_ms {
             return 0.0;
         }
-        if !self.syllables.is_empty() {
-            let total_chars = self
-                .syllables
-                .iter()
-                .map(|s| s.text.chars().count().max(1))
-                .sum::<usize>()
-                .max(1) as f32;
-            let mut covered = 0.0f32;
-            for syl in &self.syllables {
-                let weight = syl.text.chars().count().max(1) as f32;
-                if position_ms < syl.start_ms {
-                    break;
-                }
-                let end = syl.end_ms.unwrap_or(syl.start_ms + 250).max(syl.start_ms + 1);
-                if position_ms >= end {
-                    covered += weight;
-                } else {
-                    let frac = (position_ms - syl.start_ms) as f32 / (end - syl.start_ms) as f32;
-                    covered += weight * frac.clamp(0.0, 1.0);
-                    break;
-                }
+
+        let word_end = self.end_ms.or(next_word);
+        if self.syllables.is_empty() {
+            return timed_fraction(position_ms, self.start_ms, word_end);
+        }
+
+        let total_chars = self
+            .syllables
+            .iter()
+            .map(|syllable| syllable.text.chars().count().max(1))
+            .sum::<usize>() as f32;
+        let mut covered = 0.0;
+        for (index, syllable) in self.syllables.iter().enumerate() {
+            if position_ms < syllable.start_ms {
+                break;
             }
-            return (covered / total_chars).clamp(0.0, 1.0);
+            let next_syllable = self.syllables.get(index + 1).map(|next| next.start_ms);
+            let end = syllable.end_ms.or(next_syllable).or(word_end);
+            let weight = syllable.text.chars().count().max(1) as f32;
+            covered += weight * timed_fraction(position_ms, syllable.start_ms, end);
         }
-        let end = self.end_ms.unwrap_or(self.start_ms + 300).max(self.start_ms + 1);
-        if position_ms >= end {
-            1.0
-        } else {
-            ((position_ms - self.start_ms) as f32 / (end - self.start_ms) as f32).clamp(0.0, 1.0)
-        }
+        (covered / total_chars).clamp(0.0, 1.0)
     }
+}
+
+// Use a neighboring timestamp when the source omits an end. Without either
+// boundary, switch at the supplied start time instead of guessing a duration.
+fn timed_fraction(position_ms: u32, start: u32, end: Option<u32>) -> f32 {
+    let Some(end) = end.filter(|&end| end > start) else {
+        return 1.0;
+    };
+    (position_ms.saturating_sub(start) as f32 / (end - start) as f32).min(1.0)
+}
+
+pub(crate) fn timed_words_at(
+    words: &[LyricWord],
+    position_ms: u32,
+) -> impl Iterator<Item = (&LyricWord, f32)> {
+    words.iter().enumerate().map(move |(index, word)| {
+        let next = words.get(index + 1).map(|next| next.start_ms);
+        (word, word.progress_until(position_ms, next))
+    })
 }
 
 /// Explicit instrumental interlude range between vocal lines.
@@ -951,6 +965,26 @@ mod tests {
         // RTL detection
         let rtl = parse_plain("نور القمر يهدي الطريق", LyricsSource::UserImport);
         assert!(rtl.lines[0].is_rtl);
+    }
+
+    #[test]
+    fn absent_word_end_uses_next_authored_time_without_guessing() {
+        let word = |start_ms| LyricWord {
+            start_ms,
+            text: "word".into(),
+            end_ms: None,
+            trailing_space: false,
+            syllables: Vec::new(),
+        };
+        let words = [word(1_000), word(1_800)];
+        let fractions = |at| {
+            timed_words_at(&words, at)
+                .map(|(_, fraction)| fraction)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(fractions(1_400), [0.5, 0.0]);
+        assert_eq!(fractions(1_790), [0.9875, 0.0]);
+        assert_eq!(fractions(1_800), [1.0, 1.0]);
     }
 
     #[test]
