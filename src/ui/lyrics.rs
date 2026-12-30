@@ -222,7 +222,10 @@ fn word_until(
     }
     match line.words.get(index + 1) {
         Some(next) => next.at_ms,
-        None => until_ms.map_or(at, |until| until.min(at.saturating_add(LAST_WORD_MS))),
+        None => until_ms.map_or_else(
+            || at.saturating_add(crate::lyrics_engine::WORD_FINISH_MS),
+            |until| until.min(at.saturating_add(LAST_WORD_MS)),
+        ),
     }
 }
 
@@ -286,6 +289,25 @@ fn raw_seek_position_ms(lyric_time_ms: u32, total_offset_ms: i64) -> u32 {
     (i64::from(lyric_time_ms) - total_offset_ms).clamp(0, i64::from(u32::MAX)) as u32
 }
 
+fn terminal_lyrics_end(app: &App, lyrics: &crate::lyrics::Lyrics) -> Option<u32> {
+    let line = lyrics.lines.last()?;
+    let start = line.at_ms?;
+    if let Loadable::Loaded(Some(rich)) = &app.synced_lyrics
+        && let Some(last) = rich.lines.last()
+        && last.start_ms == Some(start)
+        && last.text == line.text
+    {
+        return last.vocal_end_ms();
+    }
+    Some(line.words.last().map_or_else(
+        || start.saturating_add(4_000),
+        |last| {
+            last.at_ms
+                .saturating_add(crate::lyrics_engine::WORD_FINISH_MS)
+        },
+    ))
+}
+
 /// Asks for the frames a line filling word by word needs, and for no others:
 /// none while the song is paused or nobody can see the window, none for a
 /// line scrolled out of view (`sung_in_view`), and between words, after the
@@ -304,18 +326,24 @@ fn repaint_while_filling(
     }
     let next = lyrics.lines.get(active.map_or(0, |index| index + 1));
     let next_at = next.and_then(|line| line.at_ms);
+    let terminal_end = terminal_lyrics_end(app, lyrics).filter(|&end| end > effective_pos_ms);
     let filling = active
         .filter(|_| sung_in_view)
         .and_then(|index| lyrics.lines.get(index))
-        .and_then(|line| next_fill(line, next_at, effective_pos_ms, crate::motion::reduced(ctx)));
-    // The next line's first word fills from its start, so be there for it.
-    let next_line = next
-        .filter(|line| !line.words.is_empty())
-        .and(next_at)
-        .map(|at| {
-            std::time::Duration::from_millis(u64::from(at.saturating_sub(effective_pos_ms)) + 1)
+        .and_then(|line| {
+            next_fill(
+                line,
+                next_at.or(terminal_end),
+                effective_pos_ms,
+                crate::motion::reduced(ctx),
+            )
         });
-    if let Some(wait) = [filling, next_line].into_iter().flatten().min() {
+    let next_line = next_at.map(|at| {
+        std::time::Duration::from_millis(u64::from(at.saturating_sub(effective_pos_ms)) + 1)
+    });
+    let outro =
+        terminal_end.map(|end| std::time::Duration::from_millis(u64::from(end - effective_pos_ms)));
+    if let Some(wait) = [filling, next_line, outro].into_iter().flatten().min() {
         ctx.request_repaint_after(wait);
     }
 }
@@ -591,6 +619,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     let total_offset_ms = classic_total_offset_ms(app);
     let effective_pos = effective_lyric_position_ms(now.position_ms, total_offset_ms);
     let active = lyrics.active_line(effective_pos);
+    let terminal_end = terminal_lyrics_end(app, &lyrics);
+    let still_singing = terminal_end.is_none_or(|end| effective_pos < end);
     let position = lyrics_position(lyrics.synced, active, now.position_ms, now.duration_ms);
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(position);
     // The line being sung is bold and in the accent colour; every other
@@ -620,7 +650,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
             let mut sung_height = 0.0;
             let mut last_bottom = 0.0;
             for (index, line) in lyrics.lines.iter().enumerate() {
-                let is_active = active == Some(index);
+                let is_active = active == Some(index) && still_singing;
                 let lit = ui.ctx().animate_bool_with_time(
                     egui::Id::unique("lyric-line").with(index),
                     is_active,
@@ -643,7 +673,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     Sense::hover()
                 };
-                let next_at = lyrics.lines.get(index + 1).and_then(|line| line.at_ms);
+                let next_at = lyrics
+                    .lines
+                    .get(index + 1)
+                    .and_then(|line| line.at_ms)
+                    .or(terminal_end);
                 let sung = sung_galley(
                     ui.painter(),
                     line,
@@ -1430,6 +1464,8 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     let total_offset_ms = classic_total_offset_ms(app);
     let effective_pos = effective_lyric_position_ms(now.position_ms, total_offset_ms);
     let active = lyrics.active_line(effective_pos);
+    let terminal_end = terminal_lyrics_end(app, &lyrics);
+    let still_singing = terminal_end.is_none_or(|end| effective_pos < end);
     let position = lyrics_position(lyrics.synced, active, now.position_ms, now.duration_ms);
     // A Follow click resets the remembered position after drawing. Other frames
     // record the shown position before any line-click action restores following.
@@ -1491,7 +1527,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
             let mut sung_height = 0.0;
             let mut last_bottom = 0.0;
             for (index, line) in lyrics.lines.iter().enumerate() {
-                let is_active = active == Some(index);
+                let is_active = active == Some(index) && still_singing;
                 let lit = ui.ctx().animate_bool_with_time(
                     egui::Id::unique("lyric-line").with(("fullscreen", &now.uri, index)),
                     is_active,
@@ -1521,7 +1557,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 // Untimed words have nowhere to jump to, but a click on them
                 // is still on a line, so it must not reach the backdrop.
                 let sense = Sense::click();
-                let next_at = lyrics.lines.get(index + 1).and_then(|line| line.at_ms);
+                let next_at = lyrics
+                    .lines
+                    .get(index + 1)
+                    .and_then(|line| line.at_ms)
+                    .or(terminal_end);
                 let galley = sung_galley(
                     ui.painter(),
                     line,

@@ -111,18 +111,36 @@ pub struct LyricWord {
     pub syllables: Vec<LyricSyllable>,
 }
 
+/// A short visual finish for an authored start without an end. It adds no stored timestamp.
+pub(crate) const WORD_FINISH_MS: u32 = 360;
+
 impl LyricWord {
     /// Returns the highlighted fraction of the word at the supplied position.
     pub fn progress_at(&self, position_ms: u32) -> f32 {
-        self.progress_until(position_ms, None)
+        self.progress_until(position_ms, self.finish_at(None, None))
     }
 
-    fn progress_until(&self, position_ms: u32, next_word: Option<u32>) -> f32 {
+    fn finish_at(&self, next_word: Option<u32>, line_end: Option<u32>) -> u32 {
+        let last_syllable = self.syllables.last();
+        let start = last_syllable.map_or(self.start_ms, |syllable| syllable.start_ms);
+        let supplied_end = last_syllable
+            .and_then(|syllable| syllable.end_ms)
+            .filter(|&end| end > start)
+            .or_else(|| self.end_ms.filter(|&end| end > start))
+            .or_else(|| next_word.filter(|&end| end > start));
+        supplied_end.unwrap_or_else(|| {
+            let fallback = start.saturating_add(WORD_FINISH_MS);
+            line_end
+                .filter(|&end| end > start)
+                .map_or(fallback, |end| end.min(fallback))
+        })
+    }
+
+    fn progress_until(&self, position_ms: u32, word_end: u32) -> f32 {
         if position_ms < self.start_ms {
             return 0.0;
         }
 
-        let word_end = self.end_ms.or(next_word);
         if self.syllables.is_empty() {
             return timed_fraction(position_ms, self.start_ms, word_end);
         }
@@ -138,7 +156,7 @@ impl LyricWord {
                 break;
             }
             let next_syllable = self.syllables.get(index + 1).map(|next| next.start_ms);
-            let end = syllable.end_ms.or(next_syllable).or(word_end);
+            let end = syllable.end_ms.or(next_syllable).unwrap_or(word_end);
             let weight = syllable.text.chars().count().max(1) as f32;
             covered += weight * timed_fraction(position_ms, syllable.start_ms, end);
         }
@@ -146,22 +164,24 @@ impl LyricWord {
     }
 }
 
-// Use a neighboring timestamp when the source omits an end. Without either
-// boundary, switch at the supplied start time instead of guessing a duration.
-fn timed_fraction(position_ms: u32, start: u32, end: Option<u32>) -> f32 {
-    let Some(end) = end.filter(|&end| end > start) else {
+fn timed_fraction(position_ms: u32, start: u32, end: u32) -> f32 {
+    if end <= start {
         return 1.0;
-    };
+    }
     (position_ms.saturating_sub(start) as f32 / (end - start) as f32).min(1.0)
 }
 
 pub(crate) fn timed_words_at(
     words: &[LyricWord],
     position_ms: u32,
+    line_end: Option<u32>,
 ) -> impl Iterator<Item = (&LyricWord, f32)> {
     words.iter().enumerate().map(move |(index, word)| {
         let next = words.get(index + 1).map(|next| next.start_ms);
-        (word, word.progress_until(position_ms, next))
+        (
+            word,
+            word.progress_until(position_ms, word.finish_at(next, line_end)),
+        )
     })
 }
 
@@ -210,17 +230,43 @@ impl LyricLine {
         !self.words.is_empty()
     }
 
+    /// One timed span around a whole line is still only line timing.
+    pub(super) fn has_separate_timing_marks(&self) -> bool {
+        self.words.first().is_some_and(|first| {
+            self.words.iter().any(|word| {
+                word.start_ms != first.start_ms
+                    || word
+                        .syllables
+                        .iter()
+                        .any(|syllable| syllable.start_ms != first.start_ms)
+            })
+        })
+    }
+
+    pub(crate) fn vocal_end_ms(&self) -> Option<u32> {
+        if self.has_word_timing() {
+            self.words
+                .iter()
+                .enumerate()
+                .map(|(index, word)| {
+                    let next = self.words.get(index + 1).map(|next| next.start_ms);
+                    word.finish_at(next, self.end_ms)
+                })
+                .max()
+        } else {
+            self.end_ms
+                .or_else(|| self.start_ms.map(|start| start.saturating_add(4_000)))
+        }
+    }
+
     pub fn is_active_at(&self, position_ms: u32) -> bool {
         let Some(start) = self.start_ms else {
             return false;
         };
-        if position_ms < start {
+        if position_ms < start || self.end_ms.is_some_and(|end| position_ms >= end) {
             return false;
         }
-        match self.end_ms {
-            Some(end) => position_ms < end,
-            None => true,
-        }
+        self.vocal_end_ms().is_none_or(|end| position_ms < end)
     }
 }
 
@@ -388,11 +434,6 @@ impl SyncedLyrics {
                     .map(|n| n.max(start + 250))
                     .unwrap_or(start + 4_000);
                 lines[i].end_ms = Some(line_end);
-                if let Some(last_word) = lines[i].words.last_mut()
-                    && last_word.end_ms.is_none()
-                {
-                    last_word.end_ms = Some(line_end.max(last_word.start_ms));
-                }
             }
         }
 
@@ -577,12 +618,20 @@ impl SyncedLyrics {
             .filter_map(|(i, l)| l.is_active_at(pos).then_some(i))
             .collect();
         if active.is_empty()
+            && self
+                .lines
+                .iter()
+                .rev()
+                .find_map(|line| line.start_ms)
+                .is_some_and(|last_start| last_start > pos)
+            && self
+                .active_interlude_at(raw_position_ms, user_offset_ms)
+                .is_none()
             && let Some(primary) = self.active_line_at(raw_position_ms, user_offset_ms)
         {
-            // Keep the most recent started lead line lit unless we are inside an explicit interlude.
-            if self.active_interlude_at(raw_position_ms, user_offset_ms).is_none() {
-                active.push(primary);
-            }
+            // Keep the scroll anchor lit across short gaps between lines, then
+            // let the final line dim as soon as the vocal timing has ended.
+            active.push(primary);
         }
         active
     }
@@ -848,6 +897,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ttml_span_wrapping_a_whole_line_is_not_word_timing() {
+        let raw = r#"<tt><body><div>
+            <p begin="2s" end="5s"><span begin="2s" end="5s">Paper lanterns glow</span></p>
+            <p begin="6s" end="8s"><span begin="6s">Silver</span> <span begin="6s">ripples</span></p>
+            </div></body></tt>"#;
+        let lyrics = parse_ttml(raw, LyricsSource::Unison).unwrap();
+        assert_eq!(lyrics.precision, TimingPrecision::Line);
+        assert_eq!(lyrics.lines[0].text, "Paper lanterns glow");
+        assert!(lyrics.lines.iter().all(|line| line.words.is_empty()));
+    }
+
+    #[test]
     fn ttml_parses_words_syllables_duets_bg_vocals_and_transliteration() {
         let doc = r#"<?xml version="1.0" encoding="UTF-8"?>
         <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
@@ -978,13 +1039,67 @@ mod tests {
         };
         let words = [word(1_000), word(1_800)];
         let fractions = |at| {
-            timed_words_at(&words, at)
+            timed_words_at(&words, at, None)
                 .map(|(_, fraction)| fraction)
                 .collect::<Vec<_>>()
         };
         assert_eq!(fractions(1_400), [0.5, 0.0]);
         assert_eq!(fractions(1_790), [0.9875, 0.0]);
-        assert_eq!(fractions(1_800), [1.0, 1.0]);
+        assert_eq!(fractions(1_800), [1.0, 0.0]);
+        assert_eq!(fractions(1_980), [1.0, 0.5]);
+        assert_eq!(fractions(2_160), [1.0, 1.0]);
+        assert_eq!(words[1].end_ms, None);
+        let bounded = timed_words_at(&words, 1_850, Some(1_900)).last().unwrap();
+        assert_eq!(bounded.1, 0.5);
+    }
+
+    #[test]
+    fn final_line_dims_at_vocal_end_even_with_a_long_outro() {
+        let word = |start_ms, end_ms| LyricWord {
+            start_ms,
+            end_ms,
+            text: "note".into(),
+            trailing_space: true,
+            syllables: Vec::new(),
+        };
+        let line = LyricLine {
+            start_ms: Some(5_000),
+            end_ms: Some(30_000),
+            words: vec![word(5_000, Some(5_200)), word(6_100, Some(6_900))],
+            ..Default::default()
+        };
+        let lyrics = SyncedLyrics {
+            precision: TimingPrecision::Word,
+            lines: vec![line],
+            ..Default::default()
+        };
+        let sweep = |at| {
+            timed_words_at(&lyrics.lines[0].words, at, lyrics.lines[0].end_ms)
+                .map(|(_, progress)| progress)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sweep(5_700), [1.0, 0.0]);
+        assert_eq!(sweep(6_500), [1.0, 0.5]);
+        assert_eq!(lyrics.active_lines_at(6_650, 200), [0]);
+        assert!(lyrics.active_lines_at(6_700, 200).is_empty());
+        assert_eq!(lyrics.active_line_at(15_000, 0), Some(0));
+        assert!(lyrics.active_lines_at(15_000, 0).is_empty());
+    }
+
+    #[test]
+    fn line_only_lyrics_dim_after_the_last_line_end() {
+        let lyrics = SyncedLyrics {
+            precision: TimingPrecision::Line,
+            lines: vec![LyricLine {
+                start_ms: Some(2_000),
+                end_ms: Some(4_000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!lyrics.has_word_sync());
+        assert_eq!(lyrics.active_lines_at(3_999, 0), [0]);
+        assert!(lyrics.active_lines_at(4_000, 0).is_empty());
     }
 
     #[test]

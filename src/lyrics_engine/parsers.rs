@@ -484,12 +484,14 @@ pub fn parse_ttml(raw: &str, source: LyricsSource) -> Option<SyncedLyrics> {
                         duet,
                         p_key.as_deref().and_then(|k| head_roman.get(k)).cloned(),
                     );
-                    for line in extracted {
-                        if !line.words.is_empty() {
+                    for mut line in extracted {
+                        if line.has_separate_timing_marks() {
                             any_word_timing = true;
                             if line.words.iter().any(|w| w.syllables.len() > 1) {
                                 any_syllable_timing = true;
                             }
+                        } else {
+                            line.words.clear();
                         }
                         lines.push(line);
                     }
@@ -946,15 +948,12 @@ fn fill_line_and_word_end_times(lines: &mut [LyricLine]) {
             }
         }
 
-        let line_end = lines[i].end_ms;
         let wlen = lines[i].words.len();
         for wi in 0..wlen {
             let next_w_start = lines[i].words.get(wi + 1).map(|w| w.start_ms);
             let word = &mut lines[i].words[wi];
             if word.end_ms.is_none() {
-                word.end_ms = next_w_start
-                    .or(line_end)
-                    .map(|e| e.max(word.start_ms + 80));
+                word.end_ms = next_w_start.filter(|&end| end > word.start_ms);
             }
             let word_end = word.end_ms;
             let slen = word.syllables.len();
@@ -962,9 +961,7 @@ fn fill_line_and_word_end_times(lines: &mut [LyricLine]) {
                 let next_s_start = word.syllables.get(si + 1).map(|s| s.start_ms);
                 let syl = &mut word.syllables[si];
                 if syl.end_ms.is_none() {
-                    syl.end_ms = next_s_start
-                        .or(word_end)
-                        .map(|e| e.max(syl.start_ms + 50));
+                    syl.end_ms = next_s_start.or(word_end).filter(|&end| end > syl.start_ms);
                 }
             }
         }

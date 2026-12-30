@@ -741,13 +741,13 @@ async fn cache_key_version_bump_invalidates_old_key_without_deleting_existing_ca
     let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
     std::fs::create_dir_all(&cache_dir).unwrap();
 
-    // Compute what the previous v2 fingerprint key would have been.
+    // Compute what the previous v3 fingerprint key would have been.
     let mut cfg = LyricsProviderConfig::default();
     cfg.provider_order = vec![LyricsProviderKind::Lrclib];
     cfg.enabled_providers = vec![LyricsProviderKind::Lrclib];
     let q = synthetic_query();
     let mut old_hasher = Sha256::new();
-    old_hasher.update(b"spotifast-lyrics-cfg-v2\0");
+    old_hasher.update(b"spotifast-lyrics-cfg-v3\0");
     old_hasher
         .update(b"order:l,\0word_sync:1\0tol:5\0custom_url:<disabled>\0local_dir:<disabled>\0");
     let old_fp: String = old_hasher

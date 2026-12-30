@@ -438,7 +438,6 @@ pub fn parse_spotify_rich_lyrics(json: &serde_json::Value) -> Option<SyncedLyric
                             end_ms: s_end,
                         }],
                     });
-                    has_authentic_syllables = true;
                 } else if let Some(n) = num_chars {
                     // Character-slice syllable format used by newer color-lyrics payloads
                     let offset: usize = words
@@ -461,14 +460,13 @@ pub fn parse_spotify_rich_lyrics(json: &serde_json::Value) -> Option<SyncedLyric
                                     end_ms: s_end,
                                 }],
                             });
-                            has_authentic_syllables = true;
                         }
                     }
                 }
             }
         }
 
-        lines.push(LyricLine {
+        let mut line = LyricLine {
             start_ms,
             end_ms,
             text: text.to_string(),
@@ -479,7 +477,13 @@ pub fn parse_spotify_rich_lyrics(json: &serde_json::Value) -> Option<SyncedLyric
             translation: None,
             furigana: Vec::new(),
             is_rtl: crate::bidi::is_rtl(text),
-        });
+        };
+        if line.has_separate_timing_marks() {
+            has_authentic_syllables = true;
+        } else {
+            line.words.clear();
+        }
+        lines.push(line);
     }
 
     if lines.is_empty() {
@@ -2758,7 +2762,7 @@ fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Pa
 
     let mut hasher = Sha256::new();
     // Recheck entries decided before the current provider decoders and matching rules.
-    hasher.update(b"spotifast-lyrics-cfg-v3\0");
+    hasher.update(b"spotifast-lyrics-cfg-v4\0");
 
     // Ordered enabled non-UserEdits providers (exact priority order matters!).
     hasher.update(b"order:");

@@ -1570,6 +1570,7 @@ fn paint_lyric_line(
                     ui,
                     &line.words,
                     pos_ms,
+                    line.end_ms,
                     lit,
                     effective_alpha,
                     font.clone(),
@@ -1646,6 +1647,7 @@ fn paint_word_synced_line(
     ui: &mut egui::Ui,
     words: &[LyricWord],
     pos_ms: u32,
+    line_end: Option<u32>,
     lit: f32,
     base_alpha: f32,
     font: egui::FontId,
@@ -1669,7 +1671,7 @@ fn paint_word_synced_line(
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
     let mut previous_has_space = false;
-    for (word, progress) in timed_words_at(words, pos_ms) {
+    for (word, progress) in timed_words_at(words, pos_ms, line_end) {
         let galley = ui.painter().layout_no_wrap(
             word.text.clone(),
             font.clone(),
@@ -1848,6 +1850,7 @@ fn furigana_word_progress(
     tokens: &[(String, Option<String>)],
     words: &[LyricWord],
     position_ms: u32,
+    line_end: Option<u32>,
 ) -> Option<Vec<f32>> {
     fn letters(s: &str) -> impl Iterator<Item = char> + '_ {
         s.chars().filter(|c| !c.is_whitespace())
@@ -1860,7 +1863,7 @@ fn furigana_word_progress(
     {
         return None;
     }
-    let mut coverage = timed_words_at(words, position_ms).flat_map(|(word, progress)| {
+    let mut coverage = timed_words_at(words, position_ms, line_end).flat_map(|(word, progress)| {
         let length = letters(&word.text).count();
         let covered = progress * length as f32;
         (0..length).map(move |index| (covered - index as f32).clamp(0.0, 1.0))
@@ -1909,7 +1912,7 @@ fn paint_furigana_line(
 
     let tokens = tokenize_furigana_spans(&line.furigana);
     let progress = (!line.is_rtl)
-        .then(|| furigana_word_progress(&tokens, &line.words, position_ms))
+        .then(|| furigana_word_progress(&tokens, &line.words, position_ms, line.end_ms))
         .flatten();
     let mut rows: Vec<(Vec<LaidFuri>, f32)> = vec![(Vec::new(), 0.0)];
 
@@ -2071,8 +2074,9 @@ fn schedule_animation_frame(
             if let Some(next_ms) = rich
                 .lines
                 .iter()
-                .filter_map(|l| l.start_ms)
-                .find(|&s| s > eff)
+                .flat_map(|line| [line.start_ms, line.vocal_end_ms()].into_iter().flatten())
+                .filter(|&ms| ms > eff)
+                .min()
             {
                 ctx.request_repaint_after(std::time::Duration::from_millis(u64::from(
                     next_ms - eff,
@@ -2115,14 +2119,14 @@ mod tests {
             },
         ];
         assert_eq!(
-            furigana_word_progress(&tokens, &words, 1500),
+            furigana_word_progress(&tokens, &words, 1500, None),
             Some(vec![1.0, 0.0, 0.0])
         );
         assert_eq!(
-            furigana_word_progress(&tokens, &words, 2600),
+            furigana_word_progress(&tokens, &words, 2600, None),
             Some(vec![1.0, 1.0, 0.5])
         );
-        assert!(furigana_word_progress(&tokens, &words[..1], 1500).is_none());
+        assert!(furigana_word_progress(&tokens, &words[..1], 1500, None).is_none());
     }
 
     #[test]
