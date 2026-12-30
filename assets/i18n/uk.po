@@ -4476,3 +4476,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "хв"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "Вибрати джерело тексту"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "Синхронізація за рядками"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "Жодне джерело не знайшло тексту для цього запису."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "Текст без синхронізації"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "Повторити пошук"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Надсилає назву треку, виконавця, альбом і тривалість до Unison."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Не вдалося перевірити деякі джерела текстів. Повторіть пошук."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "Синхронізація за складами"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "Синхронізація за словами"

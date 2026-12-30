@@ -4408,3 +4408,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "min"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "Välj källa för låttext"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "Synkad per rad"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "Ingen källa hittade någon låttext för den här inspelningen."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "Osynkad text"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "Sök igen"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Skickar låttitel, artist, album och speltid till Unison."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Vissa textkällor kunde inte kontrolleras. Sök igen."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "Synkad per stavelse"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "Synkad per ord"

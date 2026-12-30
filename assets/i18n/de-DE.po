@@ -4472,3 +4472,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "Min."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "Liedtextquelle wählen"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "Zeilensynchron"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "Keine Quelle hat einen passenden Liedtext für diese Aufnahme gefunden."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "Nur Text"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "Erneut suchen"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Sendet Titel, Interpret, Album und Dauer an Unison."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Einige Liedtextquellen konnten nicht geprüft werden. Suche erneut starten."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "Silbensynchron"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "Wortsynchron"

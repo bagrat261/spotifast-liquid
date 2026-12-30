@@ -4279,3 +4279,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "分鐘"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "選擇歌詞來源"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "逐行同步"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "找不到與這個錄音相符的歌詞。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "未同步文字"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "重新搜尋"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "將曲名、藝人、專輯與長度傳送至 Unison。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "部分歌詞來源無法查詢，請再試一次。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "逐音節同步"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "逐詞同步"

@@ -4364,3 +4364,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "분"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "가사 출처 선택"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "줄 단위 동기화"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "이 녹음과 일치하는 가사를 찾지 못했습니다."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "동기화되지 않은 텍스트"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "다시 검색"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "곡 제목, 아티스트, 앨범 및 재생 시간을 Unison에 보냅니다."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "일부 가사 출처를 확인할 수 없습니다. 다시 검색해 주세요."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "음절 단위 동기화"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "단어 단위 동기화"

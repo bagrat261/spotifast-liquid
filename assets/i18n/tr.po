@@ -4435,3 +4435,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "dk"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "Şarkı sözü kaynağını seç"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "Satır bazında eşzamanlı"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "Hiçbir kaynak bu kayda uygun şarkı sözü bulamadı."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "Eşzamanlamasız metin"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "Tekrar ara"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Parça adını, sanatçıyı, albümü ve süreyi Unison’a gönderir."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Bazı şarkı sözü kaynakları kontrol edilemedi. Tekrar aramayı dene."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "Hece bazında eşzamanlı"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "Sözcük bazında eşzamanlı"

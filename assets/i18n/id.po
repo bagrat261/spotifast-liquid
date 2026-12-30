@@ -4381,3 +4381,39 @@ msgstr ""
 "atau mesin virtual ini tidak menyediakannya. Pasang driver grafis, atau "
 "aktifkan akselerasi GPU untuk mesin virtual. Buka {url} untuk membaca lebih "
 "lanjut?"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "Pilih sumber lirik"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "Sinkron per baris"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "Tidak ada sumber yang menemukan lirik untuk rekaman ini."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "Teks tanpa sinkronisasi"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "Cari lagi"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "Mengirim judul lagu, artis, album, dan durasi ke Unison."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Beberapa sumber lirik tidak dapat diperiksa. Coba cari lagi."
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "Sinkron per suku kata"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "Sinkron per kata"

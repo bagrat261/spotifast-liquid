@@ -4221,3 +4221,39 @@ msgid ""
 "virtual machine does not provide one. Install the graphics driver, or turn "
 "on GPU acceleration for the virtual machine. Open {url} to read more?"
 msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr ""
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr ""
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr ""

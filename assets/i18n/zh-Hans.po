@@ -4273,3 +4273,39 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "分钟"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Choose lyrics source"
+msgstr "选择歌词来源"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Line-synced"
+msgstr "逐行同步"
+
+#: src/ui/advanced_lyrics.rs
+msgid "No source found lyrics matching this recording."
+msgstr "未找到与此录音匹配的歌词。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Plain text"
+msgstr "无同步文本"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Retry search"
+msgstr "重新搜索"
+
+#: src/ui/liquid_glass.rs
+msgid "Sends the track title, artist, album and duration to Unison."
+msgstr "将曲名、艺人、专辑和时长发送给 Unison。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "部分歌词来源无法查询，请重试。"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Syllable-synced"
+msgstr "逐音节同步"
+
+#: src/ui/advanced_lyrics.rs
+msgid "Word-synced"
+msgstr "逐词同步"

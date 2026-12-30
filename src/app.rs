@@ -39577,7 +39577,9 @@ mod tests {
                     viewport.fullscreen = Some(fullscreen);
                     viewport.minimized = Some(minimized);
                     let mut output = ctx.run_ui(input, |ui| {
-                        app.background_frame(ui.ctx());
+                        // Process the UI's scroll actions without starting unrelated
+                        // background timers that affect the viewport repaint delay.
+                        app.apply_actions(ui.ctx());
                         app.frame_ui(ui);
                     });
                     output.textures_delta.clear();

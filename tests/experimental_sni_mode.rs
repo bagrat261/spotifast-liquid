@@ -1092,11 +1092,17 @@ async fn proxy_bridge_sni_direct_tunnels_mapped_spotify_host_and_blocks_non_spot
 fn cli_sni_check_rejects_missing_or_disallowed_inputs_without_launching_gui() {
     let bin = env!("CARGO_BIN_EXE_spotifast");
 
-    // Missing --sni-ip / --sni-list
-    let out = Command::new(bin).arg("--sni-check").output().unwrap();
+    // An explicit missing list must fail even if a packaged list is present.
+    let missing = std::env::temp_dir().join(format!("spotifast-missing-sni-{}.txt", std::process::id()));
+    assert!(!missing.exists());
+    let out = Command::new(bin)
+        .args(["--sni-check", "--sni-list"])
+        .arg(missing)
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("--sni-ip"),
+        String::from_utf8_lossy(&out.stderr).contains("unable to read SNI list"),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
