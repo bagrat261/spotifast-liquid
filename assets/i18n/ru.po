@@ -4465,3 +4465,27 @@ msgstr ""
 
 #~ msgid "min"
 #~ msgstr "мин"
+
+msgid "Some lyrics sources could not be checked. Try the search again."
+msgstr "Часть источников недоступна. Попробуй поискать текст ещё раз."
+
+msgid "No source found lyrics matching this recording."
+msgstr "Для этой версии песни подходящего текста не найдено."
+
+msgid "Retry search"
+msgstr "Повторить поиск"
+
+msgid "Choose lyrics source"
+msgstr "Выбрать источник"
+
+msgid "Syllable-synced"
+msgstr "По слогам"
+
+msgid "Word-synced"
+msgstr "По словам"
+
+msgid "Line-synced"
+msgstr "По строкам"
+
+msgid "Plain text"
+msgstr "Без синхронизации"

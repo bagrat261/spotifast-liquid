@@ -10023,6 +10023,69 @@ mod tests {
         app.backend.shutdown();
     }
 
+    #[test]
+    fn karaoke_stage_missing_lyrics_offers_a_fresh_search() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+
+        let (ctx, mut app) = accessible_app("karaoke-missing");
+        apply_flags(&mut app, None, Some("advanced-lyrics-embedded"));
+        app.lyrics = Loadable::Loaded(None);
+        app.synced_lyrics = Loadable::Loaded(None);
+
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let retry = accessible_node(&tree, "Retry search", Role::Button);
+        app.lyrics_following = false;
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(retry, AccessibleAction::Click, None)],
+        );
+        assert!(
+            app.lyrics_following,
+            "retry starts following the new lookup"
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn karaoke_stage_keeps_capsule_visible_while_volume_has_focus() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        let (ctx, mut app) = accessible_app("karaoke-capsule-focus");
+        apply_flags(&mut app, None, Some("advanced-lyrics-embedded"));
+        app.lyrics_fullscreen = Some(true);
+
+        let mut frame = |time, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560.0, 600.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        frame(0.0, vec![]);
+        frame(3.0, vec![]);
+        let tree = frame(4.0, vec![]);
+        assert!(crate::ui::advanced_lyrics::fullscreen_chrome_alpha(&ctx) < 0.05);
+        let volume = accessible_node(&tree, "Volume (%)", Role::Slider);
+        frame(
+            4.1,
+            vec![accessible_action(volume, AccessibleAction::Focus, None)],
+        );
+        frame(4.5, vec![]);
+        frame(7.5, vec![]);
+        assert!(crate::ui::advanced_lyrics::fullscreen_chrome_alpha(&ctx) > 0.95);
+        app.backend.shutdown();
+    }
+
     /// Staged fixture combinations never leave both side panels open,
     /// no matter the surface order: the queue wins.
     #[cfg(feature = "demo")]

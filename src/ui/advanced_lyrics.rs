@@ -25,7 +25,8 @@ use crate::app::App;
 use crate::experimental_prefs::{ALLOWED_FPS_CAPS, AdvancedLyricsPrefs, StageControlsPlacement};
 use crate::i18n::gettext;
 use crate::lyrics_engine::{
-    DuetSide, LyricLine, LyricWord, LyricsSource, SyncedLyrics, TimingPrecision, VocalRole,
+    AttemptStatus, DuetSide, LyricLine, LyricWord, LyricsLookupReport, LyricsSource, SyncedLyrics,
+    TimingPrecision, VocalRole,
 };
 use crate::model::{Action, Loadable};
 use crate::theme::{self, Icon};
@@ -301,7 +302,7 @@ pub(crate) fn fullscreen_chrome_alpha(ctx: &egui::Context) -> f32 {
 pub(super) fn fullscreen_chrome_opacity(
     app: &App,
     ctx: &egui::Context,
-    settings_open: bool,
+    keep_visible: bool,
     interactive_zones: &[Rect],
 ) -> f32 {
     let (now, pointer_pos, had_interaction) = ctx.input(|i| {
@@ -332,14 +333,13 @@ pub(super) fn fullscreen_chrome_opacity(
         _ => false,
     };
 
-    if pointer_moved || had_interaction || hovering_chrome || settings_open || app.dialog.is_some()
-    {
+    if pointer_moved || had_interaction || hovering_chrome || keep_visible || app.dialog.is_some() {
         state.last_activity = now;
     }
     state.last_pointer = pointer_pos;
 
     let elapsed = (now - state.last_activity).max(0.0);
-    let visible_target = if settings_open
+    let visible_target = if keep_visible
         || app.dialog.is_some()
         || hovering_chrome
         || elapsed < FULLSCREEN_CHROME_IDLE_SECS
@@ -349,7 +349,7 @@ pub(super) fn fullscreen_chrome_opacity(
         0.0
     };
 
-    if visible_target > 0.5 && !settings_open && app.dialog.is_none() && !hovering_chrome {
+    if visible_target > 0.5 && !keep_visible && app.dialog.is_none() && !hovering_chrome {
         let remaining = (FULLSCREEN_CHROME_IDLE_SECS - elapsed).max(0.05);
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
     }
@@ -369,8 +369,15 @@ fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
     let wide = full && w >= 950.0;
     let footer_h = if under_cover_controls { 124.0 } else { 88.0 };
     let left = area.left() + w * if wide { 0.05 } else { 0.035 };
-    let side = (w * if wide { 0.26 } else { 0.30 })
-        .max(142.0)
+    let compact = w < 640.0;
+    let desired_side = if wide {
+        w * 0.26
+    } else if compact {
+        (w * 0.23).min(146.0)
+    } else {
+        w * 0.30
+    };
+    let side = desired_side
         .min(area.height() - footer_h)
         .min(if wide { 480.0 } else { 440.0 })
         .max(0.0);
@@ -385,7 +392,7 @@ fn columns(area: Rect, full: bool, under_cover_controls: bool) -> (Rect, Rect) {
         (w * 0.03).clamp(16.0, 36.0)
     };
     let mut lyrics = area;
-    lyrics.min.x = (card.right() + gap).min(area.right() - 160.0);
+    lyrics.min.x = card.right() + gap;
     lyrics.max.x -= w * if wide { 0.045 } else { 0.025 };
     (card, lyrics)
 }
@@ -436,12 +443,21 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
     head.min.y += inset + 8.0;
     head.max.y = head.top() + 38.0;
 
+    let mut area = rect;
+    area.min.y = head.bottom() + 6.0;
+    area.max.y -= 16.0;
+    let (under_cover, _) = columns(area, full, true);
     let show_under_cover = prefs.show_media_controls
-        && prefs.stage_controls == StageControlsPlacement::UnderCover;
-    let show_bottom_rail = full
-        && prefs.show_media_controls
-        && prefs.stage_controls == StageControlsPlacement::Bottom;
+        && prefs.stage_controls == StageControlsPlacement::UnderCover
+        && !prefs.cinema_mode
+        && under_cover.width() >= 142.0;
+    let show_bottom_rail = full && prefs.show_media_controls && !show_under_cover;
+    if show_bottom_rail {
+        // Keep the text in place when the capsule fades in or out.
+        area.max.y -= 56.0;
+    }
     let bar_rect = panels::floating_capsule_rect(rect);
+    let rail_focused = show_bottom_rail && widgets::keyboard_within(ui, bar_rect);
 
     let chrome_alpha = if full {
         let header_zone = Rect::from_min_max(rect.min, pos2(rect.right(), head.bottom() + 8.0));
@@ -450,7 +466,12 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         } else {
             vec![header_zone]
         };
-        fullscreen_chrome_opacity(app, ui.ctx(), app.lyrics_spring_fullscreen.settings_open, &zones)
+        fullscreen_chrome_opacity(
+            app,
+            ui.ctx(),
+            app.lyrics_spring_fullscreen.settings_open || rail_focused,
+            &zones,
+        )
     } else {
         1.0
     };
@@ -512,16 +533,9 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         });
     }
 
-    let mut area = rect;
-    area.min.y = head.bottom() + 6.0;
-    area.max.y -= if show_bottom_rail && chrome_alpha > 0.05 {
-        72.0
-    } else {
-        16.0
-    };
     let (card, lyrics) = columns(area, full, show_under_cover);
     let single = prefs.cinema_mode
-        || card.width() < 138.0
+        || card.width() < 76.0
         || lyrics.width() < 160.0
         || app.now_playing().is_none();
     let body = if single {
@@ -537,7 +551,8 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
         content.add_space(10.0);
     }
     let scrolling = render_karaoke_list(app, &mut content, pos_ms, full);
-    if show_bottom_rail && chrome_alpha > 0.01 {
+    // Keep the controls registered for Tab navigation while they are transparent.
+    if show_bottom_rail {
         ui.scope(|ui| {
             ui.multiply_opacity(chrome_alpha);
             panels::paint_floating_media_controls(app, ui, bar_rect, pos_ms);
@@ -578,6 +593,7 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
                     if let Some(label) = lyrics_attribution_badge(app) {
                         paint_attribution_pill(ui, &label);
                     }
+                    lyrics_source_menu(app, ui);
                 });
                 inline_controls_card(app, ui, false);
             });
@@ -1148,13 +1164,7 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             {
                 app.adjust_lyrics_offset(500);
             }
-            if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app)
-                && small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
-                    .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
-                    .clicked()
-            {
-                app.actions.push(Action::SwitchLyricsSource(alt_provider));
-            }
+            lyrics_source_menu(app, ui);
             if small_glass_chip(ui, "Import .ttml/.lrc…", false).clicked() {
                 app.pick_and_import_lyrics_file(ui.ctx());
             }
@@ -1170,6 +1180,84 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
 /// Core karaoke list with spring-based scrolling, progressive word sweep,
 /// background vocals, duets, instrumental interludes, furigana, romanization, and RTL.
 /// Returns `true` if the scroll spring is currently moving.
+fn lookup_empty_description(report: Option<&LyricsLookupReport>, failed: bool) -> &'static str {
+    let incomplete = report.is_some_and(|report| {
+        report.attempts.iter().any(|attempt| match &attempt.status {
+            AttemptStatus::Error(_) => true,
+            AttemptStatus::Skipped(reason) => {
+                matches!(
+                    reason.as_str(),
+                    "HTTP client unavailable" | "playback session offline"
+                )
+            }
+            _ => false,
+        })
+    });
+    if failed || incomplete {
+        "Some lyrics sources could not be checked. Try the search again."
+    } else {
+        "No source found lyrics matching this recording."
+    }
+}
+
+fn lyrics_lookup_empty(app: &mut App, ui: &mut egui::Ui, track_uri: &str, failed: bool) {
+    let palette = theme::Palette::dark();
+    let report = app
+        .lyrics_lookup_report
+        .as_ref()
+        .filter(|report| report.track_uri == track_uri);
+    widgets::empty_state(
+        ui,
+        &palette,
+        Icon::Mic,
+        &gettext(app.locale, "No lyrics"),
+        &gettext(app.locale, lookup_empty_description(report, failed)),
+    );
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        if theme::pill_button(ui, &palette, &gettext(app.locale, "Retry search"), false).clicked() {
+            app.actions.push(Action::RetryLyrics);
+        }
+        lyrics_source_menu(app, ui);
+    });
+}
+
+fn lyrics_source_menu(app: &mut App, ui: &mut egui::Ui) {
+    if app.lyrics_alternatives.is_empty() {
+        return;
+    }
+    let locale = app.locale;
+    let selected = app
+        .lyrics_lookup_report
+        .as_ref()
+        .and_then(|report| report.selected_provider);
+    let picked = ui
+        .menu_button(gettext(locale, "Choose lyrics source"), |ui| {
+            for (provider, lyrics) in &app.lyrics_alternatives {
+                let timing = match lyrics.precision {
+                    TimingPrecision::Syllable => "Syllable-synced",
+                    TimingPrecision::Word => "Word-synced",
+                    TimingPrecision::Line => "Line-synced",
+                    TimingPrecision::Plain => "Plain text",
+                };
+                let name = format!("{} · {}", provider.label(), gettext(locale, timing));
+                if ui
+                    .selectable_label(Some(*provider) == selected, name)
+                    .clicked()
+                {
+                    ui.close();
+                    return Some(*provider);
+                }
+            }
+            None
+        })
+        .inner
+        .flatten();
+    if let Some(provider) = picked {
+        app.actions.push(Action::SwitchLyricsSource(provider));
+    }
+}
+
 fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscreen: bool) -> bool {
     let dark = theme::Palette::dark();
     let Some(now) = app.now_playing() else {
@@ -1188,30 +1276,12 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
             widgets::loading_row(ui, &dark, app.locale);
             return false;
         }
-        Loadable::Failed(err) => {
-            theme::text(
-                ui,
-                format!("Couldn't fetch lyrics: {err}"),
-                theme::regular(13.0),
-                Color32::WHITE,
-            );
-            ui.add_space(8.0);
-            if theme::pill_button(ui, &dark, &gettext(app.locale, "Try again"), false).clicked() {
-                app.actions.push(Action::RetryLyrics);
-            }
+        Loadable::Failed(_) => {
+            lyrics_lookup_empty(app, ui, &now.uri, true);
             return false;
         }
         Loadable::Loaded(None) => {
-            widgets::empty_state(
-                ui,
-                &dark,
-                Icon::Mic,
-                &gettext(app.locale, "No lyrics"),
-                &gettext(
-                    app.locale,
-                    "Import a .ttml, .elrc, or .lrc file from Settings.",
-                ),
-            );
+            lyrics_lookup_empty(app, ui, &now.uri, false);
             return false;
         }
         Loadable::Loaded(Some(l)) if l.instrumental => {
@@ -1500,6 +1570,7 @@ fn paint_lyric_line(
                     avail_w,
                     right_aligned,
                     stage,
+                    pos_ms,
                 )
             } else {
                 paint_line_synced_text(
@@ -1833,6 +1904,40 @@ fn tokenize_furigana_spans(spans: &[crate::lyrics_engine::FuriganaSpan]) -> Vec<
     tokens
 }
 
+// Word and ruby boundaries can differ. Map each ruby token onto the timed
+// characters only when both streams represent the same text.
+fn furigana_word_progress(
+    tokens: &[(String, Option<String>)],
+    words: &[LyricWord],
+    position_ms: u32,
+) -> Option<Vec<f32>> {
+    fn letters(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.chars().filter(|c| !c.is_whitespace())
+    }
+    if words.is_empty()
+        || !tokens
+            .iter()
+            .flat_map(|(surface, _)| letters(surface))
+            .eq(words.iter().flat_map(|word| letters(&word.text)))
+    {
+        return None;
+    }
+    let mut coverage = words.iter().flat_map(|word| {
+        let length = letters(&word.text).count();
+        let covered = word.progress_at(position_ms) * length as f32;
+        (0..length).map(move |index| (covered - index as f32).clamp(0.0, 1.0))
+    });
+    Some(
+        tokens
+            .iter()
+            .map(|(surface, _)| {
+                let length = letters(surface).count();
+                coverage.by_ref().take(length).sum::<f32>() / length.max(1) as f32
+            })
+            .collect(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_furigana_line(
     ui: &mut egui::Ui,
@@ -1843,6 +1948,7 @@ fn paint_furigana_line(
     avail_w: f32,
     right_aligned: bool,
     centered: bool,
+    position_ms: u32,
 ) -> egui::Response {
     let main_color = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
     let furi_size = ((base_size * 0.42).clamp(9.0, 14.0) * 0.5).round() * 2.0;
@@ -1860,16 +1966,20 @@ fn paint_furigana_line(
         g_furi: Option<std::sync::Arc<egui::Galley>>,
         w: f32,
         is_space_only: bool,
+        progress: Option<f32>,
     }
 
     let tokens = tokenize_furigana_spans(&line.furigana);
+    let progress = (!line.is_rtl)
+        .then(|| furigana_word_progress(&tokens, &line.words, position_ms))
+        .flatten();
     let mut rows: Vec<(Vec<LaidFuri>, f32)> = vec![(Vec::new(), 0.0)];
 
-    for (surface, reading) in tokens {
+    for (i, (surface, reading)) in tokens.into_iter().enumerate() {
         let is_space_only = reading.is_none() && surface.trim().is_empty();
         let g_main = ui
             .painter()
-            .layout_no_wrap(surface, main_font.clone(), main_color);
+            .layout_no_wrap(surface, main_font.clone(), Color32::PLACEHOLDER);
         let g_furi = reading.map(|r| {
             ui.painter()
                 .layout_no_wrap(r, furi_font.clone(), furi_color)
@@ -1893,6 +2003,7 @@ fn paint_furigana_line(
             g_furi,
             w,
             is_space_only,
+            progress: progress.as_ref().map(|values| values[i]),
         });
         cur.1 += w;
     }
@@ -1920,8 +2031,21 @@ fn paint_furigana_line(
                     let fx = x + (item.w - gf.size().x) * 0.5;
                     painter.galley(pos2(fx, y), gf, furi_color);
                 }
-                let mx = x + (item.w - item.g_main.size().x) * 0.5;
-                painter.galley(pos2(mx, y + furi_size + 2.0), item.g_main, main_color);
+                let width = item.g_main.size().x;
+                let origin = pos2(x + (item.w - width) * 0.5, y + furi_size + 2.0);
+                if let Some(progress) = item.progress.filter(|_| lit > 0.0) {
+                    let dim = main_color.gamma_multiply(1.0 - 0.52 * lit);
+                    painter.galley(origin, item.g_main.clone(), dim);
+                    let fill =
+                        Rect::from_min_size(origin, vec2(progress * width, item.g_main.size().y));
+                    if fill.is_positive() {
+                        painter
+                            .with_clip_rect(fill)
+                            .galley(origin, item.g_main, main_color);
+                    }
+                } else {
+                    painter.galley(origin, item.g_main, main_color);
+                }
             }
             x += item.w;
         }
@@ -2026,6 +2150,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timed_furigana_uses_real_word_boundaries() {
+        let tokens = [
+            ("か".into(), None),
+            ("な".into(), None),
+            ("うた".into(), None),
+        ];
+        let words = [
+            LyricWord {
+                text: "かな".into(),
+                start_ms: 1000,
+                end_ms: Some(2000),
+                trailing_space: false,
+                syllables: vec![],
+            },
+            LyricWord {
+                text: "うた".into(),
+                start_ms: 2100,
+                end_ms: Some(3100),
+                trailing_space: false,
+                syllables: vec![],
+            },
+        ];
+        assert_eq!(
+            furigana_word_progress(&tokens, &words, 1500),
+            Some(vec![1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            furigana_word_progress(&tokens, &words, 2600),
+            Some(vec![1.0, 1.0, 0.5])
+        );
+        assert!(furigana_word_progress(&tokens, &words[..1], 1500).is_none());
+    }
+
+    #[test]
+    fn empty_lookup_distinguishes_no_match_and_unavailable_sources() {
+        use crate::lyrics_engine::{LyricsProviderKind, ProviderAttempt};
+
+        let mut report = LyricsLookupReport {
+            attempts: vec![ProviderAttempt {
+                provider: LyricsProviderKind::Lrclib,
+                status: AttemptStatus::Miss,
+                latency_ms: 0,
+                match_score: None,
+                duration_delta_ms: None,
+                note: None,
+            }],
+            ..LyricsLookupReport::default()
+        };
+        assert!(lookup_empty_description(Some(&report), false).contains("matching"));
+        report.attempts[0].status = AttemptStatus::Error("raw error detail".into());
+        let description = lookup_empty_description(Some(&report), false);
+        assert!(description.contains("could not be checked"));
+        assert!(!description.contains("raw error detail"));
+        assert!(lookup_empty_description(None, true).contains("could not be checked"));
+    }
+
+    #[test]
     fn karaoke_columns_fit_narrow_and_wide_stages() {
         for (width, height, full) in [
             (420., 320., false),
@@ -2037,7 +2218,11 @@ mod tests {
                 let stage = Rect::from_min_size(pos2(220., 80.), vec2(width, height));
                 let (card, lyrics) = columns(stage, full, under_cover);
                 assert!(stage.contains_rect(card) && stage.contains_rect(lyrics));
-                assert!(card.width() >= 138. && lyrics.width() >= 160.);
+                assert!(card.width() >= 96. && lyrics.width() >= 160.);
+                if width < 640.0 {
+                    assert!(card.width() <= width * 0.24);
+                    assert!(lyrics.width() >= width * 0.66);
+                }
                 assert!(card.right() + 12. <= lyrics.left());
             }
         }
@@ -2243,7 +2428,7 @@ mod tests {
         let avail_w = 240.0;
         let mut measured_h = 0.0;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let resp = paint_furigana_line(ui, &line, 1.0, 1.0, 22.0, avail_w, false, false);
+            let resp = paint_furigana_line(ui, &line, 1.0, 1.0, 22.0, avail_w, false, false, 0);
             measured_h = resp.rect.height();
             assert!(
                 (resp.rect.width() - avail_w).abs() < 0.5,

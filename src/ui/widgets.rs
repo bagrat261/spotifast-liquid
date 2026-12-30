@@ -3400,7 +3400,7 @@ const SHELF_ARROW: f32 = 32.0;
 const SHELF_ARROW_INSET: f32 = 8.0;
 
 /// Whether the widget with the keyboard's focus shows inside `area` of `ui`.
-fn keyboard_within(ui: &Ui, area: Rect) -> bool {
+pub(super) fn keyboard_within(ui: &Ui, area: Rect) -> bool {
     // Reading a widget's response while the pointer presses elsewhere takes
     // the focus from it, even when it was given in this same frame.
     if ui.input(|input| input.pointer.any_pressed() || input.pointer.any_click()) {
