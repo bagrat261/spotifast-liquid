@@ -1070,6 +1070,8 @@ pub struct App {
     lyrics_request_id: u64,
     /// Request id whose final `Event::RichLyrics` has already been applied.
     lyrics_rich_final_request_id: u64,
+    /// `(track_uri, provider_config_fingerprint)` for the last next-track lyrics prefetch.
+    lyrics_prefetched_key: Option<(String, String)>,
     /// `true` once the user explicitly chooses a source, saves an editor edit, or imports
     /// lyrics for the current track so background upgrades never overwrite their choice.
     lyrics_user_locked: bool,
@@ -2018,6 +2020,7 @@ impl App {
             lyrics_uri: None,
             lyrics_request_id: 0,
             lyrics_rich_final_request_id: 0,
+            lyrics_prefetched_key: None,
             lyrics_user_locked: false,
             lyrics_offset_user_set: false,
             lyrics_retries: 0,
@@ -4556,6 +4559,11 @@ impl App {
                                     next
                                 }
                             };
+                            if !matches!(self.lyrics, Loadable::Loading)
+                                && !matches!(self.synced_lyrics, Loadable::Loading)
+                            {
+                                self.maybe_prefetch_next_lyrics();
+                            }
                         }
                     }
                 }
@@ -4645,6 +4653,7 @@ impl App {
                         }
                         if is_final {
                             self.lyrics_rich_final_request_id = request_id;
+                            self.maybe_prefetch_next_lyrics();
                         }
                     }
                 }
@@ -5651,6 +5660,7 @@ impl App {
         self.queue_shuffle_pending = None;
         self.queue_reorder_pending = None;
         self.queue_removed = None;
+        self.lyrics_prefetched_key = None;
         self.devices.clear();
         self.control_devices_stale = true;
         self.devices_fetched_at = None;
@@ -6430,6 +6440,70 @@ impl App {
             local_file,
             provider_config: self.exp_prefs.lyrics.providers.clone(),
             bypass_cache,
+            override_sync: self.lyrics_overrides.pending_sync(),
+        })));
+    }
+
+    pub(crate) fn clear_lyrics_prefetch(&mut self) {
+        self.lyrics_prefetched_key = None;
+    }
+
+    fn lyrics_visible(&self) -> bool {
+        self.show_lyrics_panel || self.lyrics_fullscreen.is_some()
+    }
+
+    fn next_upcoming_track(&self, current_uri: &str) -> Option<&crate::api::models::Track> {
+        let queue = self.queue.get()?;
+        queue.queue.iter().find_map(|item| match item {
+            crate::api::models::PlayableItem::Track(track)
+                if !track.uri.is_empty() && track.uri != current_uri =>
+            {
+                Some(track)
+            }
+            _ => None,
+        })
+    }
+
+    fn maybe_prefetch_next_lyrics(&mut self) {
+        if self.offline || !self.lyrics_visible() {
+            return;
+        }
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        if now.resuming
+            || matches!(self.lyrics, Loadable::Loading)
+            || matches!(self.synced_lyrics, Loadable::Loading)
+        {
+            return;
+        }
+        let Some(next) = self.next_upcoming_track(&now.uri).cloned() else {
+            return;
+        };
+        let local_file = self.local_file(&next.uri).map(std::path::Path::to_path_buf);
+        let fingerprint = crate::lyrics_engine::settings_cache_fingerprint(
+            &self.exp_prefs.lyrics.providers,
+            local_file.as_deref(),
+        );
+        let key = (next.uri.clone(), fingerprint);
+        if self.lyrics_prefetched_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.lyrics_prefetched_key = Some(key);
+        let artist = next.artist_names();
+        let album = next.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+        self.backend.send(Command::PrefetchLyrics(Box::new(LyricsRequest {
+            request_id: 0,
+            uri: next.uri,
+            query: crate::lyrics::Query {
+                artist,
+                title: next.name,
+                album,
+                duration_ms: next.duration_ms,
+            },
+            local_file,
+            provider_config: self.exp_prefs.lyrics.providers.clone(),
+            bypass_cache: false,
             override_sync: self.lyrics_overrides.pending_sync(),
         })));
     }
@@ -11227,6 +11301,7 @@ impl App {
                         .map(|item| item.uri().to_string())
                         .collect();
                     self.request_contains(uris);
+                    self.maybe_prefetch_next_lyrics();
                 }
             }
             ApiResponse::RecentlyPlayed {
@@ -17986,6 +18061,7 @@ impl App {
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();
+                    self.maybe_prefetch_next_lyrics();
                 }
             }
             Action::ToggleFriendsPanel => {
@@ -18033,6 +18109,7 @@ impl App {
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();
+                    self.maybe_prefetch_next_lyrics();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                 } else if !fullscreen {
                     self.leave_lyrics_fullscreen(ctx);
@@ -24186,6 +24263,157 @@ mod tests {
             Some("spotify:track:b"),
             "fullscreen requests the new track's lyrics"
         );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn prefetch_next_lyrics_selects_one_track_guards_state_and_deduplicates() {
+        use crate::api::models::{Album, ArtistRef, Episode, PlayableItem, Queue, Track};
+        use crate::lyrics_engine::{LyricsLookupReport, LyricsProviderKind};
+
+        let mut app = test_app("lyrics-prefetch-scheduling");
+        let ctx = egui::Context::default();
+        let track = |uri: &str, name: &str| {
+            PlayableItem::Track(Track {
+                uri: uri.into(),
+                id: Some(uri.rsplit(':').next().unwrap_or_default().into()),
+                name: name.into(),
+                duration_ms: 180_000,
+                artists: vec![ArtistRef {
+                    uri: None,
+                    id: Some("a1".into()),
+                    name: "Nova Pulse".into(),
+                }],
+                album: Some(Album {
+                    name: "Test Album".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let episode = |uri: &str| {
+            PlayableItem::Episode(Episode {
+                uri: uri.into(),
+                id: "ep1".into(),
+                name: "Episode 1".into(),
+                ..Default::default()
+            })
+        };
+
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:now".into(),
+            title: "Current".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.queue = Loadable::Loaded(Queue {
+            currently_playing: None,
+            queue: vec![
+                episode("spotify:episode:skip_me"),
+                track("spotify:track:now", "Current Duplicate"),
+                track("", "Empty URI"),
+                track("spotify:track:next_1", "Next One"),
+                track("spotify:track:next_2", "Next Two"),
+            ],
+        });
+        app.lyrics = Loadable::Loaded(None);
+        app.synced_lyrics = Loadable::Loaded(None);
+        app.lyrics_uri = Some("spotify:track:now".into());
+        app.lyrics_request_id = 1;
+
+        // 1. Offline: never prefetches even when panel is open.
+        app.offline = true;
+        app.show_lyrics_panel = true;
+        app.maybe_prefetch_next_lyrics();
+        assert!(app.backend.lyrics_prefetch_requests().is_empty());
+
+        // 2. Online, lyrics panel closed: never prefetches.
+        app.offline = false;
+        app.show_lyrics_panel = false;
+        app.maybe_prefetch_next_lyrics();
+        assert!(app.backend.lyrics_prefetch_requests().is_empty());
+
+        // 3. While current lyrics are Loading: does not compete.
+        app.show_lyrics_panel = true;
+        app.lyrics = Loadable::Loading;
+        app.synced_lyrics = Loadable::Loading;
+        app.maybe_prefetch_next_lyrics();
+        assert!(app.backend.lyrics_prefetch_requests().is_empty());
+
+        // 4. While resuming: does not prefetch.
+        app.lyrics = Loadable::Loaded(None);
+        app.synced_lyrics = Loadable::Loaded(None);
+        let mut resuming_now = app.now_playing().unwrap();
+        resuming_now.resuming = true;
+        app.frame_now = Some(resuming_now);
+        app.maybe_prefetch_next_lyrics();
+        assert!(app.backend.lyrics_prefetch_requests().is_empty());
+        app.frame_now = None;
+
+        // 5. All guards met: skips episode, duplicate current URI, empty URI, and picks ONLY next_1.
+        app.show_lyrics_panel = false;
+        app.apply(Action::ToggleLyricsPanel, &ctx);
+        assert_eq!(
+            app.backend.lyrics_prefetch_requests(),
+            vec!["spotify:track:next_1".to_string()]
+        );
+
+        // 6. Repeated triggers (RichLyrics final, Event::Lyrics, Queue refresh) deduplicate.
+        app.handle_backend_events(vec![
+            Event::RichLyrics {
+                request_id: 1,
+                uri: "spotify:track:now".into(),
+                is_final: true,
+                lyrics: None,
+                provider_original: None,
+                alternatives: Vec::new(),
+                offset_ms: 0,
+                report: LyricsLookupReport::default(),
+                fatal_error: None,
+            },
+            Event::Lyrics {
+                request_id: 1,
+                uri: "spotify:track:now".into(),
+                result: Ok(None),
+            },
+        ]);
+        app.queue_seq = 1;
+        app.handle_api(ApiResponse::Queue {
+            seq: 1,
+            result: Ok(Queue {
+                currently_playing: None,
+                queue: vec![
+                    track("spotify:track:next_1", "Next One"),
+                    track("spotify:track:next_2", "Next Two"),
+                ],
+            }),
+        });
+        assert_eq!(
+            app.backend.lyrics_prefetch_requests(),
+            vec!["spotify:track:next_1".to_string()]
+        );
+
+        // 7. Provider config change alters fingerprint and triggers a fresh prefetch.
+        app.exp_prefs
+            .lyrics
+            .providers
+            .set_enabled(LyricsProviderKind::Netease, false);
+        app.clear_lyrics_prefetch();
+        app.queue_seq = 2;
+        app.handle_api(ApiResponse::Queue {
+            seq: 2,
+            result: Ok(Queue {
+                currently_playing: None,
+                queue: vec![track("spotify:track:next_1", "Next One")],
+            }),
+        });
+        assert_eq!(app.backend.lyrics_prefetch_requests().len(), 2);
+
+        // 8. Sign-out (reset_data) clears dedup key.
+        app.reset_data();
+        assert!(app.lyrics_prefetched_key.is_none());
+
         app.backend.shutdown();
     }
 

@@ -44,7 +44,8 @@ pub use providers::{
     fetch_lrclib_rich, fetch_netease_rich, lyrics_cache_key, parse_spotify_rich_lyrics,
     resolve_lyrics_unified, resolve_lyrics_unified_streaming,
     resolve_lyrics_unified_streaming_with_endpoints, resolve_lyrics_unified_with_endpoints,
-    score_candidate_match, validate_custom_lrclib_url, validate_custom_lrclib_url_async,
+    score_candidate_match, settings_cache_fingerprint, validate_custom_lrclib_url,
+    validate_custom_lrclib_url_async,
 };
 pub use romanize::{FuriganaSpan, ScriptKind, detect_script, furigana_spans, needs_romanization, romanize_line};
 

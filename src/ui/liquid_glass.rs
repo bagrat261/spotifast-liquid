@@ -714,6 +714,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     palette.text,
                 );
                 ui.add_space(4.0);
+                let prev_providers = app.exp_prefs.lyrics.providers.clone();
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui
                         .checkbox(
@@ -815,6 +816,9 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                             }
                         });
                     });
+                }
+                if app.exp_prefs.lyrics.providers != prev_providers {
+                    app.clear_lyrics_prefetch();
                 }
                 if let Some(report) = &app.lyrics_lookup_report {
                     ui.add_space(4.0);

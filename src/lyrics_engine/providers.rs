@@ -2728,7 +2728,7 @@ pub fn lyrics_cache_key(
     )
 }
 
-fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Path>) -> String {
+pub fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Path>) -> String {
     let mut sanitized = cfg.clone();
     sanitized.sanitize();
 

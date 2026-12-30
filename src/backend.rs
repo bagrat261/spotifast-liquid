@@ -1000,6 +1000,9 @@ pub enum Command {
     },
     /// The words of a track, from LRCLIB.
     Lyrics(Box<LyricsRequest>),
+    /// Background lyrics cache warm-up for the single next track in queue.
+    /// Never cancels an active `Lyrics` request and never emits UI events.
+    PrefetchLyrics(Box<LyricsRequest>),
     /// The account's playlist tree, folders and all, from the session.
     Rootlist,
     /// Internal: a rootlist read completed for this signed-in session.
@@ -1444,6 +1447,8 @@ pub struct Backend {
         std::sync::Mutex<Vec<crate::account_cache::Cache<crate::model::HomeSnapshot>>>,
     #[cfg(test)]
     top_tracks_requests: std::sync::Mutex<Vec<(TopPeriod, u32, bool, u64)>>,
+    #[cfg(test)]
+    lyrics_prefetch_requests: std::sync::Mutex<Vec<String>>,
 }
 
 impl Backend {
@@ -1585,6 +1590,8 @@ impl Backend {
             home_cache_stores: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
             top_tracks_requests: std::sync::Mutex::new(Vec::new()),
+            #[cfg(test)]
+            lyrics_prefetch_requests: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1638,6 +1645,13 @@ impl Backend {
         }
         if self.offline && !Self::runs_offline(&command) {
             return;
+        }
+        #[cfg(test)]
+        if let Command::PrefetchLyrics(request) = &command {
+            self.lyrics_prefetch_requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(request.uri.clone());
         }
         let _ = self.commands.send(command);
     }
@@ -1959,6 +1973,14 @@ impl Backend {
         std::mem::take(&mut *self.player_commands.lock().unwrap())
     }
 
+    #[cfg(test)]
+    pub(crate) fn lyrics_prefetch_requests(&self) -> Vec<String> {
+        self.lyrics_prefetch_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub fn player(&self, command: PlayerCommand) {
         #[cfg(test)]
         self.player_commands.lock().unwrap().push(command.clone());
@@ -2248,6 +2270,9 @@ struct Worker {
     sni_request: u64,
     /// Active lyrics fetch task, aborted immediately when a newer track is requested.
     lyrics_task: Option<tokio::task::AbortHandle>,
+    /// Separate background prefetch task for the next queued track; never
+    /// cancels `lyrics_task` and never emits UI lyrics events.
+    lyrics_prefetch_task: Option<tokio::task::AbortHandle>,
     web_client_id: Option<String>,
     http: Http,
     /// Friends' names and avatars and their playlists' names, kept between
@@ -2428,6 +2453,7 @@ impl Worker {
             sni_override: crate::sni::SniSessionState::Off,
             sni_request: 0,
             lyrics_task: None,
+            lyrics_prefetch_task: None,
             web_client_id,
             api: Arc::new(ApiGateway::new(http.clone(), activity)),
             made_for_you: Arc::new(crate::made_for_you::MadeForYou::new(http.clone())),
@@ -3551,6 +3577,7 @@ impl Worker {
                     });
                 }
                 Command::Lyrics(request) => self.fetch_lyrics(*request),
+                Command::PrefetchLyrics(request) => self.prefetch_lyrics(*request),
                 Command::Rootlist => self.fetch_rootlist(),
                 Command::RootlistFinished { generation, result } => {
                     self.on_rootlist_finished(generation, result);
@@ -3804,6 +3831,9 @@ impl Worker {
                     self.configure_personal_web_app(client_id)
                 }
             }
+        }
+        if let Some(prev) = self.lyrics_prefetch_task.take() {
+            prev.abort();
         }
         if let Some(engine) = self.engine.take() {
             engine.shutdown();
@@ -4397,6 +4427,9 @@ impl Worker {
     fn sign_out(&mut self) {
         self.spotify_restore_started = true;
         self.cancel_search();
+        if let Some(prev) = self.lyrics_prefetch_task.take() {
+            prev.abort();
+        }
         self.signed_in = false;
         self.rootlist_pending = false;
         self.made_for_you = Arc::new(crate::made_for_you::MadeForYou::new(self.http.clone()));
@@ -5838,11 +5871,14 @@ impl Worker {
         self.start_album_type_lookup();
     }
 
-    fn fetch_lyrics(&mut self, request: LyricsRequest) {
-        // Cancel any stale in-flight lyrics lookup from a previous track immediately.
-        if let Some(prev) = self.lyrics_task.take() {
-            prev.abort();
-        }
+    fn lyrics_lookup_env(
+        &self,
+    ) -> (
+        Option<reqwest::Client>,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Option<Arc<Engine>>,
+    ) {
         // Dedicated token-free HTTP client for external lyrics providers following the
         // effective non-Spotify proxy policy (fails closed during SNI Probing/Failed);
         // never carries Spotify OAuth tokens, cookies, or credentials.
@@ -5853,8 +5889,6 @@ impl Worker {
                     log::warn!("External lyrics unavailable: failed to initialize the proxy-aware HTTP client");
                 })
                 .ok();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
         let overrides_dir = self.dirs.state.join("lyrics_overrides");
         let rich_cache_dir = self
             .dirs
@@ -5866,6 +5900,17 @@ impl Worker {
         } else {
             self.engine.clone()
         };
+        (lyrics_http, overrides_dir, rich_cache_dir, engine)
+    }
+
+    fn fetch_lyrics(&mut self, request: LyricsRequest) {
+        // Cancel any stale in-flight lyrics lookup from a previous track immediately.
+        if let Some(prev) = self.lyrics_task.take() {
+            prev.abort();
+        }
+        let (lyrics_http, overrides_dir, rich_cache_dir, engine) = self.lyrics_lookup_env();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
         let task = tokio::spawn(async move {
             if let Some((handle, seq)) = request.override_sync {
                 let _ = tokio::task::spawn_blocking(move || {
@@ -5943,6 +5988,49 @@ impl Worker {
             waker.wake();
         });
         self.lyrics_task = Some(task.abort_handle());
+    }
+
+    fn prefetch_lyrics(&mut self, request: LyricsRequest) {
+        // Abort any prior next-track prefetch without touching active `lyrics_task`.
+        if let Some(prev) = self.lyrics_prefetch_task.take() {
+            prev.abort();
+        }
+        let (lyrics_http, overrides_dir, rich_cache_dir, engine) = self.lyrics_lookup_env();
+        let task = tokio::spawn(async move {
+            if let Some((handle, seq)) = request.override_sync {
+                let _ = tokio::task::spawn_blocking(move || {
+                    handle.wait_for_seq(seq, std::time::Duration::from_secs(2));
+                })
+                .await;
+            }
+            let input = crate::lyrics_engine::LyricsLookupInput {
+                uri: request.uri,
+                query: request.query,
+                local_file: request.local_file,
+                config: request.provider_config,
+                // Prefetch must only warm the cache and never bypass existing entries.
+                bypass_cache: false,
+            };
+            let _ = crate::lyrics_engine::resolve_lyrics_unified(
+                input,
+                lyrics_http.as_ref(),
+                overrides_dir,
+                rich_cache_dir,
+                None,
+                false,
+                move |track_uri| async move {
+                    let Some(engine) = engine else {
+                        return Err("no-session".to_string());
+                    };
+                    engine
+                        .lyrics_json(&track_uri)
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                },
+            )
+            .await;
+        });
+        self.lyrics_prefetch_task = Some(task.abort_handle());
     }
 
     /// Loads cached playlist items. The UI compares the cached snapshot with
@@ -9810,6 +9898,205 @@ mod authorization_tests {
             ),
             "fail-closed HTTP client must not poison the negative cache"
         );
+    }
+
+    #[test]
+    fn prefetch_lyrics_warms_cache_without_events_or_cancelling_active_lookup() {
+        let (runtime, mut worker, events) = worker("lyrics-prefetch-warm-cache");
+        let _guard = runtime.enter();
+
+        let local_dir = worker.dirs.state.join("local-lyrics");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        let lrc_path = local_dir.join("Nova Pulse - Next Signal.lrc");
+        std::fs::write(&lrc_path, "[00:01.00]First line\n[00:05.00]Second line\n").unwrap();
+
+        let mut cfg = crate::lyrics_engine::LyricsProviderConfig::default();
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::LocalFiles, true);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::SpotifySession, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Lrclib, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Netease, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Unison, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::CustomLrclib, false);
+        cfg.local_lyrics_dir = Some(local_dir.clone());
+
+        // Simulate an active lyrics task that must stay untouched.
+        let active_task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let active_handle = active_task.abort_handle();
+        worker.lyrics_task = Some(active_handle.clone());
+
+        let query = crate::lyrics::Query {
+            artist: "Nova Pulse".into(),
+            title: "Next Signal".into(),
+            album: String::new(),
+            duration_ms: 180_000,
+        };
+        let uri = "spotify:track:prefetch_next_signal".to_string();
+        let cache_dir = worker
+            .dirs
+            .cache
+            .join(crate::lyrics_engine::AUTOMATIC_CACHE_DIR_NAME);
+        let cache_key = crate::lyrics_engine::lyrics_cache_key(&uri, &query, None, &cfg);
+
+        worker.prefetch_lyrics(LyricsRequest {
+            request_id: 0,
+            uri: uri.clone(),
+            query: query.clone(),
+            local_file: None,
+            provider_config: cfg.clone(),
+            // Even if a caller asks to bypass cache, prefetch must force false.
+            bypass_cache: true,
+            override_sync: None,
+        });
+
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while worker
+                .lyrics_prefetch_task
+                .as_ref()
+                .is_some_and(|handle| !handle.is_finished())
+            {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for prefetch_lyrics"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        // Active lookup was never aborted.
+        assert!(!active_handle.is_finished());
+        active_handle.abort();
+
+        // Zero UI lyrics events emitted.
+        while let Ok(ev) = events.try_recv() {
+            assert!(
+                !matches!(ev, Event::Lyrics { .. } | Event::RichLyrics { .. }),
+                "prefetch_lyrics must never emit Event::Lyrics or Event::RichLyrics"
+            );
+        }
+
+        // lyrics_v5 cache is now warm.
+        {
+            let mut cache = crate::lyrics_engine::BoundedLyricsCache::new(cache_dir.clone());
+            match cache.lookup(&cache_key) {
+                crate::lyrics_engine::CacheLookup::Hit(doc) => {
+                    assert_eq!(doc.lines.first().map(|l| l.text.as_str()), Some("First line"));
+                }
+                other => panic!("expected warm lyrics_v5 cache hit, got {other:?}"),
+            }
+        }
+
+        // Modify the local file and call prefetch with bypass_cache: true again:
+        // because prefetch enforces bypass_cache = false, the warm cache entry stays intact.
+        std::fs::write(&lrc_path, "[00:01.00]Updated line\n").unwrap();
+        worker.prefetch_lyrics(LyricsRequest {
+            request_id: 0,
+            uri,
+            query,
+            local_file: None,
+            provider_config: cfg,
+            bypass_cache: true,
+            override_sync: None,
+        });
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while worker
+                .lyrics_prefetch_task
+                .as_ref()
+                .is_some_and(|handle| !handle.is_finished())
+            {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let mut cache = crate::lyrics_engine::BoundedLyricsCache::new(cache_dir);
+        match cache.lookup(&cache_key) {
+            crate::lyrics_engine::CacheLookup::Hit(doc) => {
+                assert_eq!(
+                    doc.lines.first().map(|l| l.text.as_str()),
+                    Some("First line"),
+                    "prefetch must not bypass existing lyrics_v5 cache entries"
+                );
+            }
+            other => panic!("expected existing cache hit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prefetch_lyrics_respects_soloist_only_and_fail_closed_proxy() {
+        let (runtime, mut worker, events) = worker("lyrics-prefetch-guards");
+        let _guard = runtime.enter();
+        worker.librespot_forced_off = true;
+        worker.sni_override = crate::sni::SniSessionState::Probing {
+            summary: "probing".into(),
+        };
+
+        let mut cfg = crate::lyrics_engine::LyricsProviderConfig::default();
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::SpotifySession, true);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Lrclib, true);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Netease, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::Unison, false);
+        cfg.set_enabled(crate::lyrics_engine::LyricsProviderKind::CustomLrclib, false);
+
+        let query = crate::lyrics::Query {
+            artist: "Nova Pulse".into(),
+            title: "Guarded Track".into(),
+            album: String::new(),
+            duration_ms: 180_000,
+        };
+        let uri = "spotify:track:prefetch_guarded".to_string();
+        let cache_key = crate::lyrics_engine::lyrics_cache_key(&uri, &query, None, &cfg);
+
+        worker.prefetch_lyrics(LyricsRequest {
+            request_id: 0,
+            uri,
+            query,
+            local_file: None,
+            provider_config: cfg,
+            bypass_cache: false,
+            override_sync: None,
+        });
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while worker
+                .lyrics_prefetch_task
+                .as_ref()
+                .is_some_and(|handle| !handle.is_finished())
+            {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        assert!(worker.engine.is_none());
+        assert!(!worker.engine_busy);
+        while let Ok(ev) = events.try_recv() {
+            assert!(!matches!(ev, Event::Lyrics { .. } | Event::RichLyrics { .. }));
+        }
+        let cache_dir = worker
+            .dirs
+            .cache
+            .join(crate::lyrics_engine::AUTOMATIC_CACHE_DIR_NAME);
+        let mut cache = crate::lyrics_engine::BoundedLyricsCache::new(cache_dir);
+        assert!(
+            matches!(cache.lookup(&cache_key), crate::lyrics_engine::CacheLookup::Miss),
+            "fail-closed proxy / blocked librespot must not poison negative cache"
+        );
+
+        // Verify sign_out aborts an active prefetch task.
+        let pending = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let pending_handle = pending.abort_handle();
+        worker.lyrics_prefetch_task = Some(pending_handle.clone());
+        worker.sign_out();
+        assert!(worker.lyrics_prefetch_task.is_none());
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(1), pending).await;
+        });
+        assert!(pending_handle.is_finished());
     }
 
     #[test]
