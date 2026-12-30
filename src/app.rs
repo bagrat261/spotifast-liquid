@@ -39319,6 +39319,7 @@ mod tests {
                 [(80, 0), (80, 100_000), (80, 200_000), (5, 0), (5, 200_000)]
             {
                 let mut app = headless_app();
+                app.exp_prefs.liquid_glass.sync_ui_colors_with_track = false;
                 let ctx = egui::Context::default();
                 app.attach(&ctx);
                 app.auth = AuthStatus::Connected {
@@ -39423,6 +39424,7 @@ mod tests {
         for fullscreen in [false, true] {
             for position_ms in [0, 50_000, 195_000] {
                 let mut app = headless_app();
+                app.exp_prefs.liquid_glass.sync_ui_colors_with_track = false;
                 let ctx = egui::Context::default();
                 app.attach(&ctx);
                 app.auth = AuthStatus::Connected {
@@ -39523,6 +39525,8 @@ mod tests {
         for fullscreen in [false, true] {
             let mut app = headless_app();
             app.motion.pin(false);
+            // Measure lyrics independently of the album palette crossfade.
+            app.exp_prefs.liquid_glass.sync_ui_colors_with_track = false;
             let ctx = egui::Context::default();
             app.attach(&ctx);
             app.auth = AuthStatus::Connected {
