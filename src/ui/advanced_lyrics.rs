@@ -1374,10 +1374,10 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
         ui.add_space(top_pad);
 
         // Intro interlude indicator (pulsing dots) before first lyric
-        if let Some((inter, prog)) = active_interlude
+        if let Some((_, prog)) = active_interlude
             && primary_active.is_none()
         {
-            paint_interlude_dots(ui, prog, inter.end_ms.saturating_sub(inter.start_ms));
+            paint_interlude_dots(ui, prog, stage);
             ui.add_space(gap * 0.8);
         }
 
@@ -1423,7 +1423,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
                     .is_some_and(|e| inter.start_ms >= e.saturating_sub(250))
             {
                 ui.add_space(gap * 0.45);
-                paint_interlude_dots(ui, prog, inter.end_ms.saturating_sub(inter.start_ms));
+                paint_interlude_dots(ui, prog, stage);
             }
 
             ui.add_space(if line.role == VocalRole::Background {
@@ -2056,8 +2056,9 @@ fn paint_furigana_line(
 }
 
 /// Three Apple Music-style pulsing dots indicating an instrumental interlude.
-fn paint_interlude_dots(ui: &mut egui::Ui, progress: f32, _duration_ms: u32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(64.0, 22.0), Sense::hover());
+fn paint_interlude_dots(ui: &mut egui::Ui, progress: f32, centered: bool) {
+    let width = if centered { ui.available_width() } else { 60.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let p = ui.painter();
     for i in 0..3 {
         let seg_start = i as f32 / 3.0;
@@ -2065,7 +2066,7 @@ fn paint_interlude_dots(ui: &mut egui::Ui, progress: f32, _duration_ms: u32) {
         let local = ((progress - seg_start) / (seg_end - seg_start)).clamp(0.0, 1.0);
         let radius = 4.2 + 2.2 * local;
         let alpha = (75.0 + 180.0 * local).round() as u8;
-        let center = pos2(rect.left() + 12.0 + i as f32 * 18.0, rect.center().y);
+        let center = pos2(rect.center().x + (i as f32 - 1.0) * 18.0, rect.center().y);
         p.circle_filled(
             center,
             radius,
@@ -2204,6 +2205,36 @@ mod tests {
         assert!(description.contains("could not be checked"));
         assert!(!description.contains("raw error detail"));
         assert!(lookup_empty_description(None, true).contains("could not be checked"));
+    }
+
+    #[test]
+    fn stage_interlude_dots_align_with_the_lyrics_column() {
+        for width in [240.0, 860.0] {
+            let ctx = egui::Context::default();
+            let mut midpoint = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 160.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.add_space(12.0);
+                midpoint = ui.available_rect_before_wrap().center().x;
+                paint_interlude_dots(ui, 0.5, true);
+            });
+            out.textures_delta.clear();
+            let centers: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Circle(circle) => Some(circle.center.x),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(centers.len(), 3);
+            for (center, offset) in centers.into_iter().zip([-18.0, 0.0, 18.0]) {
+                assert!((center - midpoint - offset).abs() < 0.5);
+            }
+        }
     }
 
     #[test]
