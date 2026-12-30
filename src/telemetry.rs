@@ -1909,4 +1909,79 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn soloist_failure_envelope_keeps_structured_fields_and_scrubs_pii() {
+        let dsn = SentryDsn::parse(
+            "https://pub1234@o4512681770287104.ingest.de.sentry.io/4512681774284880",
+        )
+        .unwrap();
+        let mut extra = BTreeMap::new();
+        extra.insert("error_kind".into(), json!("soloist_failure"));
+        extra.insert("retry_index".into(), json!(1));
+        extra.insert("was_active_device".into(), json!(true));
+        extra.insert("was_playing".into(), json!(false));
+        extra.insert("bound_secs".into(), json!(120));
+        extra.insert("status_secs".into(), json!(125));
+        extra.insert("onboarding_complete".into(), json!(true));
+        crate::soloist::FailureDiagnostics {
+            failure_kind: "stopped".into(),
+            soloist_version: Some("1.4.0.7".into()),
+            exit_code: Some(0xc0000005_u32 as i32),
+            exit_code_hex: Some("0xc0000005".into()),
+            signal: None,
+            ran_secs: Some(42),
+            api_up: Some(true),
+            logged_in: Some(true),
+            played: Some(false),
+            audio_routed: Some(true),
+            early: Some(true),
+            trigger: Some("child_exit"),
+        }
+        .insert_extra(&mut extra);
+        // Simulate accidental PII injection to prove the envelope scrubber still blocks it.
+        extra.insert("access_token".into(), json!("secret_oauth_token"));
+        extra.insert(
+            "note".into(),
+            json!("C:\\Users\\alice\\AppData spotify:track:4iV5W9uYEdYUVa79Axb7Rh alice@example.com"),
+        );
+
+        let ev_body = build_event_envelope(
+            &dsn,
+            &TelemetryEvent {
+                enabled: true,
+                install_id: "11111111-2222-4333-8444-555555555555".into(),
+                level: TelemetryLevel::Error,
+                category: "soloist".into(),
+                message: "Stopped".into(),
+                tags: sample_tags(),
+                extra,
+            },
+        );
+        let lines: Vec<&str> = ev_body.split('\n').collect();
+        assert_eq!(lines.len(), 3);
+        let ev: Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(ev["message"], "Stopped");
+        assert_eq!(ev["extra"]["category"], "soloist");
+        assert_eq!(ev["extra"]["error_kind"], "soloist_failure");
+        assert_eq!(ev["extra"]["failure_kind"], "stopped");
+        assert_eq!(ev["extra"]["soloist_version"], "1.4.0.7");
+        assert_eq!(ev["extra"]["exit_code"], -1073741819);
+        assert_eq!(ev["extra"]["exit_code_hex"], "0xc0000005");
+        assert_eq!(ev["extra"]["ran_secs"], 42);
+        assert_eq!(ev["extra"]["api_up"], true);
+        assert_eq!(ev["extra"]["logged_in"], true);
+        assert_eq!(ev["extra"]["played"], false);
+        assert_eq!(ev["extra"]["audio_routed"], true);
+        assert_eq!(ev["extra"]["early"], true);
+        assert_eq!(ev["extra"]["trigger"], "child_exit");
+        assert_eq!(ev["extra"]["retry_index"], 1);
+        assert_eq!(ev["extra"]["was_active_device"], true);
+        assert_eq!(ev["extra"]["bound_secs"], 120);
+        assert_eq!(ev["extra"]["access_token"], "[redacted]");
+        assert!(!lines[2].contains("secret_oauth_token"));
+        assert!(!lines[2].contains("alice@example.com"));
+        assert!(!lines[2].contains("4iV5W9uYEdYUVa79Axb7Rh"));
+        assert!(!lines[2].contains("\\alice\\"));
+    }
 }

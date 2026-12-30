@@ -121,6 +121,173 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
+/// Fixed non-PII identifier for a [`Failure`] variant, safe for telemetry.
+pub fn failure_kind(failure: &Failure) -> &'static str {
+    match failure {
+        Failure::Unsupported => "unsupported",
+        Failure::NotSignedIn => "not_signed_in",
+        Failure::InvalidKey => "invalid_key",
+        Failure::KeyStore => "key_store",
+        Failure::Download => "download",
+        Failure::NotReady => "not_ready",
+        Failure::SlowStart => "slow_start",
+        Failure::Stopped => "stopped",
+        Failure::Unstable => "unstable",
+        Failure::AudioLost => "audio_lost",
+        Failure::Expired => "expired",
+        Failure::BadBuild => "bad_build",
+        Failure::Other(_) => "other",
+    }
+}
+
+/// Strictly non-PII lifecycle context attached to a Soloist failure for
+/// stability telemetry. Never includes keys, paths, usernames, account IDs,
+/// track metadata, or raw process output.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailureDiagnostics {
+    pub failure_kind: String,
+    pub soloist_version: Option<String>,
+    pub exit_code: Option<i32>,
+    pub exit_code_hex: Option<String>,
+    pub signal: Option<i32>,
+    pub ran_secs: Option<u64>,
+    pub api_up: Option<bool>,
+    pub logged_in: Option<bool>,
+    pub played: Option<bool>,
+    pub audio_routed: Option<bool>,
+    pub early: Option<bool>,
+    pub trigger: Option<&'static str>,
+}
+
+impl FailureDiagnostics {
+    /// Inserts non-PII scalar/enum diagnostic fields into a telemetry `extra` map.
+    pub fn insert_extra(&self, extra: &mut std::collections::BTreeMap<String, serde_json::Value>) {
+        if !self.failure_kind.is_empty() {
+            extra.insert("failure_kind".into(), json!(self.failure_kind));
+        }
+        if let Some(version) = &self.soloist_version {
+            extra.insert("soloist_version".into(), json!(version));
+        }
+        if let Some(code) = self.exit_code {
+            extra.insert("exit_code".into(), json!(code));
+        }
+        if let Some(hex) = &self.exit_code_hex {
+            extra.insert("exit_code_hex".into(), json!(hex));
+        }
+        if let Some(signal) = self.signal {
+            extra.insert("signal".into(), json!(signal));
+        }
+        if let Some(ran_secs) = self.ran_secs {
+            extra.insert("ran_secs".into(), json!(ran_secs));
+        }
+        if let Some(api_up) = self.api_up {
+            extra.insert("api_up".into(), json!(api_up));
+        }
+        if let Some(logged_in) = self.logged_in {
+            extra.insert("logged_in".into(), json!(logged_in));
+        }
+        if let Some(played) = self.played {
+            extra.insert("played".into(), json!(played));
+        }
+        if let Some(audio_routed) = self.audio_routed {
+            extra.insert("audio_routed".into(), json!(audio_routed));
+        }
+        if let Some(early) = self.early {
+            extra.insert("early".into(), json!(early));
+        }
+        if let Some(trigger) = self.trigger {
+            extra.insert("trigger".into(), json!(trigger));
+        }
+    }
+
+    fn record_state(
+        &mut self,
+        ran: Duration,
+        api_up: bool,
+        logged_in: bool,
+        played: bool,
+        audio_routed: bool,
+    ) {
+        self.ran_secs = Some(ran.as_secs());
+        self.api_up = Some(api_up);
+        self.logged_in = Some(logged_in);
+        self.played = Some(played);
+        self.audio_routed = Some(audio_routed);
+    }
+
+    fn record_exit(
+        &mut self,
+        exit: &std::process::ExitStatus,
+        ran: Duration,
+        api_up: bool,
+        logged_in: bool,
+        played: bool,
+        audio_routed: bool,
+        early: Option<bool>,
+        trigger: &'static str,
+    ) {
+        self.exit_code = exit.code();
+        self.exit_code_hex = exit.code().map(format_exit_code_hex);
+        self.signal = exit_signal(exit);
+        self.record_state(ran, api_up, logged_in, played, audio_routed);
+        self.early = early;
+        self.trigger = Some(trigger);
+    }
+}
+
+type DiagSlot = Arc<std::sync::Mutex<Option<FailureDiagnostics>>>;
+
+fn format_exit_code_hex(code: i32) -> String {
+    format!("0x{:08x}", code as u32)
+}
+
+fn exit_signal(exit: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        exit.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = exit;
+        None
+    }
+}
+
+fn sanitize_version(version: &str) -> Option<String> {
+    let clean: String = version
+        .trim()
+        .chars()
+        .take(32)
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn update_diag(diag: &DiagSlot, f: impl FnOnce(&mut FailureDiagnostics)) {
+    let mut guard = diag.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.get_or_insert_with(FailureDiagnostics::default);
+    f(entry);
+}
+
+fn reset_diag_for_build(diag: &DiagSlot, version: &str) {
+    let mut guard = diag.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(FailureDiagnostics {
+        soloist_version: sanitize_version(version),
+        ..Default::default()
+    });
+}
+
+/// Maps a process exit and cancellation state so an intentional stop racing
+/// with a child exit or socket drop never marks the build bad or reports a crash.
+fn outcome_after_cancellation<T>(cancelled: bool, result: Result<T>) -> Result<Option<T>> {
+    if cancelled {
+        Ok(None)
+    } else {
+        result.map(Some)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Status {
     #[default]
@@ -169,6 +336,8 @@ pub enum Update {
     Registered,
     /// The key could not be saved. It still serves until Spotifast quits.
     KeyNotKept,
+    /// Strictly non-PII diagnostic context immediately preceding `Status::Failed`.
+    FailureDetail(FailureDiagnostics),
 }
 pub type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
@@ -186,7 +355,8 @@ impl Handle {
         let account = config.account.clone();
         let notify = config.notify.clone();
         let task = tokio::spawn(async move {
-            let result = run(config, running.clone(), stopped).await;
+            let diag: DiagSlot = Arc::new(std::sync::Mutex::new(None));
+            let result = run(config, running.clone(), stopped, diag.clone()).await;
             running.clear();
             if let Err(error) = result {
                 log::warn!("Soloist failed: {error:#}");
@@ -194,6 +364,13 @@ impl Handle {
                     .downcast_ref::<Failure>()
                     .cloned()
                     .unwrap_or_else(|| Failure::Other(error.to_string()));
+                let mut detail = diag
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap_or_default();
+                detail.failure_kind = failure_kind(&failure).to_owned();
+                notify(Update::FailureDetail(detail));
                 notify(Update::Status(Status::Failed(failure)));
             }
         });
@@ -273,7 +450,12 @@ fn stored_or_session_key(
     }
 }
 
-async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -> Result<()> {
+async fn run(
+    args: Config,
+    client: Client,
+    mut stopped: watch::Receiver<bool>,
+    diag: DiagSlot,
+) -> Result<()> {
     let Config {
         dirs,
         account,
@@ -286,7 +468,10 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
         output_volume,
         prefs,
     } = args;
-    ensure!(install::supported(), Failure::Unsupported);
+    if !install::supported() {
+        update_diag(&diag, |d| d.trigger = Some("unsupported"));
+        bail!(Failure::Unsupported);
+    }
     notify(Update::Status(Status::Starting));
     let prepare = async {
         let key = match key {
@@ -295,11 +480,15 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
                     account: account.clone(),
                     value: value.trim().into(),
                 };
-                ensure!(key.valid(), Failure::InvalidKey);
+                if !key.valid() {
+                    update_diag(&diag, |d| d.trigger = Some("invalid_key"));
+                    bail!(Failure::InvalidKey);
+                }
                 match lease.save(Grant::Soloist(key.clone())).await {
                     Ok(()) => {}
                     // A newer sign-in replaced this one while it saved.
                     Err(error @ crate::credentials::Error::Stale) => {
+                        update_diag(&diag, |d| d.trigger = Some("key_store_error"));
                         return Err(anyhow::Error::new(error).context(Failure::KeyStore));
                     }
                     // A store that cannot keep the key, such as a Flatpak
@@ -326,7 +515,10 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
                         notify(Update::Status(Status::NeedsKey));
                         return Ok(None);
                     }
-                    Err(error) => return Err(anyhow::Error::new(error).context(Failure::KeyStore)),
+                    Err(error) => {
+                        update_diag(&diag, |d| d.trigger = Some("key_store_error"));
+                        return Err(anyhow::Error::new(error).context(Failure::KeyStore));
+                    }
                 }
             }
         };
@@ -371,12 +563,20 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
                     notify(Update::Status(Status::Downloading { received, total }))
                 })
                 .await
+                .map_err(|error| {
+                    update_diag(&diag, |d| d.trigger = Some("download_error"));
+                    error
+                })
                 .context(Failure::Download)?;
                 if trial.is_bad(&build.digest) {
                     log::warn!(
                         "Spotify still serves Soloist {}, which kept crashing on this computer",
                         build.label()
                     );
+                    update_diag(&diag, |d| {
+                        d.soloist_version = sanitize_version(&build.version);
+                        d.trigger = Some("bad_build");
+                    });
                     bail!(Failure::BadBuild);
                 }
                 build
@@ -399,6 +599,7 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
             return Ok(());
         }
         let previous = install::saved(&root, "current.json").await;
+        reset_diag_for_build(&diag, &build.version);
         let outcome = process(
             Player {
                 root: &root,
@@ -414,8 +615,14 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
                 prefs,
             },
             stopped.clone(),
+            &diag,
         )
         .await;
+        // Stop/shutdown racing with a child exit or socket drop must never
+        // record a build crash or surface Failure::Stopped.
+        if *stopped.borrow() {
+            return Ok(());
+        }
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(_)
@@ -483,14 +690,30 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
                 };
                 build = tokio::select! {
                     _ = stopped.changed() => return Ok(()),
-                    result = install::download(&root, &http, &progress) => result.context(Failure::Download)?,
+                    result = install::download(&root, &http, &progress) => result.map_err(|error| {
+                        update_diag(&diag, |d| d.trigger = Some("download_error"));
+                        error
+                    }).context(Failure::Download)?,
                 };
                 ensure!(
                     !install::trial(&root).await.is_bad(&build.digest),
-                    Failure::BadBuild
+                    {
+                        update_diag(&diag, |d| {
+                            d.soloist_version = sanitize_version(&build.version);
+                            d.trigger = Some("bad_build");
+                        });
+                        Failure::BadBuild
+                    }
                 );
             }
-            Outcome::Expired => bail!(Failure::Expired),
+            Outcome::Expired => {
+                update_diag(&diag, |d| {
+                    if d.trigger.is_none() {
+                        d.trigger = Some("expired_retry_exhausted");
+                    }
+                });
+                bail!(Failure::Expired);
+            }
         }
     }
 }
@@ -576,7 +799,11 @@ impl Drop for CancelDownload {
         self.0.abort();
     }
 }
-async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Result<Outcome> {
+async fn process(
+    player: Player<'_>,
+    mut stopped: watch::Receiver<bool>,
+    diag: &DiagSlot,
+) -> Result<Outcome> {
     let Player {
         root,
         data,
@@ -655,7 +882,13 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
     // key. See the documented upstream limitation.
     // The bond ends the child with Spotifast however Spotifast exits, and
     // is let go only after the child has been reaped below.
-    let (mut child, bond) = owned::spawn(command).await.context(Failure::NotReady)?;
+    let (mut child, bond) = owned::spawn(command)
+        .await
+        .map_err(|error| {
+            update_diag(diag, |d| d.trigger = Some("spawn_error"));
+            error
+        })
+        .context(Failure::NotReady)?;
     let started = Instant::now();
     let listening = Arc::new(tokio::sync::Notify::new());
     let mut outputs: Vec<Output> = Vec::new();
@@ -683,12 +916,34 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
     let mut api_up = false;
     let mut unproven = false;
     let mut played = false;
+    let mut logged_in = false;
+    let mut audio_routed = false;
     let work = async {
         let port = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 if let Some(exit) = child.try_wait()? {
-                    log::warn!("Soloist exited before it was ready: {exit}");
+                    let ran = started.elapsed();
+                    let hex = exit
+                        .code()
+                        .map(format_exit_code_hex)
+                        .unwrap_or_else(|| "none".into());
+                    log::warn!(
+                        "Soloist exited before it was ready: {exit} (hex {hex}, ran {}s)",
+                        ran.as_secs()
+                    );
                     note_limit(&exit);
+                    update_diag(diag, |d| {
+                        d.record_exit(
+                            &exit,
+                            ran,
+                            false,
+                            false,
+                            false,
+                            false,
+                            None,
+                            "exit_before_ready",
+                        );
+                    });
                     if exit.code() == Some(10) {
                         return Ok(None);
                     }
@@ -712,12 +967,26 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
             }
         })
         .await
+        .map_err(|error| {
+            update_diag(diag, |d| {
+                d.record_state(started.elapsed(), false, false, false, false);
+                d.trigger = Some("port_timeout");
+            });
+            error
+        })
         .context(Failure::SlowStart)??;
         let Some(port) = port else {
             return Ok(Outcome::Expired);
         };
         let mut socket = tokio::time::timeout(Duration::from_secs(5), protocol::connect(port))
             .await
+            .map_err(|error| {
+                update_diag(diag, |d| {
+                    d.record_state(started.elapsed(), false, false, false, false);
+                    d.trigger = Some("ws_connect_timeout");
+                });
+                error
+            })
             .context(Failure::SlowStart)??;
         install::adopt(root, build).await?;
         api_up = true;
@@ -728,7 +997,6 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
             version: build.version.clone(),
         }));
         let mut audio_tick = tokio::time::interval(Duration::from_millis(250));
-        let mut audio_routed = false;
         let mut repairs = audio::Repairs::default();
         let mut rebuilt_at: Option<Instant> = None;
         let mut source_volume = volume::SourceVolume::default();
@@ -736,7 +1004,6 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
         let mut idle = false;
         let mut active = true;
         let mut player_idle = false;
-        let mut logged_in = false;
         let mut pending = None;
         let mut downloading: Option<tokio::task::JoinHandle<Result<install::Build>>> = None;
         let mut cancel_download = None;
@@ -755,14 +1022,26 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
                 _ = audio_tick.tick(), if bridge.is_some() => {
                     let bridge = bridge.as_ref().expect("audio bridge");
                     if bridge.failed() {
-                        if !cfg!(target_os = "linux") { bail!(Failure::AudioLost); }
+                        if !cfg!(target_os = "linux") {
+                            update_diag(diag, |d| {
+                                d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                                d.trigger = Some("audio_lost_non_linux");
+                            });
+                            bail!(Failure::AudioLost);
+                        }
                         match repairs.next(Instant::now()) {
                             audio::Repair::Wait => {}
                             audio::Repair::Rebuild => {
                                 log::warn!("Rebuilding Soloist's audio route after: {}", bridge.fault().unwrap_or_default());
                                 if bridge.rebuild().await { rebuilt_at = Some(Instant::now()); }
                             }
-                            audio::Repair::GiveUp => bail!(Failure::AudioLost),
+                            audio::Repair::GiveUp => {
+                                update_diag(diag, |d| {
+                                    d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                                    d.trigger = Some("audio_lost_repair_limit");
+                                });
+                                bail!(Failure::AudioLost);
+                            }
                         }
                         continue;
                     }
@@ -772,6 +1051,10 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
                     client.audio_delay(bridge.delay_ms());
                     if rebuilt_at.is_some_and(|at| at.elapsed() >= REROUTE_LIMIT) && bridge.playing() {
                         log::warn!("Soloist did not return to its rebuilt audio route");
+                        update_diag(diag, |d| {
+                            d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                            d.trigger = Some("audio_lost_reroute");
+                        });
                         bail!(Failure::AudioLost);
                     }
                     if source_volume.maintain(logged_in && bridge.owns_output_volume(), Instant::now())? {
@@ -782,10 +1065,31 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
                 }
                 exit = child.wait() => {
                     let exit = exit?;
-                    log::warn!("Soloist exited: {exit}");
+                    let ran = started.elapsed();
+                    let early = early_crash(exit.code(), played, ran);
+                    let hex = exit
+                        .code()
+                        .map(format_exit_code_hex)
+                        .unwrap_or_else(|| "none".into());
+                    log::warn!(
+                        "Soloist exited: {exit} (hex {hex}, ran {}s, api_up={api_up}, logged_in={logged_in}, played={played}, early={early})",
+                        ran.as_secs()
+                    );
                     note_limit(&exit);
+                    update_diag(diag, |d| {
+                        d.record_exit(
+                            &exit,
+                            ran,
+                            api_up,
+                            logged_in,
+                            played,
+                            audio_routed,
+                            Some(early),
+                            "child_exit",
+                        );
+                    });
                     if exit.code() == Some(10) { return Ok(Outcome::Expired); }
-                    return Ok(Outcome::Crashed { early: early_crash(exit.code(), played, started.elapsed()) });
+                    return Ok(Outcome::Crashed { early });
                 }
                 _ = changes.tick(), if pending_change => {
                     changed = Instant::now();
@@ -885,6 +1189,10 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
                 // One drop is a hiccup; dropping again at once is a player
                 // that won't hold a connection, and retrying would spin.
                 if last_reconnect.is_some_and(|at: Instant| at.elapsed() < RECONNECT_WINDOW) {
+                    update_diag(diag, |d| {
+                        d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                        d.trigger = Some("reconnect_unstable");
+                    });
                     bail!(Failure::Unstable);
                 }
                 last_reconnect = Some(Instant::now());
@@ -899,23 +1207,61 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
         _ = cancellation.changed() => Ok(Outcome::Stopped),
         result = work => result,
     };
+    let result = match outcome_after_cancellation(*cancellation.borrow(), result) {
+        Ok(Some(outcome)) => Ok(outcome),
+        Ok(None) => Ok(Outcome::Stopped),
+        Err(error) => Err(error),
+    };
     // A crash also drops the event socket and the audio route, and either
     // can end the run before the exit is seen. Give the exit a moment to
     // tell a crash apart.
     let result = match result {
         Err(error) if api_up => {
             match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                Ok(Ok(exit)) if *cancellation.borrow() => {
+                    let _ = exit;
+                    Ok(Outcome::Stopped)
+                }
                 Ok(Ok(exit)) => {
-                    log::warn!("Soloist exited: {exit} ({error:#})");
+                    let ran = started.elapsed();
+                    let early = early_crash(exit.code(), played, ran);
+                    let hex = exit
+                        .code()
+                        .map(format_exit_code_hex)
+                        .unwrap_or_else(|| "none".into());
+                    log::warn!(
+                        "Soloist exited: {exit} (hex {hex}, ran {}s, api_up={api_up}, logged_in={logged_in}, played={played}, early={early}; {error:#})",
+                        ran.as_secs()
+                    );
+                    note_limit(&exit);
+                    update_diag(diag, |d| {
+                        d.record_exit(
+                            &exit,
+                            ran,
+                            api_up,
+                            logged_in,
+                            played,
+                            audio_routed,
+                            Some(early),
+                            "ws_error_then_exit",
+                        );
+                    });
                     if exit.code() == Some(10) {
                         Ok(Outcome::Expired)
                     } else {
-                        Ok(Outcome::Crashed {
-                            early: early_crash(exit.code(), played, started.elapsed()),
-                        })
+                        Ok(Outcome::Crashed { early })
                     }
                 }
-                _ => Err(error),
+                _ if *cancellation.borrow() => Ok(Outcome::Stopped),
+                _ => {
+                    update_diag(diag, |d| {
+                        d.record_state(started.elapsed(), api_up, logged_in, played, audio_routed);
+                        if d.trigger.is_none() {
+                            d.trigger = Some("ws_error");
+                        }
+                    });
+                    Err(error)
+                }
             }
         }
         result => result,
@@ -1380,6 +1726,72 @@ mod tests {
             assert!(!failure.retries(), "{failure:?} needs the listener");
         }
     }
+    #[test]
+    fn failure_diagnostics_formats_hex_codes_sanitizes_version_and_stays_non_pii() {
+        assert_eq!(format_exit_code_hex(0), "0x00000000");
+        assert_eq!(format_exit_code_hex(1), "0x00000001");
+        assert_eq!(format_exit_code_hex(0xc0000005_u32 as i32), "0xc0000005");
+        assert_eq!(format_exit_code_hex(0x40010004_u32 as i32), "0x40010004");
+        assert_eq!(sanitize_version("1.4.0.7").as_deref(), Some("1.4.0.7"));
+        assert_eq!(
+            sanitize_version("1.4.0.7 C:\\Users\\alice\\secret").as_deref(),
+            Some("1.4.0.7CUsersalicesecret")
+        );
+        assert_eq!(sanitize_version("   "), None);
+        assert_eq!(failure_kind(&Failure::Stopped), "stopped");
+        assert_eq!(failure_kind(&Failure::NotReady), "not_ready");
+        assert_eq!(failure_kind(&Failure::AudioLost), "audio_lost");
+        assert_eq!(failure_kind(&Failure::Unstable), "unstable");
+        assert_eq!(failure_kind(&Failure::Other("raw detail".into())), "other");
+
+        let diag = FailureDiagnostics {
+            failure_kind: failure_kind(&Failure::Stopped).into(),
+            soloist_version: sanitize_version("1.4.0.7"),
+            exit_code: Some(0xc0000005_u32 as i32),
+            exit_code_hex: Some(format_exit_code_hex(0xc0000005_u32 as i32)),
+            signal: None,
+            ran_secs: Some(42),
+            api_up: Some(true),
+            logged_in: Some(true),
+            played: Some(false),
+            audio_routed: Some(true),
+            early: Some(true),
+            trigger: Some("child_exit"),
+        };
+        let mut extra = std::collections::BTreeMap::new();
+        diag.insert_extra(&mut extra);
+        assert_eq!(extra["failure_kind"], "stopped");
+        assert_eq!(extra["soloist_version"], "1.4.0.7");
+        assert_eq!(extra["exit_code"], -1073741819);
+        assert_eq!(extra["exit_code_hex"], "0xc0000005");
+        assert_eq!(extra["ran_secs"], 42);
+        assert_eq!(extra["api_up"], true);
+        assert_eq!(extra["logged_in"], true);
+        assert_eq!(extra["played"], false);
+        assert_eq!(extra["audio_routed"], true);
+        assert_eq!(extra["early"], true);
+        assert_eq!(extra["trigger"], "child_exit");
+        assert!(!extra.contains_key("signal"));
+    }
+
+    #[test]
+    fn cancelled_exit_is_ignored_instead_of_reporting_a_crash() {
+        assert!(
+            outcome_after_cancellation(true, Ok(Outcome::Crashed { early: true }))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            outcome_after_cancellation(true, Err::<Outcome, _>(anyhow::anyhow!("dropped")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            outcome_after_cancellation(false, Ok(Outcome::Crashed { early: true })).unwrap(),
+            Some(Outcome::Crashed { early: true })
+        ));
+    }
+
     /// What counts against an unproven build: a failed exit soon after
     /// starting, before it played. Not a clean exit, not an expired build.
     #[test]

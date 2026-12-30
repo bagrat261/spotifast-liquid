@@ -832,6 +832,7 @@ pub struct App {
     pub(crate) soloist_retry_at: Option<Instant>,
     soloist_retries: usize,
     soloist_bound_at: Option<Instant>,
+    soloist_failure_detail: Option<crate::soloist::FailureDiagnostics>,
     /// Music was playing on Soloist when it stopped.
     soloist_resume: bool,
     /// Setup was chosen in this run, not resumed from `session.json`.
@@ -1873,6 +1874,7 @@ impl App {
             soloist_retry_at: None,
             soloist_retries: 0,
             soloist_bound_at: None,
+            soloist_failure_detail: None,
             soloist_resume: false,
             soloist_setup_chosen: false,
             soloist_setup_optional: false,
@@ -4862,8 +4864,15 @@ impl App {
     fn on_soloist(&mut self, update: crate::soloist::Update) {
         use crate::soloist::{Status, Update};
         match update {
+            Update::FailureDetail(detail) => {
+                self.soloist_failure_detail = Some(detail);
+            }
             Update::Status(status) => {
                 let ready = matches!(status, Status::Ready { .. });
+                let prev_status_secs = self.soloist_status_at.elapsed().as_secs();
+                let was_active_device = self.targets_own_soloist();
+                let was_playing = self.now_playing().is_some_and(|now| now.playing);
+                let bound_secs = self.soloist_bound_at.map(|at| at.elapsed().as_secs());
                 if matches!(status, Status::Ready { .. } | Status::Pairing { .. }) { self.soloist_key.clear(); }
                 if std::mem::discriminant(&status) != std::mem::discriminant(&self.soloist_status) {
                     self.soloist_status_at = Instant::now();
@@ -4872,8 +4881,8 @@ impl App {
                     // Remembered before the target goes: the player may stop
                     // mid-song, and its song should carry on when it is back.
                     if self.soloist_device_id.is_some()
-                        && self.targets_own_soloist()
-                        && self.now_playing().is_some_and(|now| now.playing)
+                        && was_active_device
+                        && was_playing
                     {
                         self.soloist_resume = true;
                         // Where the song has got to, should it have to be
@@ -4886,12 +4895,46 @@ impl App {
                 }
                 if let Status::Ready { version, .. } = &status && self.soloist_update.as_ref() == Some(version) { self.soloist_update = None; }
                 if let Status::Failed(failure) = &status {
-                    self.emit_telemetry_error(
+                    let detail = self.soloist_failure_detail.take();
+                    let mut extra = std::collections::BTreeMap::new();
+                    extra.insert("error_kind".into(), serde_json::json!("soloist_failure"));
+                    let kind = detail
+                        .as_ref()
+                        .map(|d| d.failure_kind.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| crate::soloist::failure_kind(failure));
+                    extra.insert("failure_kind".into(), serde_json::json!(kind));
+                    extra.insert("retry_index".into(), serde_json::json!(self.soloist_retries));
+                    extra.insert(
+                        "was_active_device".into(),
+                        serde_json::json!(was_active_device),
+                    );
+                    extra.insert("was_playing".into(), serde_json::json!(was_playing));
+                    extra.insert("status_secs".into(), serde_json::json!(prev_status_secs));
+                    extra.insert(
+                        "onboarding_complete".into(),
+                        serde_json::json!(
+                            self.soloist_onboarding == crate::settings::SoloistOnboarding::Complete
+                        ),
+                    );
+                    if let Some(secs) = bound_secs {
+                        extra.insert("bound_secs".into(), serde_json::json!(secs));
+                    }
+                    if let Some(detail) = detail {
+                        detail.insert_extra(&mut extra);
+                    }
+                    self.emit_telemetry(
+                        crate::telemetry::TelemetryLevel::Error,
                         "soloist",
-                        "soloist_failure",
                         &failure.to_string(),
+                        extra,
                     );
                     self.schedule_soloist_retry(&failure.clone());
+                } else if matches!(
+                    status,
+                    Status::Starting | Status::Ready { .. } | Status::Off | Status::NeedsKey
+                ) {
+                    self.soloist_failure_detail = None;
                 }
                 if matches!(status, Status::NeedsKey) {
                     self.soloist_give_up();
@@ -5114,6 +5157,8 @@ impl App {
                 self.soloist_select = false;
                 self.soloist_settled = false;
                 self.soloist_retries = 0;
+                self.soloist_bound_at = None;
+                self.soloist_failure_detail = None;
                 self.soloist_resume = false;
                 self.soloist_give_up();
                 if matches!(self.dialog, Some(Dialog::PersonalAppIntro)) {
@@ -33916,6 +33961,31 @@ mod tests {
         }])));
         assert!(!app.soloist_device_awaited());
         assert_eq!(app.soloist_unverified, None);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn soloist_failure_detail_is_consumed_on_failure_and_cleared_on_recovery() {
+        use crate::soloist::{Failure, FailureDiagnostics, Status, Update};
+        let (_ctx, mut app) = listening_on_soloist("soloist-failure-detail");
+        app.on_soloist(Update::FailureDetail(FailureDiagnostics {
+            failure_kind: "stopped".into(),
+            exit_code: Some(1),
+            exit_code_hex: Some("0x00000001".into()),
+            ran_secs: Some(12),
+            early: Some(true),
+            ..Default::default()
+        }));
+        assert!(app.soloist_failure_detail.is_some());
+        app.on_soloist(Update::Status(Status::Failed(Failure::Stopped)));
+        assert!(app.soloist_failure_detail.is_none());
+
+        app.on_soloist(Update::FailureDetail(FailureDiagnostics {
+            failure_kind: "stopped".into(),
+            ..Default::default()
+        }));
+        app.on_soloist(Update::Status(Status::Starting));
+        assert!(app.soloist_failure_detail.is_none());
         app.backend.shutdown();
     }
 
