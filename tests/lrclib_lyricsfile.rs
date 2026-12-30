@@ -545,6 +545,37 @@ plain: |
 }
 
 #[test]
+fn mismatched_lyricsfile_metadata_keeps_matching_legacy_lines() {
+    let query = synthetic_query();
+    for wrong_file in [
+        sample_word_lyricsfile().replace("Harbor Lanterns'", "Harbor Lanterns (Live)'"),
+        sample_word_lyricsfile().replace("Synthetic Ensemble", "Another Artist"),
+        sample_word_lyricsfile().replace("180000", "192000"),
+        sample_word_lyricsfile()
+            .replace(
+                "start_ms: 1000\n        end_ms: 1500",
+                "start_ms: 900\n        end_ms: 1500",
+            )
+            .replace(
+                "start_ms: 3500\n      - text:",
+                "start_ms: 3400\n      - text:",
+            ),
+    ] {
+        let record: LrclibRecord = serde_json::from_value(serde_json::json!({
+            "trackName": query.title,
+            "artistName": query.artist,
+            "duration": 180,
+            "lyricsfile": wrong_file,
+            "syncedLyrics": "[00:01.00]Matching line",
+        }))
+        .unwrap();
+        let lyrics = record.to_synced_lyrics(LyricsSource::Lrclib).unwrap();
+        assert_eq!(lyrics.precision, TimingPrecision::Line);
+        assert_eq!(lyrics.lines[0].text, "Matching line");
+    }
+}
+
+#[test]
 fn strict_matching_and_scoring_respect_metadata_and_duration() {
     let q = synthetic_query();
 
@@ -710,13 +741,13 @@ async fn cache_key_version_bump_invalidates_old_key_without_deleting_existing_ca
     let cache_dir = dir.0.join(AUTOMATIC_CACHE_DIR_NAME);
     std::fs::create_dir_all(&cache_dir).unwrap();
 
-    // Compute what the pre-lyricsfile v1 fingerprint key would have been.
+    // Compute what the previous v2 fingerprint key would have been.
     let mut cfg = LyricsProviderConfig::default();
     cfg.provider_order = vec![LyricsProviderKind::Lrclib];
     cfg.enabled_providers = vec![LyricsProviderKind::Lrclib];
     let q = synthetic_query();
     let mut old_hasher = Sha256::new();
-    old_hasher.update(b"spotifast-lyrics-cfg-v1\0");
+    old_hasher.update(b"spotifast-lyrics-cfg-v2\0");
     old_hasher
         .update(b"order:l,\0word_sync:1\0tol:5\0custom_url:<disabled>\0local_dir:<disabled>\0");
     let old_fp: String = old_hasher

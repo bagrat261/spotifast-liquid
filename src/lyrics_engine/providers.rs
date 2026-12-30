@@ -562,7 +562,30 @@ impl LrclibRecord {
         if raw.trim().is_empty() {
             return None;
         }
-        super::lyricsfile::parse_lyricsfile_with_duration(raw, source, self.duration_ms())
+        let record_duration = self.duration_ms();
+        let record = crate::lyrics::Query {
+            title: self.track_name.clone(),
+            artist: self.artist_name.clone(),
+            album: String::new(),
+            duration_ms: record_duration.unwrap_or_default(),
+        };
+        super::lyricsfile::parse_matching_lyricsfile(
+            raw,
+            source,
+            record_duration,
+            |title, artist, duration| {
+                score_track_candidate(
+                    title,
+                    artist,
+                    None,
+                    duration.or(record_duration).map(i64::from),
+                    &record,
+                    2,
+                    &[],
+                )
+                .is_some()
+            },
+        )
     }
 
     /// Converts an LRCLIB record into rich `SyncedLyrics`, preferring a valid Lyricsfile
@@ -2734,9 +2757,8 @@ fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option<&Pa
     sanitized.sanitize();
 
     let mut hasher = Sha256::new();
-    // Bumped from v1 -> v2 when LRCLIB Lyricsfile YAML word-timing parsing was added
-    // so stale line-synced/negative cache entries re-evaluate without deleting user overrides.
-    hasher.update(b"spotifast-lyrics-cfg-v2\0");
+    // Recheck entries decided before the current provider decoders and matching rules.
+    hasher.update(b"spotifast-lyrics-cfg-v3\0");
 
     // Ordered enabled non-UserEdits providers (exact priority order matters!).
     hasher.update(b"order:");

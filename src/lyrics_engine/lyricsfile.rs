@@ -145,6 +145,15 @@ pub fn parse_lyricsfile_with_duration(
     source: LyricsSource,
     record_duration_ms: Option<u32>,
 ) -> Option<SyncedLyrics> {
+    parse_matching_lyricsfile(raw, source, record_duration_ms, |_, _, _| true)
+}
+
+pub(super) fn parse_matching_lyricsfile(
+    raw: &str,
+    source: LyricsSource,
+    record_duration_ms: Option<u32>,
+    matches_record: impl FnOnce(&str, &str, Option<u32>) -> bool,
+) -> Option<SyncedLyrics> {
     if raw.len() > MAX_LYRICSFILE_BYTES {
         return None;
     }
@@ -179,6 +188,13 @@ pub fn parse_lyricsfile_with_duration(
         }
         None => None,
     };
+    if !matches_record(
+        &doc.metadata.title,
+        &doc.metadata.artist,
+        meta_duration_ms.map(|duration| duration as u32),
+    ) {
+        return None;
+    }
     let rec_duration_ms = record_duration_ms
         .filter(|&d| d > 0)
         .map(u64::from)
@@ -300,7 +316,14 @@ fn parse_lines(raw_lines: Vec<RawLine>, bound_ms: Option<u64>) -> Option<Vec<Lyr
         let words = if text.trim().is_empty() {
             Vec::new()
         } else if let Some(raw_words) = raw_line.words {
-            parse_line_words(&text, raw_words, bound_ms)?
+            let mut words = parse_line_words(&text, raw_words, bound_ms)?;
+            if words.iter().any(|word| {
+                word.start_ms < start_ms
+                    || end_ms.is_some_and(|end| word.end_ms.unwrap_or(word.start_ms) > end)
+            }) {
+                words.clear();
+            }
+            words
         } else {
             Vec::new()
         };
@@ -433,8 +456,14 @@ fn parse_line_words(
         });
     }
 
-    // Preserve author order for equal start times while ensuring chronological order.
-    words.sort_by_key(|w| w.start_ms);
+    // Reordering tokens would change the displayed text. Keep the line
+    // timing when the supplied word timestamps go backwards.
+    if words
+        .windows(2)
+        .any(|pair| pair[0].start_ms > pair[1].start_ms)
+    {
+        return Some(Vec::new());
+    }
 
     if let Some(last) = words.last_mut() {
         last.trailing_space = false;

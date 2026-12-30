@@ -14,6 +14,12 @@ pub(super) const ENDPOINT: &str = "https://unison.betterlyrics.org/lyrics";
 const MATCH_WINDOW_SECS: u32 = 2;
 
 #[derive(Deserialize)]
+struct LookupEnvelope {
+    success: bool,
+    data: LookupResponse,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LookupResponse {
     song: String,
@@ -82,8 +88,12 @@ pub(super) async fn fetch(
         _ => {}
     }
     let bytes = read_response_body_capped(response, MAX_PROVIDER_BODY_BYTES, "Unison").await?;
-    let result = serde_json::from_slice(&bytes).map_err(|_| "Invalid Unison response")?;
-    Ok(parse_match(result, query, tolerance_secs))
+    let response: LookupEnvelope =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid Unison response")?;
+    if !response.success {
+        return Err("Unison lookup was unsuccessful".into());
+    }
+    Ok(parse_match(response.data, query, tolerance_secs))
 }
 
 fn parse_match(
@@ -207,7 +217,7 @@ mod tests {
             );
             let request = request.to_ascii_lowercase();
             assert!(!request.contains("\r\nauthorization:") && !request.contains("\r\ncookie:"));
-            let body = fixture().to_string();
+            let body = serde_json::json!({"success": true, "data": fixture()}).to_string();
             stream.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(), body,
