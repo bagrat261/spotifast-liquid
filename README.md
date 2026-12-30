@@ -53,7 +53,7 @@
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. Основной EXE автоматически использует SNI, если рядом находится `sni-proxies.txt`.
+2. **Альтернатива (портативный ZIP):** скачай `spotifast-v0.19.0-liquid.8-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. Основной EXE автоматически использует SNI, если рядом находится `sni-proxies.txt`.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI-режим)

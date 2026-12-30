@@ -545,6 +545,31 @@ plain: |
 }
 
 #[test]
+fn instrumental_lyricsfile_does_not_replace_valid_synced_lyrics() {
+    let record: LrclibRecord = serde_json::from_value(serde_json::json!({
+        "trackName": "Harbor Lanterns",
+        "artistName": "Synthetic Ensemble",
+        "duration": 180,
+        "lyricsfile": "version: '1.0'\nmetadata: {title: Harbor Lanterns, artist: Synthetic Ensemble, instrumental: true}",
+        "syncedLyrics": "[00:01.00]Matching line",
+        "plainLyrics": "Plain fallback",
+    }))
+    .unwrap();
+    let lyrics = record.to_synced_lyrics(LyricsSource::Lrclib).unwrap();
+    assert_eq!(lyrics.precision, TimingPrecision::Line);
+    assert_eq!(lyrics.lines[0].text, "Matching line");
+}
+
+#[test]
+fn a_line_only_lyricsfile_does_not_keep_the_last_line_lit_through_the_outro() {
+    let yaml = "version: '1.0'\nmetadata: {title: Harbor Lanterns, artist: Synthetic Ensemble, duration_ms: 30000}\nlines:\n  - {text: Matching line, start_ms: 1000}\n";
+    let lyrics = parse_lyricsfile(yaml, LyricsSource::Lrclib).unwrap();
+    assert_eq!(lyrics.lines[0].end_ms, Some(5000));
+    assert_eq!(lyrics.active_lines_at(4999, 0), [0]);
+    assert!(lyrics.active_lines_at(5000, 0).is_empty());
+}
+
+#[test]
 fn mismatched_lyricsfile_metadata_keeps_matching_legacy_lines() {
     let query = synthetic_query();
     for wrong_file in [

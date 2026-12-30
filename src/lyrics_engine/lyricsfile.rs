@@ -348,21 +348,17 @@ fn parse_lines(raw_lines: Vec<RawLine>, bound_ms: Option<u64>) -> Option<Vec<Lyr
                 .iter()
                 .map(|e| e.start_ms)
                 .find(|&ns| ns > entries[i].start_ms);
-            let inferred = next_start
-                .or_else(|| {
-                    bound_ms
-                        .and_then(|b| u32::try_from(b).ok())
-                        .filter(|&b| b > entries[i].start_ms)
-                })
-                .or_else(|| {
-                    entries[i]
-                        .words
-                        .last()
-                        .and_then(|w| w.end_ms)
-                        .filter(|&we| we > entries[i].start_ms)
-                })
-                .or_else(|| Some(entries[i].start_ms.saturating_add(4_000)));
-            entries[i].end_ms = inferred;
+            let entry = &entries[i];
+            let end = next_start.unwrap_or_else(|| {
+                entry.words.last().map_or_else(
+                    || entry.start_ms.saturating_add(4_000),
+                    |word| {
+                        word.end_ms
+                            .unwrap_or(word.start_ms.saturating_add(super::WORD_FINISH_MS))
+                    },
+                )
+            });
+            entries[i].end_ms = Some(bound_ms.map_or(end, |bound| end.min(bound as u32)));
         }
     }
 

@@ -616,54 +616,26 @@ impl LrclibRecord {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .and_then(|s| parse_lrc_or_elrc(s, source));
-        let lf_doc = self.parsed_lyricsfile(source);
+        let plain = self.plain_lyrics.as_deref().filter(|text| !text.trim().is_empty());
+        let preferred_lyricsfile = self.parsed_lyricsfile(source).filter(|lyricsfile| {
+            if lyricsfile.instrumental {
+                lrc_doc.is_none() && plain.is_none()
+            } else if let Some(lrc) = &lrc_doc {
+                lyricsfile.precision > lrc.precision
+            } else {
+                lyricsfile.precision > TimingPrecision::Plain || plain.is_none()
+            }
+        });
 
-        if let Some(mut lf) = lf_doc {
-            if lf.instrumental {
-                if lrc_doc.is_none()
-                    && !self
-                        .plain_lyrics
-                        .as_deref()
-                        .is_some_and(|p| !p.trim().is_empty())
-                {
-                    return Some(lf);
-                }
-            } else if let Some(mut lrc) = lrc_doc {
-                if lf.precision > lrc.precision {
-                    if is_instrumental_lyrics(&lf) {
-                        lf.instrumental = true;
-                    }
-                    lf.annotate_language();
-                    return Some(lf);
-                }
-                if is_instrumental_lyrics(&lrc) {
-                    lrc.instrumental = true;
-                }
-                lrc.annotate_language();
-                return Some(lrc);
-            } else if lf.precision > TimingPrecision::Plain
-                || !self
-                    .plain_lyrics
-                    .as_deref()
-                    .is_some_and(|p| !p.trim().is_empty())
-            {
-                if is_instrumental_lyrics(&lf) {
-                    lf.instrumental = true;
-                }
-                lf.annotate_language();
-                return Some(lf);
+        if let Some(mut parsed) = preferred_lyricsfile.or(lrc_doc) {
+            if is_instrumental_lyrics(&parsed) {
+                parsed.instrumental = true;
             }
-        } else if let Some(mut lrc) = lrc_doc {
-            if is_instrumental_lyrics(&lrc) {
-                lrc.instrumental = true;
-            }
-            lrc.annotate_language();
-            return Some(lrc);
+            parsed.annotate_language();
+            return Some(parsed);
         }
 
-        if let Some(plain) = self.plain_lyrics.as_deref()
-            && !plain.trim().is_empty()
-        {
+        if let Some(plain) = plain {
             let mut parsed = parse_plain(plain, source);
             if !parsed.lines.is_empty() {
                 if is_instrumental_lyrics(&parsed) {
