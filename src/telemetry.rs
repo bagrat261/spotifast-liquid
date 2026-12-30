@@ -609,7 +609,7 @@ fn match_proxy_scheme(s: &str) -> Option<usize> {
         "socks4://",
     ];
     for scheme in SCHEMES {
-        if s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme) {
+        if starts_with_ignore_ascii_case(s, scheme) {
             return Some(scheme.len());
         }
     }
@@ -1593,6 +1593,15 @@ mod tests {
     fn dsn_drops_legacy_secret() {
         let dsn = SentryDsn::parse("https://public:private@example.org/42").unwrap();
         assert_eq!(dsn.raw(), "https://public@example.org/42");
+    }
+
+    #[test]
+    fn scrubber_keeps_unicode_text_and_redacts_proxy_credentials() {
+        assert_eq!(scrub_text("123456789Привет 🎵"), "123456789Привет 🎵");
+        assert_eq!(
+            scrub_text("Сеть: SoCkS5H://test-user:secret@localhost:1080"),
+            "Сеть: SoCkS5H://[redacted-creds]@localhost:1080",
+        );
     }
 
     #[test]
