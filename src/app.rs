@@ -25062,7 +25062,7 @@ mod tests {
         assert_eq!(listed_playlists(&app), playlist_ids(&["a"]));
 
         app.handle_api(ApiResponse::MyPlaylists {
-            from_session: false,
+            from_session: true,
             offset: 0,
             generation: reread,
             result: Ok(crate::api::models::Page::whole(
