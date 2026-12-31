@@ -833,6 +833,29 @@ fn find_first_bracket(s: &str) -> Option<(usize, char, char)> {
     best
 }
 
+// Treat only a dedicated version label as authoritative. A song can be
+// called "The Instrumental" or mention the word in its main title.
+fn explicitly_instrumental(title: &str) -> bool {
+    let title = title.trim();
+    let label = title
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .or_else(|| title.strip_suffix(']').and_then(|s| s.rsplit_once('[')))
+        .or_else(|| rfind_title_dash(title).map(|(i, len)| (&title[..i], &title[i + len..])));
+    label.is_some_and(|(base, version)| {
+        !base.trim().is_empty()
+            && matches!(
+                normalize_alnum(version).as_str(),
+                "instrumental"
+                    | "instrumental version"
+                    | "instrumental mix"
+                    | "inst"
+                    | "инструментал"
+                    | "инструментальная версия"
+            )
+    })
+}
+
 fn rfind_title_dash(s: &str) -> Option<(usize, usize)> {
     let mut best: Option<(usize, usize)> = None;
     for sep in [" - ", " — ", " – ", " ― ", " -", "- "] {
@@ -3296,6 +3319,10 @@ where
 {
     let mut cfg = input.config.clone();
     cfg.sanitize();
+    let instrumental_version = explicitly_instrumental(&input.query.title);
+    if instrumental_version {
+        cfg.enabled_providers.retain(|&p| !is_remote_provider(p));
+    }
     let mut report = LyricsLookupReport {
         track_uri: input.uri.clone(),
         ..Default::default()
@@ -3325,7 +3352,7 @@ where
     let pref_cache_key = active_preferred
         .filter(|&p| p != LyricsProviderKind::UserEdits)
         .map(|p| preferred_lyrics_cache_key(&cache_key, p));
-    let (cached_lookup, pref_cached_lookup) = if input.bypass_cache {
+    let (cached_lookup, pref_cached_lookup) = if input.bypass_cache || instrumental_version {
         (CacheLookup::Miss, CacheLookup::Miss)
     } else {
         let key_c = cache_key.clone();
@@ -4170,6 +4197,19 @@ where
             report,
             fatal_error: None,
         }
+    } else if instrumental_version {
+        report.instrumental = true;
+        LyricsLookupOutcome {
+            lyrics: Some(SyncedLyrics {
+                instrumental: true,
+                ..Default::default()
+            }),
+            provider_original: None,
+            alternatives,
+            offset_ms,
+            report,
+            fatal_error: None,
+        }
     } else {
         log_lookup_diagnostics(&report);
 
@@ -4784,6 +4824,78 @@ mod tests {
             &order,
             Some(LyricsProviderKind::Lrclib)
         ));
+    }
+
+    #[test]
+    fn instrumental_version_needs_a_dedicated_label() {
+        for title in [
+            "Restless - Instrumental",
+            "Track (Instrumental Version)",
+            "Title [Inst.]",
+            "Song – Инструментал",
+        ] {
+            assert!(explicitly_instrumental(title), "{title}");
+        }
+        for title in [
+            "Instrumental",
+            "The Instrumental",
+            "Song - Instrumental Dreams",
+            "Song (Karaoke)",
+            "Restless",
+        ] {
+            assert!(!explicitly_instrumental(title), "{title}");
+        }
+    }
+
+    #[tokio::test]
+    async fn instrumental_version_ignores_cached_vocals_and_remote_search() {
+        let dir = std::env::temp_dir().join(format!("spotifast-inst-{}", std::process::id()));
+        let cache = dir.join("cache");
+        let mut input = LyricsLookupInput {
+            uri: "spotify:track:instrumental_fixture".into(),
+            query: crate::lyrics::Query {
+                artist: "untitled".into(),
+                title: "Restless - Instrumental".into(),
+                album: "Restless".into(),
+                duration_ms: 173_707,
+            },
+            local_file: None,
+            config: LyricsProviderConfig::default(),
+            bypass_cache: false,
+        };
+        let key = lyrics_cache_key(&input.uri, &input.query, None, &input.config);
+        let mut store = BoundedLyricsCache::new(cache.clone());
+        store.put(
+            &key,
+            SyncedLyrics {
+                source: LyricsSource::Lrclib,
+                precision: TimingPrecision::Word,
+                lines: vec![LyricLine {
+                    text: "unexpected vocals".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        for bypass in [false, true] {
+            input.bypass_cache = bypass;
+            let result = resolve_lyrics_unified_streaming_with_endpoints(
+                input.clone(),
+                None,
+                dir.join("overrides"),
+                cache.clone(),
+                None,
+                None,
+                false,
+                |_| async { panic!("unexpected Spotify lookup") },
+                |_| panic!("unexpected provisional vocals"),
+            )
+            .await;
+            assert!(result.report.instrumental);
+            let lyrics = result.lyrics.unwrap();
+            assert!(lyrics.instrumental && lyrics.lines.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
