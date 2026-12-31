@@ -10134,6 +10134,24 @@ mod tests {
 
     #[cfg(feature = "demo")]
     #[test]
+    fn karaoke_timing_tracks_the_corrected_player_position() {
+        let (ctx, mut app) = accessible_app("karaoke-clock");
+        apply_flags(&mut app, None, Some("advanced-lyrics-embedded"));
+        accessible_frame(&ctx, &mut app, vec![]);
+        let now = app.now_playing().unwrap();
+        assert!(now.playing);
+        // A previous prediction got two short words ahead of the player.
+        app.lyrics_clock
+            .seek(now.position_ms + 400, std::time::Instant::now());
+        accessible_frame(&ctx, &mut app, vec![]);
+        let player = app.now_playing().unwrap().position_ms;
+        let karaoke = app.lyrics_clock.position_at(std::time::Instant::now());
+        assert!(karaoke.abs_diff(player) < 50, "{karaoke} vs {player}");
+        app.backend.shutdown();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
     fn karaoke_stage_missing_lyrics_offers_a_fresh_search() {
         use egui::accesskit::{Action as AccessibleAction, Role};
 

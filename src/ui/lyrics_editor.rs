@@ -40,8 +40,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Sync live playback clock for Tap-to-Sync & preview
     let now_inst = Instant::now();
     let (live_pos_ms, is_playing, duration_ms) = if let Some(now) = app.now_playing() {
-        app.lyrics_clock
-            .sync(&now.uri, now.position_ms, now.duration_ms, now.playing, now_inst);
+        app.lyrics_clock.sync_frame(
+            &now.uri,
+            now.position_ms,
+            now.duration_ms,
+            now.playing,
+            now_inst,
+        );
         (
             app.lyrics_clock.position_at(now_inst),
             now.playing,

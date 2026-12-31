@@ -186,7 +186,7 @@ fn prepare_playback_and_colors(
     };
 
     app.lyrics_clock
-        .sync(&uri, pos_ms, dur_ms, playing, now_inst);
+        .sync_frame(&uri, pos_ms, dur_ms, playing, now_inst);
     let interp_pos = app.lyrics_clock.position_at(now_inst);
 
     // Reuse the once-per-frame sync from `ui::show` so `album_colors.step` never

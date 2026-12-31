@@ -136,12 +136,12 @@ impl LyricWord {
             .or_else(|| self.end_ms.filter(|&end| end > start))
             .or_else(|| next_word.filter(|&end| end > start));
         supplied_end.unwrap_or_else(|| {
-            line_end
-                .filter(|&end| end > start)
-                .map_or_else(
-                    || start.saturating_add(WORD_FINISH_MS),
-                    |end| end.min(start.saturating_add(LAST_WORD_MAX_MS)),
-                )
+            // Some Lyricsfile lines end exactly at their last word's start.
+            // Complete that cue on its mark instead of filling into the next line.
+            line_end.map_or_else(
+                || start.saturating_add(WORD_FINISH_MS),
+                |end| end.clamp(start, start.saturating_add(LAST_WORD_MAX_MS)),
+            )
         })
     }
 
@@ -777,14 +777,29 @@ impl PlaybackClock {
             && backward <= 600;
 
         if track_changed || state_changed || !playing || (!minor_backward_jitter && drift > 25) {
-            self.track_uri = uri.to_string();
-            self.anchor_pos_ms = reported_pos_ms;
-            self.anchor_instant = now;
-            self.duration_ms = duration_ms;
-            self.playing = playing;
+            self.sync_frame(uri, reported_pos_ms, duration_ms, playing, now);
         } else {
             self.duration_ms = duration_ms;
         }
+    }
+
+    /// The player has already interpolated this frame and eased remote jitter.
+    /// Applying the raw poll filter again would discard its backward corrections.
+    pub(crate) fn sync_frame(
+        &mut self,
+        uri: &str,
+        position_ms: u32,
+        duration_ms: u32,
+        playing: bool,
+        now: Instant,
+    ) {
+        if self.track_uri != uri {
+            uri.clone_into(&mut self.track_uri);
+        }
+        self.anchor_pos_ms = position_ms;
+        self.anchor_instant = now;
+        self.duration_ms = duration_ms;
+        self.playing = playing;
     }
 
     pub fn seek(&mut self, position_ms: u32, now: Instant) {
@@ -1093,6 +1108,21 @@ mod tests {
         assert!(lyrics.active_lines_at(6_700, 200).is_empty());
         assert_eq!(lyrics.active_line_at(15_000, 0), Some(0));
         assert!(lyrics.active_lines_at(15_000, 0).is_empty());
+    }
+
+    #[test]
+    fn karaoke_timing_finishes_at_a_coincident_line_boundary() {
+        let word = LyricWord {
+            start_ms: 2_000,
+            end_ms: None,
+            text: "last".into(),
+            trailing_space: false,
+            syllables: Vec::new(),
+        };
+        let words = [word];
+        let at = |ms| timed_words_at(&words, ms, Some(2_000)).next().unwrap().1;
+        assert_eq!(at(1_999), 0.0);
+        assert_eq!(at(2_000), 1.0);
     }
 
     #[test]

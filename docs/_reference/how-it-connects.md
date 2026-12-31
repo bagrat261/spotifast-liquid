@@ -325,7 +325,11 @@ song whose audio does not arrive is skipped as before.
   in Liquid Karaoke’s provider settings, [Unison](https://unison.betterlyrics.org) receives
   the same track metadata through the same unauthenticated client. Spotifast
   accepts its word-timed TTML and links to the source and the submitter beside
-  the lyrics. The application also checks api.github.com once a day for updates. You can turn off automatic checks in
+  the lyrics. Karaoke and the sync editor use the player’s per-frame position
+  directly so that corrections to remote playback apply to word highlighting too.
+  A final word that starts at the line end and has no separate end time lights
+  up at that boundary.
+- The application also checks api.github.com once a day for updates. You can turn off automatic checks in
   Settings, or request one there. After GitHub returns HTTP 403 or 429,
   the app waits one minute before allowing another check. On macOS, **Check for Updates**
   is also in the application menu. On a connection the system reports as
