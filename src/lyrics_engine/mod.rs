@@ -233,6 +233,72 @@ pub struct LyricLine {
 }
 
 impl LyricLine {
+    /// A Lyricsfile line boundary can be the onset of its last word, or
+    /// include the silence before the next phrase. Estimate only missing ends
+    /// from nearby onsets, without extending the sweep into the next line.
+    fn pace_start_only_ending(&mut self, next_start: Option<u32>) {
+        let Some((last, previous)) = self.words.split_last() else {
+            return;
+        };
+        let Some(previous) = previous.last() else {
+            return;
+        };
+        let start = last.start_ms;
+        let previous_start = previous.start_ms;
+        let mut intervals = [0; 5];
+        let mut count = 0;
+        for pair in self.words.windows(2).rev().take(5) {
+            let gap = pair[1].start_ms.saturating_sub(pair[0].start_ms);
+            if (70..=1_000).contains(&gap) {
+                intervals[count] = gap;
+                count += 1;
+            }
+        }
+        let pace = if count == 0 {
+            300
+        } else {
+            intervals[..count].sort_unstable();
+            (intervals[(count - 1) / 2] + intervals[count / 2]) / 2
+        };
+        let minimum = (pace / 2).clamp(100, 250);
+        let maximum = (pace * 2).clamp(300, MAX_INFERRED_FILL_MS);
+        let tail = self.end_ms.map(|end| end.saturating_sub(start));
+        let duration = match tail {
+            Some(ms) if ms >= minimum => ms.min(maximum),
+            _ => pace.max(minimum),
+        };
+        let mut end = start.saturating_add(duration);
+        if let Some(boundary) = next_start {
+            if boundary < start {
+                return;
+            }
+            end = end.min(boundary);
+        }
+        // Several trailing tokens can share the next line's exact onset.
+        // Spread that group inside the last available interval, preserving
+        // the earlier anchor and leaving room for the preceding word.
+        if previous_start == start {
+            if let Some(anchor) = self.words.iter().rposition(|word| word.start_ms < start) {
+                let slots = (self.words.len() - anchor) as u32;
+                let room = end - self.words[anchor].start_ms;
+                let step = (room / slots).min(pace);
+                for (i, word) in self.words[anchor + 1..].iter_mut().rev().enumerate() {
+                    word.start_ms = end - step * (i as u32 + 1);
+                }
+            }
+        } else if end - start < minimum {
+            let spare = start.saturating_sub(previous_start) / 2;
+            if let Some(last) = self.words.last_mut() {
+                last.start_ms -= spare.min(minimum - (end - start));
+            }
+        }
+        if let Some(last) = self.words.last_mut() {
+            // Make subsequent passes on this display copy use the same interval.
+            last.end_ms = Some(end);
+        }
+        self.end_ms = Some(end);
+    }
+
     pub fn has_word_timing(&self) -> bool {
         !self.words.is_empty()
     }
@@ -520,6 +586,8 @@ impl SyncedLyrics {
             return;
         }
         self.recover_compressed_repeat(index);
+        let next_start = self.lines.get(index + 1).and_then(|next| next.start_ms);
+        self.lines[index].pace_start_only_ending(next_start);
 
         // Two or three consecutive flashes can run by in a single frame each.
         // Borrow only spare time from the preceding word. Both outer marks stay
@@ -1180,6 +1248,61 @@ mod tests {
     }
 
     #[test]
+    fn karaoke_final_word_follows_local_pace_when_the_line_boundary_is_unreliable() {
+        let make = |beat: u32, tail: u32, gap: u32| SyncedLyrics {
+            source: LyricsSource::Lrclib,
+            precision: TimingPrecision::Word,
+            lines: vec![
+                LyricLine {
+                    start_ms: Some(0),
+                    end_ms: Some(3 * beat + tail),
+                    words: (0..4)
+                        .map(|i| LyricWord {
+                            text: "cue".into(),
+                            start_ms: i * beat,
+                            end_ms: None,
+                            trailing_space: true,
+                            syllables: Vec::new(),
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                LyricLine {
+                    start_ms: Some(3 * beat + gap),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let duration = |mut song: SyncedLyrics| {
+            song.prepare_karaoke_line(0);
+            let line = &song.lines[0];
+            let word = line.words.last().unwrap();
+            let end = word.finish_at(None, line.end_ms);
+            assert!(end <= song.lines[1].start_ms.unwrap());
+            assert!(word.start_ms > line.words[2].start_ms);
+            end - word.start_ms
+        };
+        for beat in [160, 320, 500] {
+            let short = duration(make(beat, 0, 1_800));
+            let long = duration(make(beat, 4_000, 4_000));
+            assert!((beat..=beat * 2).contains(&short));
+            assert!((beat..=beat * 2).contains(&long));
+            assert_eq!(duration(make(beat, beat, 2_000)), beat);
+        }
+        assert!(duration(make(320, 0, 0)) >= 100);
+        let mut tied = make(240, 0, 0);
+        tied.lines[0].words[2].start_ms = 720;
+        tied.prepare_karaoke_line(0);
+        let marks: Vec<_> = tied.lines[0].words.iter().map(|w| w.start_ms).collect();
+        assert_eq!(marks, [0, 240, 400, 560]);
+        assert_eq!(tied.lines[0].end_ms, Some(720));
+        let mut held = make(240, 2_000, 2_500);
+        held.lines[0].words[3].end_ms = Some(2_720);
+        assert_eq!(duration(held), 2_000);
+    }
+
+    #[test]
     fn karaoke_spreads_flash_clusters_within_neighbouring_anchors() {
         let mut lyrics = SyncedLyrics {
             source: LyricsSource::Lrclib,
@@ -1272,7 +1395,19 @@ mod tests {
             }
             let before = sample.clone();
             sample.prepare_karaoke_line(0);
-            assert_eq!(sample, before);
+            // A separate pacing pass may shorten a trailing silence, but only
+            // a verified repeat may replace the internal word marks.
+            assert!(
+                sample.lines[0]
+                    .words
+                    .iter()
+                    .zip(&before.lines[0].words)
+                    .all(|(a, b)| a.start_ms == b.start_ms)
+            );
+            assert_eq!(sample.lines[1..], before.lines[1..]);
+            if variant <= 1 {
+                assert_eq!(sample, before);
+            }
         }
     }
 
