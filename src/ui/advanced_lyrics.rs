@@ -2587,7 +2587,10 @@ mod tests {
             report.localized_summary_badge(Locale::Russian),
             "По словам · LRCLIB (lrclib.net) (из кэша)"
         );
-        assert_eq!(report.summary_badge(), "Word-synced · LRCLIB (lrclib.net) (cached)");
+        assert_eq!(
+            report.summary_badge(),
+            "Word-synced · LRCLIB (lrclib.net) (cached)"
+        );
     }
 
     #[test]

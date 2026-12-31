@@ -359,9 +359,16 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
         )
         .clicked()
         {
-            app.lyrics_spring_fullscreen.settings_open = !app.lyrics_spring_fullscreen.settings_open;
+            app.lyrics_spring_fullscreen.settings_open =
+                !app.lyrics_spring_fullscreen.settings_open;
         }
-        if small_glass_chip(ui, &gettext(app.locale, "Settings"), app.lyrics_spring_fullscreen.settings_open).clicked() {
+        if small_glass_chip(
+            ui,
+            &gettext(app.locale, "Settings"),
+            app.lyrics_spring_fullscreen.settings_open,
+        )
+        .clicked()
+        {
             app.lyrics_spring_fullscreen.settings_open =
                 !app.lyrics_spring_fullscreen.settings_open;
         }

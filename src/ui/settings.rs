@@ -1457,7 +1457,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if widgets::switch(
                         ui,
                         &palette,
-                        locale.liquid("Sync interface colors with playing track", "Цвета интерфейса в тон треку"),
+                        locale.liquid(
+                            "Sync interface colors with playing track",
+                            "Цвета интерфейса в тон треку",
+                        ),
                         &mut sync_ui,
                     )
                     .changed()
@@ -1468,8 +1471,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 },
             );
             let customize_label = locale.liquid("Customize…", "Настроить…");
-            let lg_controls_width =
-                theme::soft_button_width(ui, customize_label) + 8.0 + 44.0;
+            let lg_controls_width = theme::soft_button_width(ui, customize_label) + 8.0 + 44.0;
             filtered_row_sized(
                 ui,
                 &palette,
@@ -1489,7 +1491,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         if widgets::switch(
                             ui,
                             &palette,
-                            locale.liquid("Liquid Glass (animated backdrop)", "Liquid Glass (живой фон)"),
+                            locale.liquid(
+                                "Liquid Glass (animated backdrop)",
+                                "Liquid Glass (живой фон)",
+                            ),
                             &mut lg_on,
                         )
                         .changed()
@@ -1502,8 +1507,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             {
                 use crate::experimental_prefs::StageControlsPlacement;
                 let choices = [
-                    (StageControlsPlacement::Bottom, locale.liquid("Bottom capsule", "Внизу")),
-                    (StageControlsPlacement::UnderCover, locale.liquid("Under cover", "Под обложкой")),
+                    (
+                        StageControlsPlacement::Bottom,
+                        locale.liquid("Bottom capsule", "Внизу"),
+                    ),
+                    (
+                        StageControlsPlacement::UnderCover,
+                        locale.liquid("Under cover", "Под обложкой"),
+                    ),
                 ];
                 let choice_gap = 6.0;
                 let choices_width = choices

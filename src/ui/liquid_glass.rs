@@ -463,7 +463,10 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
 
     theme::text(
         ui,
-        app.locale.liquid("Liquid Glass Theme & Advanced Lyrics", "Liquid Glass и караоке"),
+        app.locale.liquid(
+            "Liquid Glass Theme & Advanced Lyrics",
+            "Liquid Glass и караоке",
+        ),
         theme::bold(20.0),
         palette.text,
     );
@@ -484,361 +487,501 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
         .max_height(460.0)
         .show(ui, |ui| {
             // --- Section 1: Liquid Glass Theme ---
-            section_card(ui, &palette, app.locale.liquid("Liquid Glass Theme (Experimental)", "Тема Liquid Glass (экспериментальная)"), |ui| {
-                changed |= ui
-                    .checkbox(
-                        &mut app.exp_prefs.liquid_glass.enabled,
-                        app.locale.liquid("Enable Native Liquid Glass Theme", "Включить Liquid Glass"),
-                    )
-                    .changed();
+            section_card(
+                ui,
+                &palette,
+                app.locale.liquid(
+                    "Liquid Glass Theme (Experimental)",
+                    "Тема Liquid Glass (экспериментальная)",
+                ),
+                |ui| {
+                    changed |= ui
+                        .checkbox(
+                            &mut app.exp_prefs.liquid_glass.enabled,
+                            app.locale.liquid(
+                                "Enable Native Liquid Glass Theme",
+                                "Включить Liquid Glass",
+                            ),
+                        )
+                        .changed();
 
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    theme::text(ui, app.locale.liquid("Variant:", "Вариант:"), theme::semibold(13.0), palette.text);
-                    for (v, label) in [
-                        (LiquidGlassVariant::FollowPalette, app.locale.liquid("Follow Theme", "Как в теме")),
-                        (LiquidGlassVariant::Dark, app.locale.liquid("Dark Glass", "Тёмное стекло")),
-                        (LiquidGlassVariant::Stage, "Liquid Stage"),
-                        (LiquidGlassVariant::Oled, app.locale.liquid("OLED Black", "Чёрный OLED")),
-                        (LiquidGlassVariant::Light, app.locale.liquid("Light Glass", "Светлое стекло")),
-                    ] {
-                        let sel = app.exp_prefs.liquid_glass.variant == v;
-                        if ui.selectable_label(sel, label).clicked() {
-                            app.exp_prefs.liquid_glass.variant = v;
-                            if v == LiquidGlassVariant::Stage {
-                                app.exp_prefs.lyrics.enabled = true;
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        theme::text(
+                            ui,
+                            app.locale.liquid("Variant:", "Вариант:"),
+                            theme::semibold(13.0),
+                            palette.text,
+                        );
+                        for (v, label) in [
+                            (
+                                LiquidGlassVariant::FollowPalette,
+                                app.locale.liquid("Follow Theme", "Как в теме"),
+                            ),
+                            (
+                                LiquidGlassVariant::Dark,
+                                app.locale.liquid("Dark Glass", "Тёмное стекло"),
+                            ),
+                            (LiquidGlassVariant::Stage, "Liquid Stage"),
+                            (
+                                LiquidGlassVariant::Oled,
+                                app.locale.liquid("OLED Black", "Чёрный OLED"),
+                            ),
+                            (
+                                LiquidGlassVariant::Light,
+                                app.locale.liquid("Light Glass", "Светлое стекло"),
+                            ),
+                        ] {
+                            let sel = app.exp_prefs.liquid_glass.variant == v;
+                            if ui.selectable_label(sel, label).clicked() {
+                                app.exp_prefs.liquid_glass.variant = v;
+                                if v == LiquidGlassVariant::Stage {
+                                    app.exp_prefs.lyrics.enabled = true;
+                                }
+                                changed = true;
                             }
-                            changed = true;
                         }
-                    }
-                });
+                    });
 
-                ui.add_space(6.0);
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Panel Opacity", "Плотность фона"),
-                    &mut app.exp_prefs.liquid_glass.transparency,
-                    0.35..=0.92,
-                );
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Corner Radius (px)", "Скругление (пикс.)"),
-                    &mut app.exp_prefs.liquid_glass.corner_radius,
-                    4.0..=28.0,
-                );
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Frost / Blur Depth", "Размытие стекла"),
-                    &mut app.exp_prefs.liquid_glass.blur_strength,
-                    0.0..=1.0,
-                );
+                    ui.add_space(6.0);
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale.liquid("Panel Opacity", "Плотность фона"),
+                        &mut app.exp_prefs.liquid_glass.transparency,
+                        0.35..=0.92,
+                    );
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale
+                            .liquid("Corner Radius (px)", "Скругление (пикс.)"),
+                        &mut app.exp_prefs.liquid_glass.corner_radius,
+                        4.0..=28.0,
+                    );
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale.liquid("Frost / Blur Depth", "Размытие стекла"),
+                        &mut app.exp_prefs.liquid_glass.blur_strength,
+                        0.0..=1.0,
+                    );
 
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.liquid_glass.floating_player_bar,
-                            app.locale.liquid("Floating playback bar", "Плавающая панель"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.liquid_glass.animated_background,
-                            app.locale.liquid("Animated GPU backdrop", "Анимированный фон"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.liquid_glass.dynamic_album_colors,
-                            app.locale.liquid("Dynamic album colors", "Цвета обложки"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
-                            app.locale.liquid("Sync interface colors with playing track", "Цвета интерфейса в тон треку"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.liquid_glass.refraction_highlights,
-                            app.locale.liquid("Refraction & specular highlights", "Преломление и блики"),
-                        )
-                        .changed();
-                });
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-                theme::text(
-                    ui,
-                    app.locale.liquid("Generic Spicetify Theme Importer (color.ini / CSS variables)", "Импорт темы Spicetify (color.ini / переменные CSS)"),
-                    theme::semibold(13.0),
-                    palette.text,
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if theme::pill_button(ui, &palette, app.locale.liquid("Import color.ini / user.css…", "Импорт color.ini / user.css…"), false)
-                        .clicked()
-                    {
-                        app.pick_and_import_spicetify_theme(ui.ctx());
-                    }
-                    if app.exp_prefs.liquid_glass.imported_theme_name.is_some()
-                        && theme::pill_button(ui, &palette, app.locale.liquid("Clear imported", "Убрать тему"), false).clicked()
-                    {
-                        app.exp_prefs.liquid_glass.imported_theme_name = None;
-                        app.exp_prefs.liquid_glass.imported_palette = None;
-                        app.exp_prefs.liquid_glass.imported_diagnostics.clear();
-                        changed = true;
-                    }
-                });
-                if let Some(name) = &app.exp_prefs.liquid_glass.imported_theme_name {
                     ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.liquid_glass.floating_player_bar,
+                                app.locale
+                                    .liquid("Floating playback bar", "Плавающая панель"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.liquid_glass.animated_background,
+                                app.locale
+                                    .liquid("Animated GPU backdrop", "Анимированный фон"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.liquid_glass.dynamic_album_colors,
+                                app.locale.liquid("Dynamic album colors", "Цвета обложки"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
+                                app.locale.liquid(
+                                    "Sync interface colors with playing track",
+                                    "Цвета интерфейса в тон треку",
+                                ),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.liquid_glass.refraction_highlights,
+                                app.locale.liquid(
+                                    "Refraction & specular highlights",
+                                    "Преломление и блики",
+                                ),
+                            )
+                            .changed();
+                    });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     theme::text(
                         ui,
-                        format!("{}: {name}", app.locale.liquid("Active imported theme", "Импортированная тема")),
-                        theme::semibold(12.0),
-                        palette.accent,
+                        app.locale.liquid(
+                            "Generic Spicetify Theme Importer (color.ini / CSS variables)",
+                            "Импорт темы Spicetify (color.ini / переменные CSS)",
+                        ),
+                        theme::semibold(13.0),
+                        palette.text,
                     );
-                }
-                for diag in &app.exp_prefs.liquid_glass.imported_diagnostics {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("• {diag}"))
-                                .font(theme::regular(11.5))
-                                .color(palette.secondary),
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if theme::pill_button(
+                            ui,
+                            &palette,
+                            app.locale.liquid(
+                                "Import color.ini / user.css…",
+                                "Импорт color.ini / user.css…",
+                            ),
+                            false,
                         )
-                        .wrap(),
-                    );
-                }
-            });
+                        .clicked()
+                        {
+                            app.pick_and_import_spicetify_theme(ui.ctx());
+                        }
+                        if app.exp_prefs.liquid_glass.imported_theme_name.is_some()
+                            && theme::pill_button(
+                                ui,
+                                &palette,
+                                app.locale.liquid("Clear imported", "Убрать тему"),
+                                false,
+                            )
+                            .clicked()
+                        {
+                            app.exp_prefs.liquid_glass.imported_theme_name = None;
+                            app.exp_prefs.liquid_glass.imported_palette = None;
+                            app.exp_prefs.liquid_glass.imported_diagnostics.clear();
+                            changed = true;
+                        }
+                    });
+                    if let Some(name) = &app.exp_prefs.liquid_glass.imported_theme_name {
+                        ui.add_space(4.0);
+                        theme::text(
+                            ui,
+                            format!(
+                                "{}: {name}",
+                                app.locale
+                                    .liquid("Active imported theme", "Импортированная тема")
+                            ),
+                            theme::semibold(12.0),
+                            palette.accent,
+                        );
+                    }
+                    for diag in &app.exp_prefs.liquid_glass.imported_diagnostics {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("• {diag}"))
+                                    .font(theme::regular(11.5))
+                                    .color(palette.secondary),
+                            )
+                            .wrap(),
+                        );
+                    }
+                },
+            );
 
             ui.add_space(10.0);
 
             // --- Section 2: Advanced Native Lyrics ---
-            section_card(ui, &palette, app.locale.liquid("Advanced Native Karaoke Lyrics", "Караоке"), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.enabled, app.locale.liquid("Enable Advanced Karaoke Mode", "Включить караоке"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.cinema_mode, app.locale.liquid("Cinema mode", "Кинорежим"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.animated_background, app.locale.liquid("Animated album backdrop", "Анимация обложки"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_media_controls, app.locale.liquid("Media controls", "Управление плеером"))
-                        .changed();
-                });
-                ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, app.locale.liquid("CJK Romanization", "Латиница для CJK"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_furigana, app.locale.liquid("Japanese Furigana", "Фуригана"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.oled_mode, app.locale.liquid("OLED True-Black", "Глубокий чёрный OLED"))
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.low_power, app.locale.liquid("Low-Power Mode (30 FPS)", "Экономия энергии (30 FPS)"))
-                        .changed();
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    use crate::experimental_prefs::StageControlsPlacement;
-                    theme::text(ui, app.locale.liquid("Stage Controls:", "Управление:"), theme::semibold(12.5), palette.text);
-                    for (placement, label) in [
-                        (StageControlsPlacement::Bottom, app.locale.liquid("Bottom Capsule", "Внизу")),
-                        (StageControlsPlacement::UnderCover, app.locale.liquid("Under Album Cover", "Под обложкой")),
-                    ] {
-                        let sel = app.exp_prefs.lyrics.stage_controls == placement;
-                        if ui.selectable_label(sel, label).clicked() && !sel {
-                            app.exp_prefs.lyrics.stage_controls = placement;
-                            changed = true;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    theme::text(ui, app.locale.liquid("Animation FPS Cap:", "Лимит FPS:"), theme::semibold(12.5), palette.text);
-                    for &fps in ALLOWED_FPS_CAPS {
-                        let sel = app.exp_prefs.lyrics.fps_cap == fps && !app.exp_prefs.lyrics.low_power;
-                        if ui.selectable_label(sel, format!("{fps} FPS")).clicked() {
-                            app.exp_prefs.lyrics.fps_cap = fps;
-                            app.exp_prefs.lyrics.low_power = false;
-                            changed = true;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Font Scale", "Масштаб текста"),
-                    &mut app.exp_prefs.lyrics.font_scale,
-                    0.75..=1.50,
-                );
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Line Spacing", "Интервал строк"),
-                    &mut app.exp_prefs.lyrics.line_spacing,
-                    0.75..=1.60,
-                );
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Inactive Opacity", "Яркость других строк"),
-                    &mut app.exp_prefs.lyrics.inactive_opacity,
-                    0.15..=0.75,
-                );
-                changed |= slider_row(
-                    ui,
-                    &palette,
-                    app.locale.liquid("Inactive Soft Blur", "Размытие других строк"),
-                    &mut app.exp_prefs.lyrics.inactive_soft_blur,
-                    0.0..=1.0,
-                );
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                theme::text(
-                    ui,
-                    app.locale.liquid("Automatic Lyrics Providers & Sync Priority", "Источники текста и приоритет синхронизации"),
-                    theme::semibold(13.0),
-                    palette.text,
-                );
-                ui.add_space(4.0);
-                let prev_providers = app.exp_prefs.lyrics.providers.clone();
-                ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.lyrics.providers.auto_fetch_on_track_start,
-                            app.locale.liquid("Auto-fetch on track start", "Искать при смене трека"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut app.exp_prefs.lyrics.providers.prefer_authentic_word_sync,
-                            app.locale.liquid("Upgrade to authentic word/syllable sync", "Предпочитать тайминги слов и слогов"),
-                        )
-                        .changed();
-                });
-                ui.horizontal(|ui| {
-                    theme::text(ui, app.locale.liquid("Global Offset (ms):", "Общий сдвиг:"), theme::regular(12.5), palette.secondary);
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut app.exp_prefs.lyrics.global_offset_ms)
-                                .range(-5_000..=5_000)
-                                .speed(10)
-                                .suffix(" ms"),
-                        )
-                        .changed();
-                    ui.add_space(10.0);
-                    theme::text(ui, app.locale.liquid("Duration Tolerance:", "Допуск:"), theme::regular(12.5), palette.secondary);
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(
-                                &mut app.exp_prefs.lyrics.providers.duration_tolerance_secs,
+            section_card(
+                ui,
+                &palette,
+                app.locale
+                    .liquid("Advanced Native Karaoke Lyrics", "Караоке"),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.enabled,
+                                app.locale
+                                    .liquid("Enable Advanced Karaoke Mode", "Включить караоке"),
                             )
-                            .range(1..=crate::lyrics_engine::STRICT_MAX_DURATION_TOLERANCE_SECS)
-                            .suffix(" s"),
-                        )
-                        .changed();
-                });
-                if app.now_playing().is_some() {
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.cinema_mode,
+                                app.locale.liquid("Cinema mode", "Кинорежим"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.animated_background,
+                                app.locale
+                                    .liquid("Animated album backdrop", "Анимация обложки"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.show_media_controls,
+                                app.locale.liquid("Media controls", "Управление плеером"),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.show_romanization,
+                                app.locale.liquid("CJK Romanization", "Латиница для CJK"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.show_furigana,
+                                app.locale.liquid("Japanese Furigana", "Фуригана"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.oled_mode,
+                                app.locale.liquid("OLED True-Black", "Глубокий чёрный OLED"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.low_power,
+                                app.locale
+                                    .liquid("Low-Power Mode (30 FPS)", "Экономия энергии (30 FPS)"),
+                            )
+                            .changed();
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        use crate::experimental_prefs::StageControlsPlacement;
+                        theme::text(
+                            ui,
+                            app.locale.liquid("Stage Controls:", "Управление:"),
+                            theme::semibold(12.5),
+                            palette.text,
+                        );
+                        for (placement, label) in [
+                            (
+                                StageControlsPlacement::Bottom,
+                                app.locale.liquid("Bottom Capsule", "Внизу"),
+                            ),
+                            (
+                                StageControlsPlacement::UnderCover,
+                                app.locale.liquid("Under Album Cover", "Под обложкой"),
+                            ),
+                        ] {
+                            let sel = app.exp_prefs.lyrics.stage_controls == placement;
+                            if ui.selectable_label(sel, label).clicked() && !sel {
+                                app.exp_prefs.lyrics.stage_controls = placement;
+                                changed = true;
+                            }
+                        }
+                    });
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         theme::text(
                             ui,
-                            format!(
-                                "{} ({}):",
-                                app.locale.liquid("Track Sync", "Сдвиг трека"),
-                                crate::ui::advanced_lyrics::format_lyrics_offset_secs(
-                                    app.lyrics_user_offset_ms
-                                )
-                            ),
+                            app.locale.liquid("Animation FPS Cap:", "Лимит FPS:"),
+                            theme::semibold(12.5),
+                            palette.text,
+                        );
+                        for &fps in ALLOWED_FPS_CAPS {
+                            let sel = app.exp_prefs.lyrics.fps_cap == fps
+                                && !app.exp_prefs.lyrics.low_power;
+                            if ui.selectable_label(sel, format!("{fps} FPS")).clicked() {
+                                app.exp_prefs.lyrics.fps_cap = fps;
+                                app.exp_prefs.lyrics.low_power = false;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale.liquid("Font Scale", "Масштаб текста"),
+                        &mut app.exp_prefs.lyrics.font_scale,
+                        0.75..=1.50,
+                    );
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale.liquid("Line Spacing", "Интервал строк"),
+                        &mut app.exp_prefs.lyrics.line_spacing,
+                        0.75..=1.60,
+                    );
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale
+                            .liquid("Inactive Opacity", "Яркость других строк"),
+                        &mut app.exp_prefs.lyrics.inactive_opacity,
+                        0.15..=0.75,
+                    );
+                    changed |= slider_row(
+                        ui,
+                        &palette,
+                        app.locale
+                            .liquid("Inactive Soft Blur", "Размытие других строк"),
+                        &mut app.exp_prefs.lyrics.inactive_soft_blur,
+                        0.0..=1.0,
+                    );
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    theme::text(
+                        ui,
+                        app.locale.liquid(
+                            "Automatic Lyrics Providers & Sync Priority",
+                            "Источники текста и приоритет синхронизации",
+                        ),
+                        theme::semibold(13.0),
+                        palette.text,
+                    );
+                    ui.add_space(4.0);
+                    let prev_providers = app.exp_prefs.lyrics.providers.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.providers.auto_fetch_on_track_start,
+                                app.locale
+                                    .liquid("Auto-fetch on track start", "Искать при смене трека"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut app.exp_prefs.lyrics.providers.prefer_authentic_word_sync,
+                                app.locale.liquid(
+                                    "Upgrade to authentic word/syllable sync",
+                                    "Предпочитать тайминги слов и слогов",
+                                ),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        theme::text(
+                            ui,
+                            app.locale.liquid("Global Offset (ms):", "Общий сдвиг:"),
                             theme::regular(12.5),
                             palette.secondary,
                         );
-                        if ui
-                            .small_button("-0.5s")
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, -500))
-                            .clicked()
-                        {
-                            app.adjust_lyrics_offset(-500);
-                        }
-                        if ui
-                            .small_button(app.locale.liquid("Reset", "Сброс"))
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, 0))
-                            .clicked()
-                        {
-                            app.set_lyrics_offset(0);
-                        }
-                        if ui
-                            .small_button("+0.5s")
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, 500))
-                            .clicked()
-                        {
-                            app.adjust_lyrics_offset(500);
-                        }
-                    });
-                }
-                ui.add_space(4.0);
-                let order_snapshot = app.exp_prefs.lyrics.providers.provider_order.clone();
-                let len = order_snapshot.len();
-                for (idx, provider) in order_snapshot.into_iter().enumerate() {
-                    let mut on = app.exp_prefs.lyrics.providers.is_enabled(provider);
-                    ui.horizontal(|ui| {
-                        let mut control = ui.checkbox(&mut on, provider.label());
-                        if provider == crate::lyrics_engine::LyricsProviderKind::Unison {
-                            control = control.on_hover_text(gettext(
-                                app.locale,
-                                "Sends the track title, artist, album and duration to Unison.",
-                            ));
-                        }
-                        if control.changed() {
-                            app.exp_prefs.lyrics.providers.set_enabled(provider, on);
-                            changed = true;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if idx + 1 < len && ui.small_button("↓").clicked() {
-                                app.exp_prefs.lyrics.providers.move_down(provider);
-                                changed = true;
-                            }
-                            if idx > 0 && ui.small_button("↑").clicked() {
-                                app.exp_prefs.lyrics.providers.move_up(provider);
-                                changed = true;
-                            }
-                        });
-                    });
-                }
-                if app.exp_prefs.lyrics.providers != prev_providers {
-                    app.clear_lyrics_prefetch();
-                }
-                if let Some(report) = &app.lyrics_lookup_report {
-                    ui.add_space(4.0);
-                    theme::text(
-                        ui,
-                        format!("{}: {}", app.locale.liquid("Active track", "Текущий трек"), report.localized_summary_badge(app.locale)),
-                        theme::semibold(12.0),
-                        palette.accent,
-                    );
-                    if let Some(attr) = &report.attribution {
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut app.exp_prefs.lyrics.global_offset_ms)
+                                    .range(-5_000..=5_000)
+                                    .speed(10)
+                                    .suffix(" ms"),
+                            )
+                            .changed();
+                        ui.add_space(10.0);
                         theme::text(
                             ui,
-                            format!("{}: {attr}", app.locale.liquid("Attribution", "Источник")),
-                            theme::regular(11.5),
+                            app.locale.liquid("Duration Tolerance:", "Допуск:"),
+                            theme::regular(12.5),
                             palette.secondary,
                         );
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(
+                                    &mut app.exp_prefs.lyrics.providers.duration_tolerance_secs,
+                                )
+                                .range(1..=crate::lyrics_engine::STRICT_MAX_DURATION_TOLERANCE_SECS)
+                                .suffix(" s"),
+                            )
+                            .changed();
+                    });
+                    if app.now_playing().is_some() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            theme::text(
+                                ui,
+                                format!(
+                                    "{} ({}):",
+                                    app.locale.liquid("Track Sync", "Сдвиг трека"),
+                                    crate::ui::advanced_lyrics::format_lyrics_offset_secs(
+                                        app.lyrics_user_offset_ms
+                                    )
+                                ),
+                                theme::regular(12.5),
+                                palette.secondary,
+                            );
+                            if ui
+                                .small_button("-0.5s")
+                                .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(
+                                    app.locale, -500,
+                                ))
+                                .clicked()
+                            {
+                                app.adjust_lyrics_offset(-500);
+                            }
+                            if ui
+                                .small_button(app.locale.liquid("Reset", "Сброс"))
+                                .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(
+                                    app.locale, 0,
+                                ))
+                                .clicked()
+                            {
+                                app.set_lyrics_offset(0);
+                            }
+                            if ui
+                                .small_button("+0.5s")
+                                .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(
+                                    app.locale, 500,
+                                ))
+                                .clicked()
+                            {
+                                app.adjust_lyrics_offset(500);
+                            }
+                        });
                     }
-                }
-            });
+                    ui.add_space(4.0);
+                    let order_snapshot = app.exp_prefs.lyrics.providers.provider_order.clone();
+                    let len = order_snapshot.len();
+                    for (idx, provider) in order_snapshot.into_iter().enumerate() {
+                        let mut on = app.exp_prefs.lyrics.providers.is_enabled(provider);
+                        ui.horizontal(|ui| {
+                            let mut control = ui.checkbox(&mut on, provider.label());
+                            if provider == crate::lyrics_engine::LyricsProviderKind::Unison {
+                                control = control.on_hover_text(gettext(
+                                    app.locale,
+                                    "Sends the track title, artist, album and duration to Unison.",
+                                ));
+                            }
+                            if control.changed() {
+                                app.exp_prefs.lyrics.providers.set_enabled(provider, on);
+                                changed = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if idx + 1 < len && ui.small_button("↓").clicked() {
+                                        app.exp_prefs.lyrics.providers.move_down(provider);
+                                        changed = true;
+                                    }
+                                    if idx > 0 && ui.small_button("↑").clicked() {
+                                        app.exp_prefs.lyrics.providers.move_up(provider);
+                                        changed = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    if app.exp_prefs.lyrics.providers != prev_providers {
+                        app.clear_lyrics_prefetch();
+                    }
+                    if let Some(report) = &app.lyrics_lookup_report {
+                        ui.add_space(4.0);
+                        theme::text(
+                            ui,
+                            format!(
+                                "{}: {}",
+                                app.locale.liquid("Active track", "Текущий трек"),
+                                report.localized_summary_badge(app.locale)
+                            ),
+                            theme::semibold(12.0),
+                            palette.accent,
+                        );
+                        if let Some(attr) = &report.attribution {
+                            theme::text(
+                                ui,
+                                format!("{}: {attr}", app.locale.liquid("Attribution", "Источник")),
+                                theme::regular(11.5),
+                                palette.secondary,
+                            );
+                        }
+                    }
+                },
+            );
         });
 
     if changed {

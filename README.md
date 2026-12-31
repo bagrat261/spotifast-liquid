@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-1ed760" alt="Built with Rust"></a>
-  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Release-0.19.0--liquid.6-blue" alt="Pre-release 0.19.0-liquid.6"></a>
+  <a href="https://github.com/bagrat261/spotifast-liquid/releases"><img src="https://img.shields.io/badge/Releases-Windows%20x64-blue" alt="Spotifast Liquid для Windows x64"></a>
   <a href="https://github.com/crmne/spotifast"><img src="https://img.shields.io/badge/Forked_from-crmne%2Fspotifast-24292f" alt="Forked from crmne/spotifast"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
 </p>
@@ -49,11 +49,11 @@
 ## Быстрый старт (Windows x64)
 
 ### 1. Установка (рекомендуется) или портативная версия
-1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и скачай установщик **`spotifast-v0.19.0-liquid.6-x86_64-pc-windows-msvc-setup.exe`**.
+1. Открой раздел [**Releases**](https://github.com/bagrat261/spotifast-liquid/releases) и в последней сборке скачай установщик с окончанием `-x86_64-pc-windows-msvc-setup.exe`.
    - Устанавливается в `%LOCALAPPDATA%\Programs\Spotifast Liquid` **без прав администратора**.
    - Создаёт ярлыки меню «Пуск» и рабочего стола (`Spotifast Liquid`, `Spotifast Liquid (Direct or Proxy)`, `Spotifast Liquid (Check SNI)`).
    - Поддерживает **автоматические обновления прямо внутри приложения** из `bagrat261/spotifast-liquid` (включая pre-release сборки) с проверкой Ed25519-подписи (`checksums.txt.sig`).
-2. **Альтернатива (портативный ZIP):** скачай `spotifast-v<VERSION>-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. Основной EXE автоматически использует SNI, если рядом находится `sni-proxies.txt`.
+2. **Альтернатива (портативный ZIP):** в том же релизе скачай архив с окончанием `-x86_64-pc-windows-msvc.zip`, распакуй весь архив в отдельную папку и запусти `Start-Soloist.cmd` для запуска с SNI. Основной EXE автоматически использует SNI, если рядом находится `sni-proxies.txt`.
 3. Дополнительные библиотеки и рантаймы не требуются — бинарник использует только встроенные системные DLL Windows.
 
 ### 2. Запуск без VPN и WARP (SNI-режим)

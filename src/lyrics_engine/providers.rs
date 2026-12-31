@@ -318,7 +318,9 @@ impl LyricsLookupReport {
         }
         let Some(provider) = self.selected_provider else {
             return if self.negative_cache_hit {
-                locale.liquid("No lyrics (cached)", "Нет текста (из кэша)").into()
+                locale
+                    .liquid("No lyrics (cached)", "Нет текста (из кэша)")
+                    .into()
             } else {
                 locale.liquid("No lyrics found", "Текст не найден").into()
             };
