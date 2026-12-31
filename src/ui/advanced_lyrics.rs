@@ -1830,7 +1830,8 @@ fn paint_lyric_line(
                     &line.words,
                     pos_ms,
                     line.end_ms,
-                    lit,
+                    // The line fades in over 240 ms, often longer than its first word.
+                    if is_active { 1.0 } else { lit },
                     effective_alpha,
                     font.clone(),
                     avail_w,
@@ -1936,6 +1937,7 @@ fn paint_word_synced_line(
         progress: f32,
         leading_space: f32,
         duration_ms: u32,
+        animate_glyphs: bool,
     }
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
@@ -1961,11 +1963,14 @@ fn paint_word_synced_line(
         }
 
         let row = rows.last_mut().unwrap();
+        let duration_ms = effective_end.saturating_sub(word.start_ms);
         row.0.push(LaidWord {
             galley,
             progress,
             leading_space,
-            duration_ms: effective_end.saturating_sub(word.start_ms),
+            duration_ms,
+            animate_glyphs: !word.syllables.is_empty()
+                || can_fade_letters(duration_ms, word.text.chars().count()),
         });
         row.1 += leading_space + size.x;
         row.2 = row.2.max(size.y);
@@ -2001,7 +2006,7 @@ fn paint_word_synced_line(
         while let Some(word) = words.next() {
             x += word.leading_space;
             let advance = word.galley.size().x;
-            let pulse = if lift_words {
+            let pulse = if lift_words && word.animate_glyphs {
                 word_pulse(word.progress, word.duration_ms) * lit
             } else {
                 0.0
@@ -2039,7 +2044,9 @@ fn paint_word_synced_line(
                 };
                 // Reuse the shaped row: splitting the string would lose kerning and
                 // combining marks. Each successive glyph fades in on its own beat.
-                if animate_letters && word.progress < 1.0
+                if animate_letters
+                    && word.animate_glyphs
+                    && word.progress < 1.0
                     && let Some(row) = galley.rows.first()
                     && let Some((left, right, opacity)) = letter_band(&row.row.glyphs, width, word.progress)
                 {
@@ -2064,6 +2071,12 @@ fn paint_word_synced_line(
         y += row_h + row_gap;
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Short words use a continuous sweep. Allow about three frames at 60 Hz
+/// per estimated letter, while keeping explicit syllable cues independent.
+fn can_fade_letters(duration_ms: u32, letters: usize) -> bool {
+    duration_ms >= 180 && letters >= 2 && letters <= (duration_ms / 50) as usize
 }
 
 /// Estimate the current letter inside a supplied word or syllable interval.
@@ -2508,6 +2521,14 @@ mod tests {
         }
         assert!(word_pulse(0.25, 240) < word_pulse(0.25, 1_600));
         assert_eq!(word_pulse(0.75, 1_600), 1.0);
+    }
+
+    #[test]
+    fn karaoke_fast_words_use_continuous_sweep() {
+        assert!(!can_fade_letters(60, 2));
+        assert!(!can_fade_letters(240, 8));
+        assert!(can_fade_letters(400, 8));
+        assert!(can_fade_letters(1_200, 5));
     }
 
     #[test]

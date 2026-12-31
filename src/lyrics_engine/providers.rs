@@ -2747,7 +2747,7 @@ pub fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option
 
     let mut hasher = Sha256::new();
     // Recheck entries decided before the current provider decoders and matching rules.
-    hasher.update(b"spotifast-lyrics-cfg-v4\0");
+    hasher.update(b"spotifast-lyrics-cfg-v5\0");
 
     // Ordered enabled non-UserEdits providers (exact priority order matters!).
     hasher.update(b"order:");
@@ -4245,6 +4245,35 @@ fn log_lookup_diagnostics(report: &LyricsLookupReport) {
     );
 }
 
+/// A Word label can mean just one marked line or start times without ends.
+/// Compare coverage only between close matches of the same precision.
+fn word_timing_coverage(lyrics: &SyncedLyrics) -> (bool, bool) {
+    let mut lines = 0;
+    let mut timed = 0;
+    let mut words = 0;
+    let mut bounded = 0;
+    for line in &lyrics.lines {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        lines += 1;
+        if !line.has_separate_timing_marks() {
+            continue;
+        }
+        timed += 1;
+        for word in &line.words {
+            words += 1;
+            if word.end_ms.is_some_and(|end| end > word.start_ms) {
+                bounded += 1;
+            }
+        }
+    }
+    (
+        lines > 0 && timed * 2 >= lines,
+        words > 0 && bounded * 2 >= words,
+    )
+}
+
 fn should_replace_best(
     current: &Option<(LyricsProviderKind, SyncedLyrics, Option<i32>, i32)>,
     cand_provider: LyricsProviderKind,
@@ -4294,12 +4323,20 @@ fn should_replace_best(
             if c_abs.saturating_add(800) < e_abs {
                 return true;
             }
-            // Conversely, when a higher-priority provider arrives later in a parallel fan-out,
-            // it deterministically reclaims leadership unless the lower-priority match has a >800ms duration advantage.
-            if cand_higher_priority && e_abs.saturating_add(800) >= c_abs {
-                return true;
+            if e_abs.saturating_add(800) < c_abs {
+                return false;
             }
-            return false;
+            if candidate.precision >= TimingPrecision::Word
+                && is_third_party_http_provider(cand_provider)
+                && is_third_party_http_provider(*cur_provider)
+            {
+                let candidate_coverage = word_timing_coverage(candidate);
+                let current_coverage = word_timing_coverage(existing);
+                if candidate_coverage != current_coverage {
+                    return candidate_coverage > current_coverage;
+                }
+            }
+            return cand_higher_priority;
         }
         return cand_higher_priority;
     }
@@ -4501,6 +4538,83 @@ mod tests {
         )
         .unwrap_err();
         assert!(!err_query.contains("TOP_SECRET_QUERY_88"));
+    }
+
+    #[test]
+    fn karaoke_prefers_complete_word_intervals_in_either_arrival_order() {
+        let sample = |source, ends: bool| SyncedLyrics {
+            source,
+            precision: TimingPrecision::Word,
+            lines: vec![LyricLine {
+                text: "one two".into(),
+                words: [("one", 100), ("two", 500)]
+                    .into_iter()
+                    .map(|(text, start_ms)| LyricWord {
+                        text: text.into(),
+                        start_ms,
+                        end_ms: ends.then_some(start_ms + 250),
+                        trailing_space: true,
+                        syllables: Vec::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let a = LyricsProviderKind::Lrclib;
+        let b = LyricsProviderKind::Netease;
+        let starts = sample(LyricsSource::Lrclib, false);
+        let bounded = sample(LyricsSource::Netease, true);
+        let order = [a, b];
+        let mut sparse = bounded.clone();
+        for text in ["line two", "line three"] {
+            sparse.lines.push(LyricLine {
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        let first = Some((a, starts.clone(), Some(0), 0));
+        assert!(!should_replace_best(
+            &first,
+            b,
+            &sparse,
+            Some(100),
+            &order,
+            None
+        ));
+        let second = Some((b, bounded.clone(), Some(100), 0));
+        assert!(should_replace_best(
+            &first,
+            b,
+            &bounded,
+            Some(100),
+            &order,
+            None
+        ));
+        assert!(!should_replace_best(
+            &second,
+            a,
+            &starts,
+            Some(0),
+            &order,
+            None
+        ));
+        assert!(!should_replace_best(
+            &first,
+            b,
+            &bounded,
+            Some(100),
+            &order,
+            Some(a)
+        ));
+        assert!(!should_replace_best(
+            &first,
+            b,
+            &bounded,
+            Some(2_000),
+            &order,
+            None
+        ));
     }
 
     #[test]

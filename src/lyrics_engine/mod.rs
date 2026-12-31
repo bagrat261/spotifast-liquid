@@ -116,10 +116,8 @@ pub struct LyricWord {
 /// Adds no stored timestamp.
 pub(crate) const WORD_FINISH_MS: u32 = 900;
 
-/// Maximum visual fill span for the last word of a line when `line_end` comes from the next line
-/// (matches `src/ui/lyrics.rs::LAST_WORD_MS` so normal 0.4s-1.5s endings fill naturally while long
-/// instrumental breaks do not stretch one word across several seconds).
-pub(crate) const LAST_WORD_MAX_MS: u32 = 1_500;
+/// Limit inferred sweeps across pauses. Explicit vocal durations can be longer.
+const MAX_INFERRED_FILL_MS: u32 = 1_500;
 
 impl LyricWord {
     /// Returns the highlighted fraction of the word at the supplied position.
@@ -133,16 +131,16 @@ impl LyricWord {
         let supplied_end = last_syllable
             .and_then(|syllable| syllable.end_ms)
             .filter(|&end| end > start)
-            .or_else(|| self.end_ms.filter(|&end| end > start))
-            .or_else(|| next_word.filter(|&end| end > start));
-        supplied_end.unwrap_or_else(|| {
-            // Some Lyricsfile lines end exactly at their last word's start.
-            // Complete that cue on its mark instead of filling into the next line.
-            line_end.map_or_else(
-                || start.saturating_add(WORD_FINISH_MS),
-                |end| end.clamp(start, start.saturating_add(LAST_WORD_MAX_MS)),
-            )
-        })
+            .or_else(|| self.end_ms.filter(|&end| end > start));
+        if let Some(end) = supplied_end {
+            return end;
+        }
+        // Start-only cues can include silence before the next word. A coincident
+        // cue finishes on its mark instead of sweeping over the following word.
+        next_word.into_iter().chain(line_end).min().map_or_else(
+            || start.saturating_add(WORD_FINISH_MS),
+            |end| end.clamp(start, start.saturating_add(MAX_INFERRED_FILL_MS)),
+        )
     }
 
     fn progress_until(&self, position_ms: u32, word_end: u32) -> f32 {
@@ -1053,6 +1051,25 @@ mod tests {
     }
 
     #[test]
+    fn karaoke_implicit_end_respects_pauses_and_coincident_words() {
+        let word = LyricWord {
+            start_ms: 1_000,
+            end_ms: None,
+            text: "cue".into(),
+            trailing_space: true,
+            syllables: Vec::new(),
+        };
+        assert_eq!(word.finish_at(Some(6_000), Some(7_000)), 2_500);
+        assert_eq!(word.finish_at(Some(1_000), Some(7_000)), 1_000);
+        assert_eq!(word.finish_at(Some(1_750), Some(1_600)), 1_600);
+        let held = LyricWord {
+            end_ms: Some(5_000),
+            ..word
+        };
+        assert_eq!(held.finish_at(Some(6_000), Some(7_000)), 5_000);
+    }
+
+    #[test]
     fn absent_word_end_uses_next_authored_time_without_guessing() {
         let word = |start_ms| LyricWord {
             start_ms,
@@ -1145,7 +1162,7 @@ mod tests {
         assert!((at(10_600)[1] - 0.5).abs() < 0.01, "got {:?}", at(10_600));
         assert_eq!(at(11_200)[1], 1.0);
 
-        // Long instrumental break (line_end 12s later) caps smoothly at LAST_WORD_MAX_MS (1.5s).
+        // Long instrumental break (line_end 12s later) caps smoothly at MAX_INFERRED_FILL_MS (1.5s).
         let at_break = |ms| {
             timed_words_at(&words, ms, Some(22_000))
                 .map(|(_, p)| p)
