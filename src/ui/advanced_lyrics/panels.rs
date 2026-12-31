@@ -476,13 +476,14 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
         )
         .truncate(),
     );
-    text.add(
-        egui::Label::new(
-            egui::RichText::new(&now.subtitle)
-                .font(theme::regular(15.0))
-                .color(Color32::from_rgba_unmultiplied(230, 236, 245, 200)),
-        )
-        .truncate(),
+    paint_artist_links(
+        app,
+        &mut text,
+        &now,
+        theme::regular(15.0),
+        Color32::from_rgba_unmultiplied(230, 236, 245, 200),
+        Color32::WHITE,
+        false,
     );
     if let Some(badge) = lyrics_attribution_badge(app) {
         text.add_space(8.0);

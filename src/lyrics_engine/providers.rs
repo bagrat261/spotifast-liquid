@@ -67,8 +67,8 @@ const DEFAULT_HTTP_DATE_COOLDOWN: Duration = Duration::from_secs(60);
 const MAX_COOLDOWN_ENTRIES: usize = 32;
 /// Timeout for non-blocking async DNS validation on custom endpoints and redirects.
 const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Current provider config migration version (v2 adds NetEase to default enabled providers).
-const CURRENT_PROVIDER_CONFIG_VERSION: u32 = 2;
+/// Current provider config migration version (v2 adds NetEase; v3 adds Unison).
+const CURRENT_PROVIDER_CONFIG_VERSION: u32 = 3;
 
 /// Supported lyrics providers in Spotifast's unified resolver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -127,6 +127,7 @@ impl LyricsProviderKind {
             Self::SpotifySession,
             Self::Lrclib,
             Self::Netease,
+            Self::Unison,
         ]
     }
 
@@ -190,9 +191,8 @@ impl LyricsProviderConfig {
         if self.provider_order.is_empty() {
             self.provider_order = LyricsProviderKind::default_priority();
         }
-        // One-time migration from pre-NetEase configs: enable NetEase once without
-        // overriding a user's subsequent explicit toggle.
-        if self.config_version < CURRENT_PROVIDER_CONFIG_VERSION {
+        // One-time migrations without overriding a user's subsequent explicit toggle.
+        if self.config_version < 2 {
             if !self.enabled_providers.contains(&LyricsProviderKind::Netease)
                 && self.enabled_providers.contains(&LyricsProviderKind::Lrclib)
             {
@@ -209,6 +209,26 @@ impl LyricsProviderConfig {
                     self.provider_order.push(LyricsProviderKind::Netease);
                 }
             }
+        }
+        if self.config_version < 3 {
+            if !self.enabled_providers.contains(&LyricsProviderKind::Unison)
+                && self.enabled_providers.contains(&LyricsProviderKind::Lrclib)
+            {
+                self.enabled_providers.push(LyricsProviderKind::Unison);
+            }
+            if !self.provider_order.contains(&LyricsProviderKind::Unison) {
+                if let Some(pos) = self
+                    .provider_order
+                    .iter()
+                    .position(|&p| p == LyricsProviderKind::CustomLrclib)
+                {
+                    self.provider_order.insert(pos, LyricsProviderKind::Unison);
+                } else {
+                    self.provider_order.push(LyricsProviderKind::Unison);
+                }
+            }
+        }
+        if self.config_version < CURRENT_PROVIDER_CONFIG_VERSION {
             self.config_version = CURRENT_PROVIDER_CONFIG_VERSION;
         }
         // Deduplicate while preserving order
@@ -2770,7 +2790,7 @@ pub fn settings_cache_fingerprint(cfg: &LyricsProviderConfig, local_file: Option
 
     let mut hasher = Sha256::new();
     // Recheck entries decided before the current provider decoders and matching rules.
-    hasher.update(b"spotifast-lyrics-cfg-v5\0");
+    hasher.update(b"spotifast-lyrics-cfg-v6\0");
 
     // Ordered enabled non-UserEdits providers (exact priority order matters!).
     hasher.update(b"order:");
@@ -2880,19 +2900,20 @@ where
     Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
     OnProgress: FnMut(LyricsLookupOutcome),
 {
-    let netease_endpoint = if lrclib_base_override.is_some() {
-        // Offline test harness using only a local LRCLIB mock: do not reach live NetEase.
-        Some(String::new())
+    let (netease_endpoint, unison_endpoint) = if lrclib_base_override.is_some() {
+        // Offline test harness using only a local LRCLIB mock: do not reach live NetEase or Unison.
+        (Some(String::new()), Some(String::new()))
     } else {
-        None
+        (None, None)
     };
-    resolve_lyrics_unified_streaming_with_endpoints(
+    resolve_lyrics_unified_streaming_with_all_endpoints(
         input,
         http,
         overrides_dir,
         rich_cache_dir,
         lrclib_base_override,
         netease_endpoint,
+        unison_endpoint,
         allow_local_test_custom_url,
         spotify_fetcher,
         on_progress,
@@ -3007,8 +3028,24 @@ fn provider_is_sufficient(
         && next_provider == LyricsProviderKind::Netease
         && cur.precision == TimingPrecision::Line
         && cur_delta.is_some_and(|d| d.unsigned_abs() > 1000);
-    cur.instrumental
-        || cur.precision >= TimingPrecision::Word
+    if cur.instrumental {
+        return true;
+    }
+    let cur_start_only_word =
+        cur.precision == TimingPrecision::Word && !word_timing_coverage(cur).1;
+    let next_can_bound_words = matches!(
+        next_provider,
+        LyricsProviderKind::Unison
+            | LyricsProviderKind::Netease
+            | LyricsProviderKind::CustomLrclib
+            | LyricsProviderKind::LocalFiles
+            | LyricsProviderKind::SpotifySession
+            | LyricsProviderKind::UserEdits
+    );
+    if prefer_authentic_word_sync && cur_start_only_word && next_can_bound_words {
+        return false;
+    }
+    cur.precision >= TimingPrecision::Word
         || (!prefer_authentic_word_sync && !lrclib_has_drift)
 }
 
@@ -3058,6 +3095,7 @@ fn build_provisional_outcome(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_third_party_http_provider(
     provider: LyricsProviderKind,
     client: reqwest::Client,
@@ -3065,6 +3103,7 @@ async fn run_third_party_http_provider(
     tolerance_secs: u32,
     lrclib_base_override: Option<String>,
     netease_base_override: Option<String>,
+    unison_base_override: Option<String>,
     custom_lrclib_url: Option<String>,
     allow_local_test_custom_url: bool,
 ) -> RemoteProviderTaskResult {
@@ -3124,9 +3163,12 @@ async fn run_third_party_http_provider(
         }
         LyricsProviderKind::Netease | LyricsProviderKind::Unison => {
             let (name, result) = if provider == LyricsProviderKind::Unison {
+                let api = unison_base_override
+                    .as_deref()
+                    .unwrap_or(unison::ENDPOINT);
                 (
                     "Unison",
-                    unison::fetch(&client, unison::ENDPOINT, &query, tolerance_secs).await,
+                    unison::fetch(&client, api, &query, tolerance_secs).await,
                 )
             } else {
                 let api = netease_base_override
@@ -3308,6 +3350,46 @@ pub async fn resolve_lyrics_unified_streaming_with_endpoints<F, Fut, OnProgress>
     rich_cache_dir: PathBuf,
     lrclib_base_override: Option<String>,
     netease_base_override: Option<String>,
+    allow_local_test_custom_url: bool,
+    spotify_fetcher: F,
+    on_progress: OnProgress,
+) -> LyricsLookupOutcome
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+    OnProgress: FnMut(LyricsLookupOutcome),
+{
+    let unison_base_override = if lrclib_base_override.is_some() || netease_base_override.is_some()
+    {
+        // Offline test harness overriding LRCLIB or NetEase: avoid accidental live Unison calls.
+        Some(String::new())
+    } else {
+        None
+    };
+    resolve_lyrics_unified_streaming_with_all_endpoints(
+        input,
+        http,
+        overrides_dir,
+        rich_cache_dir,
+        lrclib_base_override,
+        netease_base_override,
+        unison_base_override,
+        allow_local_test_custom_url,
+        spotify_fetcher,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_lyrics_unified_streaming_with_all_endpoints<F, Fut, OnProgress>(
+    input: LyricsLookupInput,
+    http: Option<&reqwest::Client>,
+    overrides_dir: PathBuf,
+    rich_cache_dir: PathBuf,
+    lrclib_base_override: Option<String>,
+    netease_base_override: Option<String>,
+    unison_base_override: Option<String>,
     allow_local_test_custom_url: bool,
     spotify_fetcher: F,
     mut on_progress: OnProgress,
@@ -3702,6 +3784,9 @@ where
                     LyricsProviderKind::Netease => {
                         !matches!(netease_base_override.as_deref(), Some(""))
                     }
+                    LyricsProviderKind::Unison => {
+                        !matches!(unison_base_override.as_deref(), Some(""))
+                    }
                     LyricsProviderKind::CustomLrclib => cfg.custom_lrclib_url.is_some(),
                     _ => true,
                 };
@@ -3723,8 +3808,10 @@ where
                             duration_delta_ms: None,
                             note: None,
                         });
-                    } else if p == LyricsProviderKind::Netease
-                        && matches!(netease_base_override.as_deref(), Some(""))
+                    } else if (p == LyricsProviderKind::Netease
+                        && matches!(netease_base_override.as_deref(), Some("")))
+                        || (p == LyricsProviderKind::Unison
+                            && matches!(unison_base_override.as_deref(), Some("")))
                     {
                         report.attempts.push(ProviderAttempt {
                             provider: p,
@@ -3755,6 +3842,7 @@ where
                     let tol = cfg.duration_tolerance_secs;
                     let lrc_override = lrclib_base_override.clone();
                     let ne_override = netease_base_override.clone();
+                    let uni_override = unison_base_override.clone();
                     let custom_url = cfg.custom_lrclib_url.clone();
                     join_set.spawn(async move {
                         run_third_party_http_provider(
@@ -3764,6 +3852,7 @@ where
                             tol,
                             lrc_override,
                             ne_override,
+                            uni_override,
                             custom_url,
                             allow_local_test_custom_url,
                         )
@@ -4023,8 +4112,10 @@ where
             | LyricsProviderKind::Netease
             | LyricsProviderKind::Unison
             | LyricsProviderKind::CustomLrclib => {
-                if provider == LyricsProviderKind::Netease
-                    && matches!(netease_base_override.as_deref(), Some(""))
+                if (provider == LyricsProviderKind::Netease
+                    && matches!(netease_base_override.as_deref(), Some("")))
+                    || (provider == LyricsProviderKind::Unison
+                        && matches!(unison_base_override.as_deref(), Some("")))
                 {
                     report.attempts.push(ProviderAttempt {
                         provider,
@@ -4093,6 +4184,7 @@ where
                     cfg.duration_tolerance_secs,
                     lrclib_base_override.clone(),
                     netease_base_override.clone(),
+                    unison_base_override.clone(),
                     cfg.custom_lrclib_url.clone(),
                     allow_local_test_custom_url,
                 )
@@ -4356,27 +4448,47 @@ fn should_replace_best(
         return !(cand_drifted_badly && cur_exact);
     }
     if candidate.precision == existing.precision {
+        let third_party_word = candidate.precision >= TimingPrecision::Word
+            && is_third_party_http_provider(cand_provider)
+            && is_third_party_http_provider(*cur_provider);
         if let (Some(c_d), Some(e_d)) = (cand_delta, *cur_delta) {
             let c_abs = c_d.unsigned_abs();
             let e_abs = e_d.unsigned_abs();
-            // A lower-priority provider can displace a higher-priority one only with a decisive (>800ms) duration match advantage.
+            if third_party_word {
+                if c_abs > 1500 && e_abs <= 800 {
+                    return false;
+                }
+                if e_abs > 1500 && c_abs <= 800 {
+                    return true;
+                }
+            } else {
+                // A lower-priority provider can displace a higher-priority one only with a decisive (>800ms) duration match advantage.
+                if c_abs.saturating_add(800) < e_abs {
+                    return true;
+                }
+                if e_abs.saturating_add(800) < c_abs {
+                    return false;
+                }
+            }
+        }
+        // Always prefer bounded start+end word timing and fuller line coverage across
+        // third-party HTTP providers, even when one source omits duration (delta = None, e.g. Unison).
+        if third_party_word {
+            let candidate_coverage = word_timing_coverage(candidate);
+            let current_coverage = word_timing_coverage(existing);
+            if candidate_coverage != current_coverage {
+                return candidate_coverage > current_coverage;
+            }
+        }
+        if let (Some(c_d), Some(e_d)) = (cand_delta, *cur_delta) {
+            let c_abs = c_d.unsigned_abs();
+            let e_abs = e_d.unsigned_abs();
             if c_abs.saturating_add(800) < e_abs {
                 return true;
             }
             if e_abs.saturating_add(800) < c_abs {
                 return false;
             }
-            if candidate.precision >= TimingPrecision::Word
-                && is_third_party_http_provider(cand_provider)
-                && is_third_party_http_provider(*cur_provider)
-            {
-                let candidate_coverage = word_timing_coverage(candidate);
-                let current_coverage = word_timing_coverage(existing);
-                if candidate_coverage != current_coverage {
-                    return candidate_coverage > current_coverage;
-                }
-            }
-            return cand_higher_priority;
         }
         return cand_higher_priority;
     }
@@ -4965,6 +5077,145 @@ mod tests {
                 .iter()
                 .any(|a| a.provider == LyricsProviderKind::Lrclib
                     && matches!(a.status, AttemptStatus::Error(_)))
+        );
+    }
+
+    #[test]
+    fn unison_bounded_ttml_with_unknown_delta_beats_lrclib_start_only() {
+        let sample = |source, ends: bool| SyncedLyrics {
+            source,
+            precision: TimingPrecision::Word,
+            lines: vec![LyricLine {
+                text: "sicko mode".into(),
+                words: [("sicko", 100), ("mode", 500)]
+                    .into_iter()
+                    .map(|(text, start_ms)| LyricWord {
+                        text: text.into(),
+                        start_ms,
+                        end_ms: ends.then_some(start_ms + 300),
+                        trailing_space: true,
+                        syllables: Vec::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let lrc = LyricsProviderKind::Lrclib;
+        let uni = LyricsProviderKind::Unison;
+        let ne = LyricsProviderKind::Netease;
+        let order = [lrc, ne, uni];
+        let starts = sample(LyricsSource::Lrclib, false);
+        let bounded = sample(LyricsSource::Unison, true);
+
+        let cur_lrc = Some((lrc, starts.clone(), Some(0), 100));
+        assert!(should_replace_best(&cur_lrc, uni, &bounded, None, &order, None));
+
+        let cur_uni = Some((uni, bounded, None, 100));
+        assert!(!should_replace_best(&cur_uni, lrc, &starts, Some(0), &order, None));
+
+        // Start-only LRCLIB must NOT short-circuit Unison or NetEase when prefer_authentic_word_sync is on.
+        assert!(!provider_is_sufficient(&cur_lrc, uni, true, None, false));
+        assert!(!provider_is_sufficient(&cur_lrc, ne, true, None, false));
+        // Bounded Unison IS sufficient for subsequent HTTP providers.
+        assert!(provider_is_sufficient(&cur_uni, lrc, true, None, false));
+        // When prefer_authentic_word_sync is disabled, start-only Word is accepted.
+        assert!(provider_is_sufficient(&cur_lrc, uni, false, None, false));
+    }
+
+    #[test]
+    fn provider_config_v2_to_v3_migrates_unison_once_and_respects_opt_out() {
+        assert!(LyricsProviderKind::default_priority().contains(&LyricsProviderKind::Unison));
+        assert_eq!(CURRENT_PROVIDER_CONFIG_VERSION, 3);
+
+        // v2 config with LRCLIB enabled (and NetEase intentionally disabled) gains Unison
+        // WITHOUT re-enabling NetEase.
+        let mut v2 = LyricsProviderConfig {
+            config_version: 2,
+            enabled_providers: vec![LyricsProviderKind::Lrclib],
+            provider_order: vec![
+                LyricsProviderKind::Lrclib,
+                LyricsProviderKind::Netease,
+                LyricsProviderKind::CustomLrclib,
+            ],
+            ..Default::default()
+        };
+        v2.sanitize();
+        assert_eq!(v2.config_version, 3);
+        assert!(v2.is_enabled(LyricsProviderKind::Unison));
+        assert!(!v2.is_enabled(LyricsProviderKind::Netease));
+        let uni_pos = v2
+            .provider_order
+            .iter()
+            .position(|&p| p == LyricsProviderKind::Unison)
+            .unwrap();
+        let custom_pos = v2
+            .provider_order
+            .iter()
+            .position(|&p| p == LyricsProviderKind::CustomLrclib)
+            .unwrap();
+        assert!(uni_pos < custom_pos);
+
+        // Once migrated to v3, explicitly disabling Unison is preserved.
+        v2.set_enabled(LyricsProviderKind::Unison, false);
+        v2.sanitize();
+        assert!(!v2.is_enabled(LyricsProviderKind::Unison));
+
+        // Cache fingerprint changes when Unison is toggled.
+        let mut with_unison = v2.clone();
+        with_unison.set_enabled(LyricsProviderKind::Unison, true);
+        assert_ne!(
+            settings_cache_fingerprint(&v2, None),
+            settings_cache_fingerprint(&with_unison, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_lrclib_override_skips_unison_without_network() {
+        let dir = std::env::temp_dir().join(format!(
+            "spotifast-lyrics-skip-unison-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let client = build_lyrics_http_client().unwrap();
+        let cfg = LyricsProviderConfig {
+            enabled_providers: vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Unison],
+            provider_order: vec![LyricsProviderKind::Lrclib, LyricsProviderKind::Unison],
+            ..Default::default()
+        };
+        let input = LyricsLookupInput {
+            uri: "spotify:track:offline_skip_unison".into(),
+            query: crate::lyrics::Query {
+                artist: "Artist".into(),
+                title: "Song".into(),
+                album: "Album".into(),
+                duration_ms: 180_000,
+            },
+            local_file: None,
+            config: cfg,
+            bypass_cache: true,
+        };
+        let outcome = resolve_lyrics_unified_streaming(
+            input,
+            Some(&client),
+            dir.join("overrides"),
+            dir.join("cache"),
+            Some("http://127.0.0.1:1".into()),
+            true,
+            |_uri| async { Ok(None) },
+            |_| {},
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let unison_attempt = outcome
+            .report
+            .attempts
+            .iter()
+            .find(|a| a.provider == LyricsProviderKind::Unison)
+            .expect("Unison attempt should be recorded");
+        assert!(
+            matches!(&unison_attempt.status, AttemptStatus::Skipped(reason) if reason == "mock endpoint disabled"),
+            "unexpected Unison attempt: {unison_attempt:?}"
         );
     }
 }

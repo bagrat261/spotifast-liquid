@@ -319,11 +319,10 @@ song whose audio does not arrive is skipped as before.
 - Spotifast has no telemetry, analytics, or hosted service. When the lyrics
   panel is open and neither Spotify nor a local file has lyrics, it sends
   the track's artist, title, album, and length to
-  [lrclib.net](https://lrclib.net) and (as an optional token-free word/line
-  sync source) to NetEase Cloud Music's public lyrics API (`music.163.com`),
-  strictly without Spotify credentials, cookies, or OAuth tokens. If enabled
-  in Liquid Karaoke’s provider settings, [Unison](https://unison.betterlyrics.org) receives
-  the same track metadata through the same unauthenticated client. Spotifast
+  [lrclib.net](https://lrclib.net), NetEase Cloud Music's public lyrics API
+  (`music.163.com`), and [Unison](https://unison.betterlyrics.org) (all enabled
+  by default and individually toggleable in Liquid Karaoke's provider settings),
+  strictly without Spotify credentials, cookies, or OAuth tokens. Spotifast
   accepts its word-timed TTML and links to the source and the submitter beside
   the lyrics. Karaoke and the sync editor use the player’s per-frame position
   directly so that corrections to remote playback apply to word highlighting too.

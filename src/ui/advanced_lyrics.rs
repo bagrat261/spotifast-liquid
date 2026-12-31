@@ -28,7 +28,7 @@ use crate::lyrics_engine::{
     AttemptStatus, DuetSide, LyricLine, LyricWord, LyricsLookupReport, LyricsSource, SyncedLyrics,
     TimingPrecision, VocalRole, timed_words_at,
 };
-use crate::model::{Action, Loadable};
+use crate::model::{Action, Loadable, Page};
 use crate::theme::{self, Icon};
 use crate::ui::liquid_shader::{self, FluidShaderParams};
 use crate::ui::widgets;
@@ -761,13 +761,14 @@ fn cinema_track_strip(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPla
                 .truncate(),
             );
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&now.subtitle)
-                            .font(theme::regular(13.0))
-                            .color(Color32::from_rgba_unmultiplied(235, 240, 250, 200)),
-                    )
-                    .truncate(),
+                paint_artist_links(
+                    app,
+                    ui,
+                    now,
+                    theme::regular(13.0),
+                    Color32::from_rgba_unmultiplied(235, 240, 250, 200),
+                    Color32::WHITE,
+                    false,
                 );
                 if let Some(badge) = lyrics_attribution_badge(app) {
                     ui.add_space(6.0);
@@ -996,13 +997,24 @@ fn paint_cover_column(
                 .layout(Layout::top_down(Align::Center)),
         );
         text.spacing_mut().item_spacing.y = 2.0;
-        for (label, font, color) in [
-            (&now.title, theme::bold(16.0), Color32::WHITE),
-            (&now.subtitle, theme::medium(13.0), Color32::from_gray(195)),
-        ] {
-            text.add(egui::Label::new(egui::RichText::new(label).font(font).color(color)).truncate())
-                .on_hover_text(label);
-        }
+        text.add(
+            egui::Label::new(
+                egui::RichText::new(&now.title)
+                    .font(theme::bold(16.0))
+                    .color(Color32::WHITE),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&now.title);
+        paint_artist_links(
+            app,
+            &mut text,
+            &now,
+            theme::medium(13.0),
+            Color32::from_gray(195),
+            Color32::WHITE,
+            true,
+        );
     } else {
         let meta = Rect::from_min_max(
             pos2(column.left() + 4.0, cover.bottom() + 14.0),
@@ -1023,15 +1035,15 @@ fn paint_cover_column(
             .truncate(),
         )
         .on_hover_text(&now.title);
-        text.add(
-            egui::Label::new(
-                egui::RichText::new(&now.subtitle)
-                    .font(theme::medium(13.5))
-                    .color(Color32::from_gray(195)),
-            )
-            .truncate(),
-        )
-        .on_hover_text(&now.subtitle);
+        paint_artist_links(
+            app,
+            &mut text,
+            &now,
+            theme::medium(13.5),
+            Color32::from_gray(195),
+            Color32::WHITE,
+            true,
+        );
         if let Some(badge) = lyrics_attribution_badge(app) {
             text.add_space(4.0);
             if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app) {
@@ -1058,6 +1070,167 @@ fn paint_cover_column(
                 paint_attribution_pill(&mut text, &badge);
             }
         }
+    }
+}
+
+fn artist_link_action(now: &crate::app::NowPlaying, clicked_index: Option<usize>) -> Option<Action> {
+    if now.artists.is_empty() {
+        return now.show_id.as_ref().map(|id| Action::Open(Page::Show(id.clone())));
+    }
+    let idx = clicked_index?;
+    let id = now.artists.get(idx)?.id.as_ref()?;
+    Some(Action::Open(Page::Artist(id.clone())))
+}
+
+fn paint_hover_link_segment(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    hover_color: Color32,
+    clickable: bool,
+    max_width: f32,
+) -> egui::Response {
+    let max_w = max_width.max(1.0);
+    let galley = if crate::bidi::is_rtl(text) {
+        crate::bidi::layout(
+            ui.painter(),
+            text,
+            font,
+            Color32::PLACEHOLDER,
+            max_w,
+            1,
+            Some(crate::bidi::ELLIPSIS),
+        )
+    } else {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, Color32::PLACEHOLDER, max_w);
+        job.wrap = egui::text::TextWrapping {
+            max_rows: 1,
+            overflow_character: Some(crate::bidi::ELLIPSIS),
+            ..Default::default()
+        };
+        ui.painter().layout_job(job)
+    };
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(galley.size(), sense);
+    let active_color = if clickable && response.hovered() {
+        hover_color
+    } else {
+        color
+    };
+    ui.painter().galley_with_override_text_color(rect.min, galley, active_color);
+    if clickable {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), text));
+        theme::focus_ring(ui, &response);
+        if response.hovered() {
+            ui.painter().hline(
+                rect.x_range(),
+                rect.bottom() - 1.0,
+                Stroke::new(1.0, hover_color),
+            );
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Renders clickable comma-separated artist links (or show link for episodes).
+/// Items without a destination ID stay plain text with no underline.
+pub(super) fn paint_artist_links(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    now: &crate::app::NowPlaying,
+    font: egui::FontId,
+    color: Color32,
+    hover_color: Color32,
+    centered: bool,
+) {
+    let avail = ui.available_width().max(1.0);
+    if now.artists.is_empty() {
+        let label = now.subtitle.as_str();
+        let clickable = now.show_id.is_some();
+        let resp = if centered {
+            let full_w = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), color)
+                .size()
+                .x;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if full_w < avail {
+                    ui.add_space((avail - full_w) * 0.5);
+                }
+                paint_hover_link_segment(ui, label, font, color, hover_color, clickable, avail)
+            })
+            .inner
+        } else {
+            paint_hover_link_segment(ui, label, font, color, hover_color, clickable, avail)
+        };
+        if resp.clicked()
+            && let Some(action) = artist_link_action(now, None)
+        {
+            app.actions.push(action);
+        }
+        let _ = resp.on_hover_text(label);
+        return;
+    }
+
+    let mut total_w = 0.0_f32;
+    for (idx, artist) in now.artists.iter().enumerate() {
+        if idx > 0 {
+            total_w += ui
+                .painter()
+                .layout_no_wrap(", ".into(), font.clone(), color)
+                .size()
+                .x;
+        }
+        total_w += ui
+            .painter()
+            .layout_no_wrap(artist.name.clone(), font.clone(), color)
+            .size()
+            .x;
+    }
+    let mut clicked_index = None;
+    let sep_w = ui
+        .painter()
+        .layout_no_wrap(", ".into(), font.clone(), color)
+        .size()
+        .x;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if centered && total_w < avail {
+            ui.add_space((avail - total_w) * 0.5);
+        }
+        for (idx, artist) in now.artists.iter().enumerate() {
+            let remaining = ui.available_width();
+            if remaining < 8.0 {
+                break;
+            }
+            if idx > 0 {
+                if remaining <= sep_w + 6.0 {
+                    break;
+                }
+                paint_hover_link_segment(ui, ", ", font.clone(), color, hover_color, false, remaining);
+            }
+            let max_w = ui.available_width();
+            let resp = paint_hover_link_segment(
+                ui,
+                &artist.name,
+                font.clone(),
+                color,
+                hover_color,
+                artist.id.is_some(),
+                max_w,
+            );
+            if resp.clicked() && artist.id.is_some() {
+                clicked_index = Some(idx);
+            }
+            let _ = resp.on_hover_text(&artist.name);
+        }
+    });
+    if let Some(action) = artist_link_action(now, clicked_index) {
+        app.actions.push(action);
     }
 }
 
@@ -1850,6 +2023,8 @@ fn paint_lyric_line(
                     flow,
                     depth,
                     prefs.low_power,
+                    is_bg,
+                    line.is_rtl,
                 )
             } else if show_furi {
                 paint_furigana_line(
@@ -1917,7 +2092,9 @@ fn paint_lyric_line(
     .inner
 }
 
-/// Paints progressive horizontal sweep highlighting across genuine word/syllable timestamps.
+/// Paints progressive row-wide continuous sweep highlighting across genuine word/syllable
+/// timestamps, with calm eased lift on active words and gentle per-letter emphasis reserved
+/// strictly for sustained lead notes.
 #[allow(clippy::too_many_arguments)]
 fn paint_word_synced_line(
     ui: &mut egui::Ui,
@@ -1933,6 +2110,8 @@ fn paint_word_synced_line(
     flow: bool,
     depth: f32,
     low_power: bool,
+    is_bg: bool,
+    is_rtl: bool,
 ) -> egui::Response {
     let unlit_color = Color32::from_white_alpha((base_alpha * 0.65 * 255.0).round() as u8);
     let space_w = ui
@@ -1946,8 +2125,10 @@ fn paint_word_synced_line(
         galley: std::sync::Arc<egui::Galley>,
         progress: f32,
         leading_space: f32,
+        start_ms: u32,
+        end_ms: u32,
         duration_ms: u32,
-        animate_glyphs: bool,
+        char_count: usize,
     }
 
     let mut rows: Vec<(Vec<LaidWord>, f32, f32)> = vec![(Vec::new(), 0.0, 0.0)];
@@ -1974,13 +2155,15 @@ fn paint_word_synced_line(
 
         let row = rows.last_mut().unwrap();
         let duration_ms = effective_end.saturating_sub(word.start_ms);
+        let char_count = word.text.chars().filter(|c| !c.is_whitespace()).count();
         row.0.push(LaidWord {
             galley,
             progress,
             leading_space,
+            start_ms: word.start_ms,
+            end_ms: effective_end,
             duration_ms,
-            animate_glyphs: !word.syllables.is_empty()
-                || can_fade_letters(duration_ms, word.text.chars().count()),
+            char_count,
         });
         row.1 += leading_space + size.x;
         row.2 = row.2.max(size.y);
@@ -2001,123 +2184,321 @@ fn paint_word_synced_line(
         );
     }
 
-    let animate_letters = centered && lit > 0.0 && !crate::motion::reduced(ui.ctx());
-    let lift_words = animate_letters && flow;
+    let reduced = crate::motion::reduced(ui.ctx());
+    let smooth_motion = flow && !low_power && !reduced && lit > 0.0;
     let highlight_alpha = (255.0 * lit).round() as u8;
+    let fade_w = (font.size * 0.85).clamp(14.0, 44.0);
     let mut y = rect.top() + 2.0;
+
     for (row_words, row_w, row_h) in rows {
         if y + row_h + 6.0 < painter.clip_rect().top() || y - 6.0 > painter.clip_rect().bottom() {
             y += row_h + row_gap;
             continue;
         }
-        let mut x = aligned_row_start_x(rect, row_w, right_aligned, centered);
-        let mut words = row_words.into_iter().peekable();
-        let mut first = true;
-        while let Some(word) = words.next() {
-            x += word.leading_space;
+        let mut cursor_x = aligned_row_start_x(rect, row_w, right_aligned, centered);
+        let mut sweep_inputs = Vec::with_capacity(row_words.len());
+        let mut xs = Vec::with_capacity(row_words.len());
+        for word in &row_words {
+            cursor_x += word.leading_space;
             let advance = word.galley.size().x;
-            let pulse = if lift_words && word.animate_glyphs {
+            xs.push(cursor_x);
+            sweep_inputs.push(SweepWordInput {
+                x: cursor_x,
+                width: advance,
+                start_ms: word.start_ms,
+                end_ms: word.end_ms,
+                progress: word.progress,
+                char_count: word.char_count,
+            });
+            cursor_x += advance;
+        }
+        let edges = row_sweep_edges(&sweep_inputs, pos_ms, fade_w);
+        let row_edge = edges.last().copied().unwrap_or(rect.left() - fade_w);
+
+        for (word, x) in row_words.into_iter().zip(xs) {
+            let width = word.galley.size().x;
+            let elapsed_ms = pos_ms.saturating_sub(word.start_ms);
+            let pulse = if smooth_motion {
                 word_pulse(word.progress, word.duration_ms) * lit
             } else {
                 0.0
             };
-            // Scale around the original centre, keeping the measured row and seek target fixed.
-            let left_room = if first { x - rect.left() } else { word.leading_space };
-            first = false;
-            let right_room = words.peek().map_or(rect.right() - x - advance, |next| next.leading_space);
-            let room = left_room.min(right_room);
-            let growth = if pulse > 0.0 && !low_power && room > 0.0 {
-                (advance * 0.055).min(room * 0.78).min(6.0) * pulse
+            let base_lift = if smooth_motion {
+                smooth_word_lift(word.progress, elapsed_ms, word.duration_ms, font.size) * lit
             } else {
                 0.0
             };
-            let galley = super::lyrics::scaled(word.galley, 1.0 + growth / advance.max(1.0));
-            let width = galley.size().x;
-            let lift = (font.size * 0.078).min(4.2) * pulse;
-            let pos = pos2(x - (width - advance) * 0.5, y - lift - (galley.size().y - row_h) * 0.5);
-            if pulse > 0.0 && !low_power {
-                soft_copies(painter, pos, &galley, 1.2 + pulse * 1.6, 18.0 * pulse);
-            }
-            paint_with_depth(painter, pos, &galley, unlit_color, depth);
+            let pos = pos2(x, y - base_lift - (word.galley.size().y - row_h) * 0.5);
 
-            if word.progress > 0.0 && highlight_alpha != 0 {
-                let paint_band = |from, to, alpha| {
-                    let clip = Rect::from_min_max(
-                        pos2(pos.x + from, pos.y - 2.0),
-                        pos2(pos.x + to, pos.y + galley.size().y + 2.0),
+            // Sustained lead notes (>=1000ms, 2..=7 chars, not background, not RTL) get a
+            // gentle staggered per-letter vertical lift + soft glow while preserving kerning.
+            let sustained_spans = (smooth_motion
+                && word.progress > 0.0
+                && word.progress < 1.0
+                && is_sustained_emphasis_word(word.duration_ms, word.char_count, is_bg, is_rtl))
+            .then(|| {
+                word.galley
+                    .rows
+                    .first()
+                    .and_then(|row| visible_glyph_spans(&row.row.glyphs, width))
+            })
+            .flatten();
+
+            if let Some(spans) = sustained_spans {
+                let count = spans.len();
+                let extra_lift_max = (font.size * 0.035).min(2.0);
+                for (glyph_idx, (left, right)) in spans.into_iter().enumerate() {
+                    let clip_l = pos.x + left;
+                    let clip_r = pos.x + right;
+                    let wave = sustained_letter_wave(glyph_idx, count, word.progress) * lit;
+                    let letter_pos = pos2(pos.x, pos.y - extra_lift_max * wave);
+                    let letter_clip = Rect::from_min_max(
+                        pos2(clip_l, letter_pos.y - 3.0),
+                        pos2(clip_r, letter_pos.y + word.galley.size().y + 3.0),
                     );
-                    painter.with_clip_rect(clip).galley(
-                        pos,
-                        galley.clone(),
-                        Color32::from_white_alpha(alpha),
+                    let lp = painter.with_clip_rect(letter_clip);
+                    if wave > 0.01 {
+                        soft_copies(
+                            &lp,
+                            letter_pos,
+                            &word.galley,
+                            1.1 + wave * 1.1,
+                            (10.0 * wave).min(10.0),
+                        );
+                    }
+                    paint_with_depth(&lp, letter_pos, &word.galley, unlit_color, depth);
+                    paint_sweep_galley(
+                        painter,
+                        letter_pos,
+                        &word.galley,
+                        row_edge,
+                        fade_w,
+                        highlight_alpha,
+                        clip_l,
+                        clip_r,
                     );
-                };
-                // Reuse the shaped row: splitting the string would lose kerning and
-                // combining marks. Each successive glyph fades in on its own beat.
-                if animate_letters
-                    && word.animate_glyphs
-                    && word.progress < 1.0
-                    && let Some(row) = galley.rows.first()
-                    && let Some((left, right, opacity)) = letter_band(&row.row.glyphs, width, word.progress)
-                {
-                    if left > 0.0 {
-                        paint_band(-1.0, left, highlight_alpha);
-                    }
-                    paint_band(left, right, (opacity * f32::from(highlight_alpha)).round() as u8);
-                } else {
-                    let fill_width = width * word.progress;
-                    let feather = (0.12 * width).min(10.0).min(fill_width).min(width - fill_width);
-                    let solid_width = fill_width - feather;
-                    paint_band(-1.0, solid_width, highlight_alpha);
-                    if feather > 0.0 {
-                        let split = solid_width + feather * 0.55;
-                        paint_band(solid_width, split, highlight_alpha / 2);
-                        paint_band(split, fill_width, highlight_alpha / 4);
-                    }
                 }
+            } else {
+                if pulse > 0.0 {
+                    soft_copies(
+                        painter,
+                        pos,
+                        &word.galley,
+                        1.2 + pulse * 1.3,
+                        (14.0 * pulse).min(14.0),
+                    );
+                }
+                paint_with_depth(painter, pos, &word.galley, unlit_color, depth);
+                paint_sweep_galley(
+                    painter,
+                    pos,
+                    &word.galley,
+                    row_edge,
+                    fade_w,
+                    highlight_alpha,
+                    pos.x - 1.0,
+                    pos.x + width + 1.0,
+                );
             }
-            x += advance;
         }
         y += row_h + row_gap;
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Short words use a continuous sweep. Allow about three frames at 60 Hz
-/// per estimated letter, while keeping explicit syllable cues independent.
-fn can_fade_letters(duration_ms: u32, letters: usize) -> bool {
-    duration_ms >= 180 && letters >= 2 && letters <= (duration_ms / 50) as usize
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SweepWordInput {
+    x: f32,
+    width: f32,
+    start_ms: u32,
+    end_ms: u32,
+    progress: f32,
+    char_count: usize,
 }
 
-/// Estimate the current letter inside a supplied word or syllable interval.
-/// Zero-advance marks stay with the preceding glyph. Returns `None` for
-/// right-to-left / non-monotonic glyph runs so callers fall back to sweep.
-#[inline]
-fn letter_band(
+/// Computes cumulative monotonic highlight sweep edges along a single wrapped row.
+///
+/// Each word begins where the preceding word left off (or `x - fade_w * 0.5` for
+/// the first word) and carries the feathered light edge smoothly across its span
+/// using syllable-paced `progress`, plus a small reach past the word so the soft
+/// feather spills naturally across inter-word spaces. Gaps between words hold the
+/// edge steady, and the final word eases any remaining trailing feather to fully
+/// lit over 400 ms.
+fn row_sweep_edges(words: &[SweepWordInput], pos_ms: u32, fade_w: f32) -> Vec<f32> {
+    const ROW_END_RUSH_MS: f32 = 400.0;
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let fade_w = fade_w.max(1.0);
+    let half = fade_w * 0.5;
+    let last_idx = words.len() - 1;
+    let mut edges = Vec::with_capacity(words.len());
+    let mut prev_edge = words[0].x - half;
+
+    for (i, w) in words.iter().enumerate() {
+        let is_last = i == last_idx;
+        let reach = if is_last {
+            fade_w * 0.25
+        } else if w.char_count <= 2 {
+            fade_w * 0.5
+        } else {
+            fade_w * 0.25
+        };
+        let p = w.progress.clamp(0.0, 1.0);
+        let end_edge = (w.x + w.width + reach).max(prev_edge);
+        let mut edge = if p <= 0.0 {
+            prev_edge
+        } else {
+            prev_edge + (end_edge - prev_edge) * p
+        };
+        if is_last && p >= 1.0 && pos_ms > w.end_ms {
+            let tail_t =
+                (pos_ms.saturating_sub(w.end_ms) as f32 / ROW_END_RUSH_MS).clamp(0.0, 1.0);
+            let tail_eased = tail_t * tail_t * (3.0 - 2.0 * tail_t);
+            let final_edge = (w.x + w.width + fade_w).max(end_edge);
+            edge = end_edge + (final_edge - end_edge) * tail_eased;
+        }
+        edge = edge.max(prev_edge);
+        edges.push(edge);
+        prev_edge = edge;
+    }
+    edges
+}
+
+/// Paints a word galley's continuous feathered highlight clipped to `[clip_left, clip_right]`
+/// using 10 smoothstep slices across the feather span `[edge_x - fade_w/2, edge_x + fade_w/2]`.
+#[allow(clippy::too_many_arguments)]
+fn paint_sweep_galley(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    galley: &std::sync::Arc<egui::Galley>,
+    edge_x: f32,
+    fade_w: f32,
+    highlight_alpha: u8,
+    clip_left: f32,
+    clip_right: f32,
+) {
+    const SWEEP_SLICES: usize = 10;
+    if highlight_alpha == 0 || clip_right <= clip_left {
+        return;
+    }
+    let fade_w = fade_w.max(1.0);
+    let half = fade_w * 0.5;
+    let solid_end = edge_x - half;
+    let fade_end = edge_x + half;
+    let y0 = pos.y - 2.0;
+    let y1 = pos.y + galley.size().y + 2.0;
+
+    if clip_left >= fade_end {
+        return;
+    }
+    if clip_right <= solid_end {
+        painter
+            .with_clip_rect(Rect::from_min_max(pos2(clip_left, y0), pos2(clip_right, y1)))
+            .galley(pos, galley.clone(), Color32::from_white_alpha(highlight_alpha));
+        return;
+    }
+    let prefix_end = solid_end.min(clip_right);
+    if prefix_end > clip_left {
+        painter
+            .with_clip_rect(Rect::from_min_max(pos2(clip_left, y0), pos2(prefix_end, y1)))
+            .galley(pos, galley.clone(), Color32::from_white_alpha(highlight_alpha));
+    }
+    let n = SWEEP_SLICES as f32;
+    for s in 0..SWEEP_SLICES {
+        let s0 = (solid_end + fade_w * (s as f32 / n)).max(clip_left);
+        let s1 = (solid_end + fade_w * ((s + 1) as f32 / n)).min(clip_right);
+        if s1 <= s0 {
+            continue;
+        }
+        let u = (s as f32 + 0.5) / n;
+        let falloff = 1.0 - (u * u * (3.0 - 2.0 * u));
+        let alpha = (falloff * f32::from(highlight_alpha)).round() as u8;
+        if alpha == 0 {
+            continue;
+        }
+        painter
+            .with_clip_rect(Rect::from_min_max(pos2(s0, y0), pos2(s1, y1)))
+            .galley(pos, galley.clone(), Color32::from_white_alpha(alpha));
+    }
+}
+
+/// Reserves gentle per-letter lift/glow emphasis strictly for sustained lead words
+/// (`>= 1000 ms`, `2..=7` visible characters, non-background, non-RTL) so fast
+/// phrasing stays calm and never twitches.
+fn is_sustained_emphasis_word(
+    duration_ms: u32,
+    char_count: usize,
+    is_bg: bool,
+    is_rtl: bool,
+) -> bool {
+    !is_bg && !is_rtl && duration_ms >= 1000 && (2..=7).contains(&char_count)
+}
+
+/// Smooth eased upward lift for an active word: ramps up over ~220 ms with
+/// `ease_out_cubic`, holds subtly while active, and settles smoothly with no bounce.
+fn smooth_word_lift(progress: f32, elapsed_ms: u32, duration_ms: u32, font_size: f32) -> f32 {
+    if !(0.0..1.0).contains(&progress) || progress == 0.0 || duration_ms == 0 {
+        return 0.0;
+    }
+    let ramp_in_t = (elapsed_ms as f32 / 220.0).clamp(0.0, 1.0);
+    let ease_in = 1.0 - (1.0 - ramp_in_t).powi(3);
+    let settle = if progress >= 0.85 {
+        let s = ((1.0 - progress) / 0.15).clamp(0.0, 1.0);
+        s * s * (3.0 - 2.0 * s)
+    } else {
+        1.0
+    };
+    let max_lift = (font_size * 0.045).min(2.6);
+    max_lift * ease_in * settle
+}
+
+/// Staggered soft arch (`0..=1`) for an individual glyph inside a sustained lead word.
+fn sustained_letter_wave(glyph_index: usize, glyph_count: usize, progress: f32) -> f32 {
+    if glyph_count == 0 || progress <= 0.0 || progress >= 1.0 {
+        return 0.0;
+    }
+    let window = 0.55_f32;
+    let span = 1.0 - window;
+    let center_t = if glyph_count == 1 {
+        0.5
+    } else {
+        window * 0.5 + span * (glyph_index as f32 / (glyph_count - 1) as f32)
+    };
+    let dist = ((progress - center_t).abs() / (window * 0.5)).clamp(0.0, 1.0);
+    let t = 1.0 - dist;
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Partitions a shaped word galley into monotonic `[left, right]` glyph spans
+/// (keeping zero-advance combining marks attached to the preceding glyph).
+/// Returns `None` for RTL or non-monotonic runs so callers fall back safely.
+fn visible_glyph_spans(
     glyphs: &[egui::epaint::text::Glyph],
     width: f32,
-    progress: f32,
-) -> Option<(f32, f32, f32)> {
-    let mut visible = glyphs.iter().filter(|glyph| glyph.advance_width > 0.01);
-    let mut count = 0usize;
+) -> Option<Vec<(f32, f32)>> {
+    let mut xs = Vec::new();
     let mut prev_x = f32::NEG_INFINITY;
-    for glyph in visible.clone() {
+    for glyph in glyphs {
+        if glyph.advance_width <= 0.01 {
+            continue;
+        }
         if glyph.pos.x < prev_x {
             return None;
         }
         prev_x = glyph.pos.x;
-        count += 1;
+        xs.push(glyph.pos.x);
     }
-    if count == 0 {
+    if xs.is_empty() {
         return None;
     }
-    let cursor = progress.clamp(0.0, 1.0) * count as f32;
-    let index = (cursor as usize).min(count - 1);
-    let current = visible.nth(index)?;
-    let left = if index == 0 { -1.0 } else { current.pos.x };
-    let right = visible.next().map_or(width + 1.0, |next| next.pos.x);
-    let t = cursor - index as f32;
-    Some((left, right, t * t * (3.0 - 2.0 * t)))
+    let mut spans = Vec::with_capacity(xs.len());
+    for (i, &x) in xs.iter().enumerate() {
+        let left = if i == 0 { -1.0 } else { x };
+        let right = xs.get(i + 1).copied().unwrap_or(width + 1.0);
+        spans.push((left, right));
+    }
+    Some(spans)
 }
 
 #[inline]
@@ -2534,34 +2915,196 @@ mod tests {
     }
 
     #[test]
-    fn karaoke_fast_words_use_continuous_sweep() {
-        assert!(!can_fade_letters(60, 2));
-        assert!(!can_fade_letters(240, 8));
-        assert!(can_fade_letters(400, 8));
-        assert!(can_fade_letters(1_200, 5));
+    fn row_sweep_edges_carries_smoothly_across_words_pauses_and_row_end() {
+        let words = [
+            SweepWordInput {
+                x: 0.0,
+                width: 60.0,
+                start_ms: 100,
+                end_ms: 500,
+                progress: 0.0,
+                char_count: 5,
+            },
+            SweepWordInput {
+                x: 72.0,
+                width: 60.0,
+                start_ms: 900,
+                end_ms: 1500,
+                progress: 0.0,
+                char_count: 5,
+            },
+        ];
+        let fade_w = 30.0;
+
+        // Before first word starts: edge sits half-feather behind word 0.
+        let before = row_sweep_edges(&words, 0, fade_w);
+        assert_eq!(before, vec![-15.0, -15.0]);
+
+        // Mid word 0: monotonic sweep moving across word 0.
+        let mut mid0 = words;
+        mid0[0].progress = 0.5;
+        let e_mid0 = row_sweep_edges(&mid0, 300, fade_w);
+        assert!(e_mid0[0] > -15.0 && e_mid0[0] < 60.0);
+        assert_eq!(e_mid0[1], e_mid0[0]);
+
+        // Pause after word 0 finishes: spills slightly across space (60 + 0.25*30 = 67.5)
+        // and holds steady during the 500..900ms vocal pause.
+        let mut pause = words;
+        pause[0].progress = 1.0;
+        let e_pause_early = row_sweep_edges(&pause, 520, fade_w);
+        let e_pause_late = row_sweep_edges(&pause, 880, fade_w);
+        assert!((e_pause_early[0] - 67.5).abs() < 0.01);
+        assert_eq!(e_pause_early, e_pause_late);
+
+        // Word 1 progressing: starts from carried edge 67.5 and never moves backward.
+        let mut mid1 = pause;
+        mid1[1].progress = 0.5;
+        let e_mid1 = row_sweep_edges(&mid1, 1200, fade_w);
+        assert!(e_mid1[1] > e_pause_late[1] && e_mid1[1] < 140.0);
+
+        // Row end finishes trailing feather smoothly over 400ms.
+        let mut done = mid1;
+        done[1].progress = 1.0;
+        let e_done_0 = row_sweep_edges(&done, 1500, fade_w);
+        let e_done_200 = row_sweep_edges(&done, 1700, fade_w);
+        let e_done_400 = row_sweep_edges(&done, 1900, fade_w);
+        assert!(e_done_0[1] < e_done_200[1]);
+        assert!(e_done_200[1] < e_done_400[1]);
+        assert!((e_done_400[1] - (132.0 + fade_w)).abs() < 0.01);
     }
 
     #[test]
-    fn stage_letter_fade_follows_glyphs_not_pixel_width() {
+    fn row_sweep_edges_gives_short_words_wider_inter_word_reach() {
+        let make = |char_count| {
+            [
+                SweepWordInput {
+                    x: 0.0,
+                    width: 24.0,
+                    start_ms: 0,
+                    end_ms: 200,
+                    progress: 1.0,
+                    char_count,
+                },
+                SweepWordInput {
+                    x: 36.0,
+                    width: 60.0,
+                    start_ms: 200,
+                    end_ms: 600,
+                    progress: 0.0,
+                    char_count: 5,
+                },
+            ]
+        };
+        let short_edge = row_sweep_edges(&make(2), 200, 30.0)[0];
+        let normal_edge = row_sweep_edges(&make(4), 200, 30.0)[0];
+        assert!((short_edge - (24.0 + 15.0)).abs() < 0.01);
+        assert!((normal_edge - (24.0 + 7.5)).abs() < 0.01);
+        assert!(short_edge > normal_edge);
+    }
+
+    #[test]
+    fn sustained_emphasis_and_smooth_word_lift_match_boundaries() {
+        assert!(!is_sustained_emphasis_word(999, 4, false, false));
+        assert!(is_sustained_emphasis_word(1_000, 2, false, false));
+        assert!(is_sustained_emphasis_word(1_000, 7, false, false));
+        assert!(!is_sustained_emphasis_word(1_000, 1, false, false));
+        assert!(!is_sustained_emphasis_word(1_000, 8, false, false));
+        assert!(!is_sustained_emphasis_word(1_500, 4, true, false));
+        assert!(!is_sustained_emphasis_word(1_500, 4, false, true));
+
+        assert_eq!(smooth_word_lift(0.0, 0, 500, 40.0), 0.0);
+        assert_eq!(smooth_word_lift(1.0, 500, 500, 40.0), 0.0);
+        let peak = smooth_word_lift(0.5, 220, 1000, 40.0);
+        assert!((peak - (40.0 * 0.045_f32).min(2.6)).abs() < 0.01);
+        assert!(smooth_word_lift(0.95, 950, 1000, 40.0) < peak);
+        assert!(smooth_word_lift(0.5, 220, 1000, 100.0) <= 2.6 + 0.001);
+
+        assert_eq!(sustained_letter_wave(0, 4, 0.0), 0.0);
+        assert_eq!(sustained_letter_wave(0, 4, 1.0), 0.0);
+        assert!(sustained_letter_wave(0, 4, 0.25) > sustained_letter_wave(3, 4, 0.25));
+        assert!(sustained_letter_wave(3, 4, 0.75) > sustained_letter_wave(0, 4, 0.75));
+    }
+
+    #[test]
+    fn visible_glyph_spans_handles_ltr_and_rejects_reversed_rtl_runs() {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let galley = ui.painter().layout_no_wrap(
-                "Wi".into(), egui::FontId::proportional(32.0), Color32::WHITE,
+                "Wi".into(),
+                egui::FontId::proportional(32.0),
+                Color32::WHITE,
             );
             let glyphs = &galley.rows[0].row.glyphs;
             let width = galley.size().x;
-            let (_, edge, alpha) = letter_band(glyphs, width, 0.25).unwrap();
-            assert_eq!(edge, glyphs[1].pos.x);
-            assert_eq!(alpha, 0.5);
-            assert_eq!(letter_band(glyphs, width, 0.5).unwrap(), (edge, width + 1.0, 0.0));
-            assert_eq!(letter_band(glyphs, width, 1.0).unwrap().2, 1.0);
+            let spans = visible_glyph_spans(glyphs, width).unwrap();
+            assert_eq!(spans.len(), 2);
+            assert_eq!(spans[0], (-1.0, glyphs[1].pos.x));
+            assert_eq!(spans[1], (glyphs[1].pos.x, width + 1.0));
 
-            // Reversed/RTL glyph x-positions fall back cleanly to sweep instead of inverting clip_rect.
             let mut reversed = glyphs.clone();
             reversed.reverse();
-            assert!(letter_band(&reversed, width, 0.5).is_none());
+            assert!(visible_glyph_spans(&reversed, width).is_none());
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn artist_link_action_emits_only_for_destinations_with_ids() {
+        use crate::api::models::ArtistRef;
+        let base = crate::app::NowPlaying {
+            local: false,
+            device_name: None,
+            device_kind: None,
+            uri: "spotify:track:1".into(),
+            id: Some("1".into()),
+            title: "SICKO MODE".into(),
+            artists: vec![
+                ArtistRef {
+                    id: Some("artist-1".into()),
+                    name: "Travis Scott".into(),
+                    uri: Some("spotify:artist:artist-1".into()),
+                },
+                ArtistRef {
+                    id: None,
+                    name: "Unlinked Guest".into(),
+                    uri: None,
+                },
+            ],
+            subtitle: "Travis Scott, Unlinked Guest".into(),
+            album_name: "ASTROWORLD".into(),
+            album_id: Some("alb-1".into()),
+            show_id: None,
+            art_url: None,
+            art_small: None,
+            duration_ms: 312_000,
+            position_ms: 0,
+            playing: true,
+            loading: false,
+            shuffle: false,
+            repeat: crate::player::RepeatMode::Off,
+            volume_percent: 80,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        };
+        assert!(matches!(
+            artist_link_action(&base, Some(0)),
+            Some(Action::Open(Page::Artist(id))) if id == "artist-1"
+        ));
+        assert!(artist_link_action(&base, Some(1)).is_none());
+        assert!(artist_link_action(&base, None).is_none());
+
+        let mut episode = base;
+        episode.artists.clear();
+        episode.is_episode = true;
+        episode.show_id = Some("show-9".into());
+        assert!(matches!(
+            artist_link_action(&episode, None),
+            Some(Action::Open(Page::Show(id))) if id == "show-9"
+        ));
+        episode.show_id = None;
+        assert!(artist_link_action(&episode, None).is_none());
     }
 
     #[test]
