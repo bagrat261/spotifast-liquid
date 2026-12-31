@@ -1176,27 +1176,28 @@ pub(super) fn paint_artist_links(
         return;
     }
 
-    let mut total_w = 0.0_f32;
-    for (idx, artist) in now.artists.iter().enumerate() {
-        if idx > 0 {
-            total_w += ui
-                .painter()
-                .layout_no_wrap(", ".into(), font.clone(), color)
-                .size()
-                .x;
-        }
-        total_w += ui
-            .painter()
-            .layout_no_wrap(artist.name.clone(), font.clone(), color)
-            .size()
-            .x;
-    }
-    let mut clicked_index = None;
     let sep_w = ui
         .painter()
         .layout_no_wrap(", ".into(), font.clone(), color)
         .size()
         .x;
+    let total_w = if centered {
+        let mut width = 0.0_f32;
+        for (idx, artist) in now.artists.iter().enumerate() {
+            if idx > 0 {
+                width += sep_w;
+            }
+            width += ui
+                .painter()
+                .layout_no_wrap(artist.name.clone(), font.clone(), color)
+                .size()
+                .x;
+        }
+        width
+    } else {
+        0.0
+    };
+    let mut clicked_index = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if centered && total_w < avail {
