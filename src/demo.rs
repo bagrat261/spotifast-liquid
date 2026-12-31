@@ -7962,6 +7962,7 @@ mod tests {
                 assert_eq!(app.page(), &Page::Album(album));
                 assert!(app.lyrics_fullscreen.is_none());
             }
+            app.backend.shutdown();
         }
     }
 

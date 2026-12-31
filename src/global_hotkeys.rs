@@ -144,9 +144,11 @@ impl App {
                 Event::Pressed(slot) => {
                     if let Some(target) = crate::ui::settings::hotkeys::recording(ctx) {
                         crate::ui::settings::hotkeys::cancel(ctx);
-                        if slot != target {
-                            self.global_hotkeys.status[target] = Status::Busy;
-                        }
+                        self.global_hotkeys.status[target] = if slot != target {
+                            Status::Busy
+                        } else {
+                            Status::Idle
+                        };
                     } else if self.global_hotkeys.status[slot] != Status::Pending {
                         self.actions.push(if slot == 0 {
                             Action::Previous

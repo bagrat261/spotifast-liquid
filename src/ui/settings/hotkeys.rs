@@ -52,6 +52,7 @@ pub(crate) fn capture(app: &mut App, ctx: &egui::Context) -> bool {
     if let Some((key, mods)) = key {
         if key == egui::Key::Escape {
             cancel(ctx);
+            app.global_hotkeys.status[slot] = Status::Idle;
         } else if let Some(binding) = Binding::from_key(key, mods) {
             cancel(ctx);
             if app.exp_prefs.global_hotkeys[1 - slot] == Some(binding) {
@@ -142,7 +143,9 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, needle: &str) -> bool {
                         if theme::soft_button(ui, &palette, None, &label, false).clicked() {
                             if active {
                                 cancel(ui.ctx());
+                                app.global_hotkeys.status[slot] = Status::Idle;
                             } else {
+                                app.global_hotkeys.status[slot] = Status::Idle;
                                 ui.ctx().data_mut(|d| d.insert_temp(id(), slot));
                             }
                         }
