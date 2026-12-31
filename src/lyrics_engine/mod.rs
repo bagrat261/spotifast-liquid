@@ -499,6 +499,135 @@ impl SyncedLyrics {
         out
     }
 
+    /// Adapt only the display copy of start-only Lyricsfile cues. Preserve the
+    /// original line onset, explicit word and syllable intervals and manual edits.
+    pub(crate) fn prepare_karaoke_line(&mut self, index: usize) {
+        if !matches!(
+            self.source,
+            LyricsSource::Lrclib | LyricsSource::CustomLrclib
+        ) || self.precision != TimingPrecision::Word
+        {
+            return;
+        }
+        let Some(line) = self.lines.get(index) else {
+            return;
+        };
+        if line
+            .words
+            .iter()
+            .any(|word| word.end_ms.is_some() || !word.syllables.is_empty())
+        {
+            return;
+        }
+        self.recover_compressed_repeat(index);
+
+        // Two or three consecutive flashes can run by in a single frame each.
+        // Borrow only spare time from the preceding word. Both outer marks stay
+        // fixed, and a single short word (often intentional) is left alone.
+        let words = &mut self.lines[index].words;
+        let mut first = 1;
+        while first + 2 < words.len() {
+            let mut after = first;
+            while after + 1 < words.len()
+                && matches!(
+                    words[after + 1].start_ms.checked_sub(words[after].start_ms),
+                    Some(1..=60)
+                )
+            {
+                after += 1;
+            }
+            let count = after - first;
+            if matches!(count, 2 | 3) {
+                let anchor = words[after].start_ms;
+                let room = anchor.saturating_sub(words[first - 1].start_ms);
+                let step = (room / (count as u32 + 1)).min(80);
+                if step >= 70 {
+                    for (i, word) in words[first..after].iter_mut().rev().enumerate() {
+                        word.start_ms = anchor - step * (i as u32 + 1);
+                    }
+                }
+            }
+            first = after + 1;
+        }
+    }
+
+    /// On the playback copy only, borrow the rhythm of an identical repeated
+    /// phrase when start-only cues are clustered at the very start of a line.
+    fn recover_compressed_repeat(&mut self, index: usize) {
+        let Some([line, next]) = self
+            .lines
+            .get(index..)
+            .and_then(|rest| rest.first_chunk::<2>())
+        else {
+            return;
+        };
+        let (Some(start), Some(end), Some(boundary)) = (line.start_ms, line.end_ms, next.start_ms)
+        else {
+            return;
+        };
+        let window = boundary.saturating_sub(start);
+        if !(1_500..=8_000).contains(&window)
+            || line.words.len() < 5
+            || line.words[0].start_ms != start
+            || end <= start
+            || end - start > window * 45 / 100
+            || line.words.iter().any(|w| w.start_ms > end)
+            || next.text.trim().is_empty()
+        {
+            return;
+        }
+
+        // Require a second matching line and a similar cadence. Avoid copying
+        // from a different verse, a pause, or another collapsed rendition.
+        let donor = self
+            .lines
+            .windows(2)
+            .filter_map(|pair| {
+                let other = &pair[0];
+                if other.text != line.text
+                    || pair[1].text != next.text
+                    || other.role != line.role
+                    || other.duet != line.duet
+                    || other.words.len() != line.words.len()
+                {
+                    return None;
+                }
+                let origin = other.start_ms?;
+                let span = pair[1].start_ms?.checked_sub(origin)?;
+                let finish = other.end_ms?.checked_sub(origin)?;
+                let last = other.words.last()?.start_ms.checked_sub(origin)?;
+                if span.abs_diff(window) > window / 10
+                    || last < span * 60 / 100
+                    || last >= finish
+                    || finish > span
+                    || other.words[0].start_ms != origin
+                    || other
+                        .words
+                        .windows(2)
+                        .any(|p| p[0].start_ms >= p[1].start_ms)
+                    || !other
+                        .words
+                        .iter()
+                        .zip(&line.words)
+                        .all(|(a, b)| a.text == b.text)
+                {
+                    return None;
+                }
+                Some((other, origin, span, finish))
+            })
+            .min_by_key(|(_, _, span, _)| span.abs_diff(window));
+        let Some((other, origin, span, finish)) = donor else {
+            return;
+        };
+        let scale = |delta: u32| start + (delta * window + span / 2) / span;
+        let mut recovered = line.clone();
+        for (word, reference) in recovered.words.iter_mut().zip(&other.words) {
+            word.start_ms = scale(reference.start_ms - origin);
+        }
+        recovered.end_ms = Some(scale(finish));
+        self.lines[index] = recovered;
+    }
+
     /// Recomputes instrumental interlude ranges from current line timestamps.
     pub fn recompute_interludes(&mut self) {
         let mut interludes = Vec::new();
@@ -1048,6 +1177,103 @@ mod tests {
         // RTL detection
         let rtl = parse_plain("نور القمر يهدي الطريق", LyricsSource::UserImport);
         assert!(rtl.lines[0].is_rtl);
+    }
+
+    #[test]
+    fn karaoke_spreads_flash_clusters_within_neighbouring_anchors() {
+        let mut lyrics = SyncedLyrics {
+            source: LyricsSource::Lrclib,
+            precision: TimingPrecision::Word,
+            lines: vec![LyricLine {
+                start_ms: Some(0),
+                end_ms: Some(1_594),
+                words: [0, 315, 649, 1_102, 1_125, 1_149, 1_220]
+                    .into_iter()
+                    .map(|start_ms| LyricWord {
+                        text: "cue".into(),
+                        start_ms,
+                        end_ms: None,
+                        trailing_space: true,
+                        syllables: Vec::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut explicit = lyrics.clone();
+        explicit.lines[0].words[3].end_ms = Some(1_120);
+        let original = explicit.clone();
+        explicit.prepare_karaoke_line(0);
+        assert_eq!(explicit, original);
+        lyrics.prepare_karaoke_line(0);
+        let marks: Vec<_> = lyrics.lines[0].words.iter().map(|w| w.start_ms).collect();
+        assert_eq!(marks, [0, 315, 649, 989, 1_069, 1_149, 1_220]);
+        let stable = lyrics.clone();
+        lyrics.prepare_karaoke_line(0);
+        assert_eq!(lyrics, stable);
+    }
+
+    #[test]
+    fn karaoke_repeated_phrase_uses_only_a_matching_uncompressed_pass() {
+        let line = |start, end, offsets: &[u32]| LyricLine {
+            start_ms: Some(start),
+            end_ms: Some(start + end),
+            text: "one two three four five six seven eight".into(),
+            words: offsets
+                .iter()
+                .enumerate()
+                .map(|(i, offset)| LyricWord {
+                    start_ms: start + offset,
+                    end_ms: None,
+                    text: i.to_string(),
+                    trailing_space: true,
+                    syllables: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let next = |start| LyricLine {
+            start_ms: Some(start),
+            text: "next phrase".into(),
+            ..Default::default()
+        };
+        let mut lyrics = SyncedLyrics {
+            source: LyricsSource::Lrclib,
+            precision: TimingPrecision::Word,
+            lines: vec![
+                line(440, 659, &[0, 108, 141, 163, 175, 208, 250, 292]),
+                next(3_920),
+                line(
+                    58_710,
+                    2_818,
+                    &[0, 218, 588, 1_511, 1_678, 1_914, 2_115, 2_417],
+                ),
+                next(62_290),
+            ],
+            ..Default::default()
+        };
+        let original = lyrics.clone();
+        lyrics.prepare_karaoke_line(0);
+        let repaired = &lyrics.lines[0];
+        assert_eq!(repaired.words[0].start_ms, 440);
+        assert_eq!(repaired.words[7].start_ms, 2_789);
+        assert!(repaired.end_ms.unwrap() < 3_920);
+        assert_eq!(lyrics.lines[1..], original.lines[1..]);
+        for variant in 0..6 {
+            let mut sample = original.clone();
+            match variant {
+                0 => sample.source = LyricsSource::UserImport,
+                1 => sample.lines[0].words[2].end_ms = Some(590),
+                2 => sample.lines[3].text = "other phrase".into(),
+                3 => sample.lines[3].start_ms = Some(65_000),
+                4 => sample.lines[2].words[1].text = "different".into(),
+                _ => sample.lines[0].end_ms = Some(3_600),
+            }
+            let before = sample.clone();
+            sample.prepare_karaoke_line(0);
+            assert_eq!(sample, before);
+        }
     }
 
     #[test]

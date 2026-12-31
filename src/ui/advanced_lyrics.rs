@@ -1537,7 +1537,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
         return false;
     };
 
-    let lyrics = match resolve_synced_lyrics(app) {
+    let mut lyrics = match resolve_synced_lyrics(app) {
         Loadable::NotLoaded | Loadable::Loading => {
             widgets::loading_row(ui, &dark, app.locale);
             return false;
@@ -1569,6 +1569,10 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let offset_ms = app.total_lyrics_offset_ms();
     let effective_pos = lyrics.effective_position_ms(pos_ms, offset_ms);
     let primary_active = lyrics.active_line_at(pos_ms, offset_ms);
+    if let Some(index) = primary_active {
+        // Keep the provider cache, editor and exports on their original marks.
+        lyrics.prepare_karaoke_line(index);
+    }
     let active_set = lyrics.active_lines_at(pos_ms, offset_ms);
     let active_interlude = lyrics.active_interlude_at(pos_ms, offset_ms);
 
