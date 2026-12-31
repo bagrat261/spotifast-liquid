@@ -691,22 +691,34 @@ fn stage(app: &mut App, ui: &mut egui::Ui, full: bool) {
             .show(ui.ctx(), |ui| {
                 theme::apply_local(ui, &theme::Palette::dark());
                 ui.horizontal_wrapped(|ui| {
-                    if small_glass_chip(ui, "Classic View", false).clicked() {
+                    if small_glass_chip(ui, app.locale.liquid("Classic View", "Классика"), false)
+                        .clicked()
+                    {
                         app.exp_prefs.lyrics.enabled = false;
                         app.lyrics_spring_fullscreen.settings_open = false;
                         app.show_queue_panel = false;
                         app.show_friends_panel = false;
                         app.save_experimental_prefs();
                     }
-                    if small_glass_chip(ui, "Cinema", prefs.cinema_mode).clicked() {
+                    if small_glass_chip(ui, app.locale.liquid("Cinema", "Кино"), prefs.cinema_mode)
+                        .clicked()
+                    {
                         app.exp_prefs.lyrics.cinema_mode ^= true;
                         app.save_experimental_prefs();
                     }
-                    if small_glass_chip(ui, "Controls", prefs.show_media_controls).clicked() {
+                    if small_glass_chip(
+                        ui,
+                        app.locale.liquid("Controls", "Плеер"),
+                        prefs.show_media_controls,
+                    )
+                    .clicked()
+                    {
                         app.exp_prefs.lyrics.show_media_controls ^= true;
                         app.save_experimental_prefs();
                     }
-                    if small_glass_chip(ui, "Edit Sync", false).clicked() {
+                    if small_glass_chip(ui, app.locale.liquid("Edit Sync", "Синхронизация"), false)
+                        .clicked()
+                    {
                         app.open_lyrics_editor();
                         app.actions
                             .push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
@@ -763,9 +775,18 @@ fn cinema_track_strip(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPla
                 }
                 if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app) {
                     ui.add_space(4.0);
-                    if small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
-                        .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
-                        .clicked()
+                    if small_glass_chip(
+                        ui,
+                        &format!("{}: {alt_label}", app.locale.liquid("Switch", "Сменить")),
+                        false,
+                    )
+                    .on_hover_text(format!(
+                        "{}: {}",
+                        app.locale
+                            .liquid("Switch lyrics source to", "Сменить источник текста на"),
+                        alt_provider.label()
+                    ))
+                    .clicked()
                     {
                         app.actions.push(Action::SwitchLyricsSource(alt_provider));
                     }
@@ -1003,9 +1024,18 @@ fn paint_cover_column(
                 text.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                     paint_attribution_pill(ui, &badge);
-                    if small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
-                        .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
-                        .clicked()
+                    if small_glass_chip(
+                        ui,
+                        &format!("{}: {alt_label}", app.locale.liquid("Switch", "Сменить")),
+                        false,
+                    )
+                    .on_hover_text(format!(
+                        "{}: {}",
+                        app.locale
+                            .liquid("Switch lyrics source to", "Сменить источник текста на"),
+                        alt_provider.label()
+                    ))
+                    .clicked()
                     {
                         app.actions.push(Action::SwitchLyricsSource(alt_provider));
                     }
@@ -1062,28 +1092,32 @@ pub(super) fn show_unison_credit(ui: &mut egui::Ui, lyrics: &SyncedLyrics) {
     });
 }
 
+fn timing_label(precision: TimingPrecision) -> &'static str {
+    match precision {
+        TimingPrecision::Syllable => "Syllable-synced",
+        TimingPrecision::Word => "Word-synced",
+        TimingPrecision::Line => "Line-synced",
+        TimingPrecision::Plain => "Plain text",
+    }
+}
+
 fn lyrics_attribution_badge(app: &App) -> Option<String> {
     let Loadable::Loaded(Some(rich)) = resolve_synced_lyrics(app) else {
         return None;
     };
     let badge = if let Some(report) = &app.lyrics_lookup_report {
-        report.summary_badge()
+        report.localized_summary_badge(app.locale)
     } else {
-        let prec = match rich.precision {
-            TimingPrecision::Syllable => "Syllable-synced",
-            TimingPrecision::Word => "Word-synced",
-            TimingPrecision::Line => "Line-synced",
-            TimingPrecision::Plain => "Unsynced",
-        };
+        let prec = gettext(app.locale, timing_label(rich.precision));
         let src = match rich.source {
             LyricsSource::SpotifySession => "Spotify",
             LyricsSource::Lrclib => "LRCLIB",
             LyricsSource::Netease => "NetEase",
             LyricsSource::Unison => "Unison",
             LyricsSource::CustomLrclib => "Custom LRCLIB",
-            LyricsSource::UserImport => "User Import",
-            LyricsSource::LocalSidecarFile => "Local File",
-            LyricsSource::LocalAudioTag => "Audio Tag",
+            LyricsSource::UserImport => app.locale.liquid("User Import", "Импорт"),
+            LyricsSource::LocalSidecarFile => app.locale.liquid("Local File", "Локальный файл"),
+            LyricsSource::LocalAudioTag => app.locale.liquid("Audio Tag", "Тег файла"),
             LyricsSource::SyntheticDemo => "Demo TTML",
             LyricsSource::Unknown => "",
         };
@@ -1121,15 +1155,33 @@ pub fn format_lyrics_offset_secs(offset_ms: i32) -> String {
 /// Matches [`SyncedLyrics::effective_position_ms`]: a positive offset advances
 /// the effective lyric clock (`raw + offset`), so lyrics appear **earlier**;
 /// a negative offset delays it, so lyrics appear **later**.
-pub(crate) fn lyrics_offset_tooltip(delta_ms: i32) -> &'static str {
+pub(crate) fn lyrics_offset_tooltip(locale: crate::i18n::Locale, delta_ms: i32) -> &'static str {
     match delta_ms {
-        -500 => "Shift this track's lyrics later by 0.5s",
-        -100 => "Shift this track's lyrics later by 0.1s",
-        0 => "Reset this track's sync offset to 0.0s",
-        100 => "Shift this track's lyrics earlier by 0.1s",
-        500 => "Shift this track's lyrics earlier by 0.5s",
-        d if d < 0 => "Shift this track's lyrics later",
-        _ => "Shift this track's lyrics earlier",
+        -500 => locale.liquid(
+            "Shift this track's lyrics later by 0.5s",
+            "Показывать текст позже на 0,5 с",
+        ),
+        -100 => locale.liquid(
+            "Shift this track's lyrics later by 0.1s",
+            "Показывать текст позже на 0,1 с",
+        ),
+        0 => locale.liquid(
+            "Reset this track's sync offset to 0.0s",
+            "Сбросить сдвиг текста для этого трека",
+        ),
+        100 => locale.liquid(
+            "Shift this track's lyrics earlier by 0.1s",
+            "Показывать текст раньше на 0,1 с",
+        ),
+        500 => locale.liquid(
+            "Shift this track's lyrics earlier by 0.5s",
+            "Показывать текст раньше на 0,5 с",
+        ),
+        d if d < 0 => locale.liquid("Shift this track's lyrics later", "Показывать текст позже"),
+        _ => locale.liquid(
+            "Shift this track's lyrics earlier",
+            "Показывать текст раньше",
+        ),
     }
 }
 
@@ -1165,28 +1217,46 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     card_frame.show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             changed |= ui
-                .checkbox(&mut app.exp_prefs.lyrics.animated_background, "Animated BG")
+                .checkbox(
+                    &mut app.exp_prefs.lyrics.animated_background,
+                    app.locale.liquid("Animated BG", "Живой фон"),
+                )
                 .changed();
             changed |= ui
-                .checkbox(&mut app.exp_prefs.lyrics.show_romanization, "Romanization")
+                .checkbox(
+                    &mut app.exp_prefs.lyrics.show_romanization,
+                    app.locale.liquid("Romanization", "Латиница"),
+                )
                 .changed();
             changed |= ui
-                .checkbox(&mut app.exp_prefs.lyrics.show_furigana, "Furigana")
+                .checkbox(
+                    &mut app.exp_prefs.lyrics.show_furigana,
+                    app.locale.liquid("Furigana", "Фуригана"),
+                )
                 .changed();
             changed |= ui
-                .checkbox(&mut app.exp_prefs.lyrics.low_power, "Low-Power (30 FPS)")
+                .checkbox(
+                    &mut app.exp_prefs.lyrics.low_power,
+                    app.locale.liquid("Low-Power (30 FPS)", "Экономия (30 FPS)"),
+                )
                 .changed();
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("Stage Controls:")
+                egui::RichText::new(app.locale.liquid("Stage Controls:", "Управление:"))
                     .size(12.0)
                     .color(Color32::from_gray(200)),
             );
             for (placement, label) in [
-                (StageControlsPlacement::Bottom, "Bottom Bar"),
-                (StageControlsPlacement::UnderCover, "Under Cover"),
+                (
+                    StageControlsPlacement::Bottom,
+                    app.locale.liquid("Bottom Bar", "Внизу"),
+                ),
+                (
+                    StageControlsPlacement::UnderCover,
+                    app.locale.liquid("Under Cover", "Под обложкой"),
+                ),
             ] {
                 let selected = app.exp_prefs.lyrics.stage_controls == placement;
                 if small_glass_chip(ui, label, selected).clicked() && !selected {
@@ -1216,7 +1286,7 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new("Size")
+                    egui::RichText::new(app.locale.liquid("Size", "Размер"))
                         .size(12.0)
                         .color(Color32::from_gray(200)),
                 );
@@ -1227,7 +1297,7 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     )
                     .changed();
                 ui.label(
-                    egui::RichText::new("Spacing")
+                    egui::RichText::new(app.locale.liquid("Spacing", "Интервал"))
                         .size(12.0)
                         .color(Color32::from_gray(200)),
                 );
@@ -1238,7 +1308,7 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     )
                     .changed();
                 ui.label(
-                    egui::RichText::new("Dim")
+                    egui::RichText::new(app.locale.liquid("Dim", "Яркость"))
                         .size(12.0)
                         .color(Color32::from_gray(200)),
                 );
@@ -1249,7 +1319,7 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     )
                     .changed();
                 ui.label(
-                    egui::RichText::new("Soft Blur")
+                    egui::RichText::new(app.locale.liquid("Soft Blur", "Размытие"))
                         .size(12.0)
                         .color(Color32::from_gray(200)),
                 );
@@ -1265,44 +1335,56 @@ fn inline_controls_card(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new(format!(
-                    "Track sync: {}",
+                    "{}: {}",
+                    app.locale.liquid("Track sync", "Сдвиг трека"),
                     format_lyrics_offset_secs(app.lyrics_user_offset_ms)
                 ))
                 .size(12.0)
                 .color(Color32::from_gray(210)),
             );
             if small_glass_chip(ui, "-0.5s", false)
-                .on_hover_text(lyrics_offset_tooltip(-500))
+                .on_hover_text(lyrics_offset_tooltip(app.locale, -500))
                 .clicked()
             {
                 app.adjust_lyrics_offset(-500);
             }
             if small_glass_chip(ui, "-0.1s", false)
-                .on_hover_text(lyrics_offset_tooltip(-100))
+                .on_hover_text(lyrics_offset_tooltip(app.locale, -100))
                 .clicked()
             {
                 app.adjust_lyrics_offset(-100);
             }
-            if small_glass_chip(ui, "Reset", app.lyrics_user_offset_ms != 0)
-                .on_hover_text(lyrics_offset_tooltip(0))
-                .clicked()
+            if small_glass_chip(
+                ui,
+                app.locale.liquid("Reset", "Сброс"),
+                app.lyrics_user_offset_ms != 0,
+            )
+            .on_hover_text(lyrics_offset_tooltip(app.locale, 0))
+            .clicked()
             {
                 app.set_lyrics_offset(0);
             }
             if small_glass_chip(ui, "+0.1s", false)
-                .on_hover_text(lyrics_offset_tooltip(100))
+                .on_hover_text(lyrics_offset_tooltip(app.locale, 100))
                 .clicked()
             {
                 app.adjust_lyrics_offset(100);
             }
             if small_glass_chip(ui, "+0.5s", false)
-                .on_hover_text(lyrics_offset_tooltip(500))
+                .on_hover_text(lyrics_offset_tooltip(app.locale, 500))
                 .clicked()
             {
                 app.adjust_lyrics_offset(500);
             }
             lyrics_source_menu(app, ui);
-            if small_glass_chip(ui, "Import .ttml/.lrc…", false).clicked() {
+            if small_glass_chip(
+                ui,
+                app.locale
+                    .liquid("Import .ttml/.lrc…", "Импорт .ttml/.lrc…"),
+                false,
+            )
+            .clicked()
+            {
                 app.pick_and_import_lyrics_file(ui.ctx());
             }
         });
@@ -1409,12 +1491,7 @@ fn lyrics_source_menu(app: &mut App, ui: &mut egui::Ui) {
     let picked = ui
         .menu_button(gettext(locale, "Choose lyrics source"), |ui| {
             for (provider, lyrics) in &app.lyrics_alternatives {
-                let timing = match lyrics.precision {
-                    TimingPrecision::Syllable => "Syllable-synced",
-                    TimingPrecision::Word => "Word-synced",
-                    TimingPrecision::Line => "Line-synced",
-                    TimingPrecision::Plain => "Plain text",
-                };
+                let timing = timing_label(lyrics.precision);
                 let name = format!("{} · {}", provider.label(), gettext(locale, timing));
                 if ui
                     .selectable_label(Some(*provider) == selected, name)
@@ -2498,6 +2575,22 @@ mod tests {
     }
 
     #[test]
+    fn russian_badge_keeps_source_and_timing() {
+        use crate::i18n::Locale;
+        let report = LyricsLookupReport {
+            selected_provider: Some(crate::lyrics_engine::LyricsProviderKind::Lrclib),
+            selected_precision: Some(TimingPrecision::Word),
+            from_cache: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            report.localized_summary_badge(Locale::Russian),
+            "По словам · LRCLIB (lrclib.net) (из кэша)"
+        );
+        assert_eq!(report.summary_badge(), "Word-synced · LRCLIB (lrclib.net) (cached)");
+    }
+
+    #[test]
     fn empty_lookup_distinguishes_no_match_and_unavailable_sources() {
         use crate::lyrics_engine::{LyricsProviderKind, ProviderAttempt};
 
@@ -2622,16 +2715,19 @@ mod tests {
         // With -500 ms offset, at raw 8_000 ms effective pos is 7_500 -> line 0 has NOT started yet (lyrics appear LATER).
         assert_eq!(rich.effective_position_ms(8_000, -500), 7_500);
         assert_eq!(rich.active_line_at(8_000, -500), None);
-        assert!(lyrics_offset_tooltip(-500).contains("later"));
-        assert!(lyrics_offset_tooltip(-100).contains("later"));
+        assert!(lyrics_offset_tooltip(crate::i18n::Locale::English, -500).contains("later"));
+        assert!(lyrics_offset_tooltip(crate::i18n::Locale::English, -100).contains("later"));
 
         // With +500 ms offset, at raw 7_500 ms effective pos is 8_000 -> line 0 IS active (lyrics appear EARLIER).
         assert_eq!(rich.effective_position_ms(7_500, 500), 8_000);
         assert_eq!(rich.active_line_at(7_500, 500), Some(0));
-        assert!(lyrics_offset_tooltip(500).contains("earlier"));
-        assert!(lyrics_offset_tooltip(100).contains("earlier"));
+        assert!(lyrics_offset_tooltip(crate::i18n::Locale::English, 500).contains("earlier"));
+        assert!(lyrics_offset_tooltip(crate::i18n::Locale::English, 100).contains("earlier"));
 
-        assert!(lyrics_offset_tooltip(0).contains("Reset"));
+        assert!(lyrics_offset_tooltip(crate::i18n::Locale::English, 0).contains("Reset"));
+        use crate::i18n::Locale::Russian;
+        assert!(lyrics_offset_tooltip(Russian, -500).contains("позже на 0,5"));
+        assert!(lyrics_offset_tooltip(Russian, 100).contains("раньше на 0,1"));
     }
 
     #[test]

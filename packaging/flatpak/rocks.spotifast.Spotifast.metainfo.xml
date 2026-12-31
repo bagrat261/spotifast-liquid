@@ -50,6 +50,9 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.19.0-liquid.11" type="development" date="2026-12-31">
+      <description><p>Prevent stale Soloist retries, pause repeated checks after GitHub refusals, and improve Russian karaoke and diagnostic labels.</p></description>
+    </release>
     <release version="0.19.0-liquid.10" type="development" date="2026-12-30">
       <description><p>Centered album cover in Liquid Stage when lyrics are unavailable or instrumental, faster empty-lyrics resolution, and CJK-only romanization.</p></description>
     </release>

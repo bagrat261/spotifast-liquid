@@ -303,18 +303,24 @@ pub struct LyricsLookupReport {
 
 impl LyricsLookupReport {
     pub fn summary_badge(&self) -> String {
+        self.localized_summary_badge(crate::i18n::Locale::English)
+    }
+
+    pub(crate) fn localized_summary_badge(&self, locale: crate::i18n::Locale) -> String {
+        use crate::i18n::gettext;
+
         if self.instrumental {
             let src = self
                 .selected_provider
                 .map(|p| p.label())
-                .unwrap_or("Detected");
-            return format!("Instrumental · {src}");
+                .unwrap_or(locale.liquid("Detected", "Определено автоматически"));
+            return format!("{} · {src}", gettext(locale, "Instrumental"));
         }
         let Some(provider) = self.selected_provider else {
             return if self.negative_cache_hit {
-                "No lyrics (cached)".into()
+                locale.liquid("No lyrics (cached)", "Нет текста (из кэша)").into()
             } else {
-                "No lyrics found".into()
+                locale.liquid("No lyrics found", "Текст не найден").into()
             };
         };
         let prec = match self.selected_precision.unwrap_or(TimingPrecision::Plain) {
@@ -323,9 +329,14 @@ impl LyricsLookupReport {
             TimingPrecision::Line => "Line-synced",
             TimingPrecision::Plain => "Plain text",
         };
-        let cache_tag = if self.from_cache { " (cached)" } else { "" };
+        let prec = gettext(locale, prec);
+        let cache_tag = if self.from_cache {
+            locale.liquid(" (cached)", " (из кэша)")
+        } else {
+            ""
+        };
         let pending_tag = if self.searching_for_better {
-            " · checking…"
+            locale.liquid(" · checking…", " · поиск…")
         } else {
             ""
         };

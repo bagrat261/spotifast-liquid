@@ -135,11 +135,12 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         // Row 2: wrapping compact control chips so narrow widths / locales never collide.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            if small_glass_chip(ui, "Classic", false).clicked() {
+            if small_glass_chip(ui, app.locale.liquid("Classic", "Классика"), false).clicked()
+            {
                 app.exp_prefs.lyrics.enabled = false;
                 app.save_experimental_prefs();
             }
-            if small_glass_chip(ui, "Edit", false).clicked() {
+            if small_glass_chip(ui, app.locale.liquid("Edit", "Правка"), false).clicked() {
                 app.open_lyrics_editor();
                 app.actions
                     .push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
@@ -148,9 +149,9 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 app.lyrics_spring_sidebar.settings_open = !app.lyrics_spring_sidebar.settings_open;
             }
             let expand_label = if app.exp_prefs.lyrics.sidebar_expanded {
-                "Narrow"
+                app.locale.liquid("Narrow", "Уже")
             } else {
-                "Wide"
+                app.locale.liquid("Wide", "Шире")
             };
             if small_glass_chip(ui, expand_label, app.exp_prefs.lyrics.sidebar_expanded).clicked() {
                 app.exp_prefs.lyrics.sidebar_expanded = !app.exp_prefs.lyrics.sidebar_expanded;
@@ -158,7 +159,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
             }
             if matches!(&app.lyrics, Loadable::Loaded(Some(_)))
                 && !app.lyrics_following
-                && theme::pill_button(ui, &dark, "Follow", false).clicked()
+                && theme::pill_button(
+                    ui,
+                    &dark,
+                    &crate::i18n::pgettext(app.locale, "lyrics", "Follow"),
+                    false,
+                )
+                .clicked()
             {
                 app.lyrics_following = true;
                 app.lyrics_line_shown = None;
@@ -320,15 +327,28 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
     let dark = theme::Palette::dark();
     let compact = ui.available_width() < 780.0;
     let draw_chips = |app: &mut App, ui: &mut egui::Ui| {
-        if small_glass_chip(ui, "Classic View", false).clicked() {
+        if small_glass_chip(ui, app.locale.liquid("Classic View", "Классика"), false).clicked()
+        {
             app.exp_prefs.lyrics.enabled = false;
             app.save_experimental_prefs();
         }
-        if small_glass_chip(ui, "Cinema", app.exp_prefs.lyrics.cinema_mode).clicked() {
+        if small_glass_chip(
+            ui,
+            app.locale.liquid("Cinema", "Кино"),
+            app.exp_prefs.lyrics.cinema_mode,
+        )
+        .clicked()
+        {
             app.exp_prefs.lyrics.cinema_mode = !app.exp_prefs.lyrics.cinema_mode;
             app.save_experimental_prefs();
         }
-        if small_glass_chip(ui, "Controls", app.exp_prefs.lyrics.show_media_controls).clicked() {
+        if small_glass_chip(
+            ui,
+            app.locale.liquid("Controls", "Плеер"),
+            app.exp_prefs.lyrics.show_media_controls,
+        )
+        .clicked()
+        {
             app.exp_prefs.lyrics.show_media_controls = !app.exp_prefs.lyrics.show_media_controls;
             app.save_experimental_prefs();
         }
@@ -341,10 +361,12 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
         {
             app.lyrics_spring_fullscreen.settings_open = !app.lyrics_spring_fullscreen.settings_open;
         }
-        if small_glass_chip(ui, "Settings", app.lyrics_spring_fullscreen.settings_open).clicked() {
-            app.lyrics_spring_fullscreen.settings_open = !app.lyrics_spring_fullscreen.settings_open;
+        if small_glass_chip(ui, &gettext(app.locale, "Settings"), app.lyrics_spring_fullscreen.settings_open).clicked() {
+            app.lyrics_spring_fullscreen.settings_open =
+                !app.lyrics_spring_fullscreen.settings_open;
         }
-        if small_glass_chip(ui, "Edit Sync", false).clicked() {
+        if small_glass_chip(ui, app.locale.liquid("Edit Sync", "Синхронизация"), false).clicked()
+        {
             app.open_lyrics_editor();
             app.actions
                 .push(Action::ShowDialog(crate::model::Dialog::LyricsEditor));
@@ -377,7 +399,13 @@ fn fullscreen_header_bar(app: &mut App, ui: &mut egui::Ui) {
             }
             if matches!(&app.lyrics, Loadable::Loaded(Some(_)))
                 && !app.lyrics_following
-                && theme::pill_button(ui, &dark, "Follow", false).clicked()
+                && theme::pill_button(
+                    ui,
+                    &dark,
+                    &crate::i18n::pgettext(app.locale, "lyrics", "Follow"),
+                    false,
+                )
+                .clicked()
             {
                 app.actions.push(Action::FollowLyrics);
             }
@@ -455,9 +483,18 @@ fn paint_cover_column(app: &mut App, ui: &mut egui::Ui, column: Rect) {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
             paint_attribution_pill(ui, &badge);
             if let Some((alt_provider, alt_label)) = next_lyrics_alternative(app)
-                && small_glass_chip(ui, &format!("Switch: {alt_label}"), false)
-                    .on_hover_text(format!("Switch lyrics source to {}", alt_provider.label()))
-                    .clicked()
+                && small_glass_chip(
+                    ui,
+                    &format!("{}: {alt_label}", app.locale.liquid("Switch", "Сменить")),
+                    false,
+                )
+                .on_hover_text(format!(
+                    "{}: {}",
+                    app.locale
+                        .liquid("Switch lyrics source to", "Сменить источник текста на"),
+                    alt_provider.label()
+                ))
+                .clicked()
             {
                 app.actions.push(Action::SwitchLyricsSource(alt_provider));
             }

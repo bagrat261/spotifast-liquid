@@ -1106,8 +1106,6 @@ pub struct App {
     pub discord_rpc: crate::discord_rpc::DiscordRpcClient,
     /// True for interactive app runs (false in headless tests and `--demo-shot`).
     telemetry_live: bool,
-    /// Ensures the startup `info` telemetry ping fires at most once per run.
-    startup_telemetry_sent: bool,
     /// Most recent scrubbed error summary for 1-click GitHub Issues diagnostics.
     pub last_error_summary: Option<String>,
     /// Scrubbed summary of `pending_crash.json` read off-thread on startup.
@@ -1418,6 +1416,7 @@ pub struct App {
     /// A newer release than this build, once GitHub has said so.
     pub update: Option<crate::updates::Release>,
     last_update_check: Option<Instant>,
+    github_check_after: Option<(Instant, u16)>,
     pub update_checking: bool,
     pub show_update: bool,
     pub update_download: crate::updates::DownloadState,
@@ -2036,7 +2035,6 @@ impl App {
             exp_prefs,
             discord_rpc,
             telemetry_live,
-            startup_telemetry_sent: false,
             last_error_summary: None,
             pending_crash_summary: None,
             sni_last_candidate_count: initial_sni_candidate_count,
@@ -2195,6 +2193,7 @@ impl App {
             collapsed_folders: session.collapsed_folders.clone(),
             update: None,
             last_update_check: None,
+            github_check_after: None,
             update_checking: false,
             show_update: false,
             update_download: crate::updates::DownloadState::Idle,
@@ -4807,6 +4806,19 @@ impl App {
                 },
                 Event::UpdateChecked { manual, result } => {
                     self.update_checking = false;
+                    // fastframe exposes the status in its error chain, without
+                    // response headers. Do not assume every 403 is a rate limit.
+                    if self.update_source.is_github() {
+                        self.github_check_after = result.as_ref().err().and_then(|error| {
+                            let (_, status) = error.rsplit_once("The update server answered ")?;
+                            let code = match status {
+                                "403" => 403,
+                                "429" => 429,
+                                _ => return None,
+                            };
+                            Some((Instant::now() + Duration::from_secs(60), code))
+                        });
+                    }
                     match result {
                         Ok(Some(notice)) => {
                             if manual || self.update.as_ref() != Some(&notice) {
@@ -4877,6 +4889,11 @@ impl App {
                 self.soloist_failure_detail = Some(detail);
             }
             Update::Status(status) => {
+                // A fresh status supersedes the previous failure. An already
+                // restarting player must not be replaced by its old timer.
+                if !matches!(status, Status::Failed(_)) {
+                    self.soloist_retry_at = None;
+                }
                 let ready = matches!(status, Status::Ready { .. });
                 let prev_status_secs = self.soloist_status_at.elapsed().as_secs();
                 let was_active_device = self.targets_own_soloist();
@@ -6643,18 +6660,6 @@ impl App {
         self.poll_custom_themes(ctx);
         self.poll_experimental_tasks();
         self.sync_discord_rpc();
-        if self.telemetry_live
-            && !self.startup_telemetry_sent
-            && !matches!(self.sni_state, crate::sni::SniSessionState::Probing { .. })
-        {
-            self.startup_telemetry_sent = true;
-            self.emit_telemetry(
-                crate::telemetry::TelemetryLevel::Info,
-                "startup",
-                "Spotifast Liquid started",
-                std::collections::BTreeMap::new(),
-            );
-        }
         self.retry_soloist_when_due(ctx);
         self.apply_soloist_prefs_when_due(ctx);
         if self.queued_play.is_some() && self.soloist_waiting() && !self.soloist_recovering() {
@@ -18895,6 +18900,18 @@ impl App {
     }
 
     fn check_for_updates(&mut self, manual: bool) {
+        if self.update_source.is_github()
+            && let Some((until, status)) = self.github_check_after
+            && Instant::now() < until
+        {
+            if manual {
+                self.toast_error(self.locale.liquid(
+                    "GitHub declined the update check ({status}). Try again in a minute.",
+                    "GitHub отклонил проверку обновлений ({status}). Повторите через минуту.",
+                ).replace("{status}", &status.to_string()));
+            }
+            return;
+        }
         if self.update_checking
             || (self.offline && self.update_source.is_github())
             || !matches!(
@@ -34226,6 +34243,17 @@ mod tests {
     }
 
     #[test]
+    fn soloist_recovery_cancels_pending_restart() {
+        use crate::soloist::{Failure, Status, Update};
+        let (_ctx, mut app) = listening_on_soloist("soloist-recovered");
+        app.on_soloist(Update::Status(Status::Failed(Failure::Stopped)));
+        assert!(app.soloist_retry_at.is_some());
+        app.on_soloist(Update::Status(Status::Starting));
+        assert!(app.soloist_retry_at.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn a_stopped_soloist_restarts_by_itself_a_few_times_then_asks() {
         use crate::soloist::{Failure, Status, Update};
         let (ctx, mut app) = listening_on_soloist("soloist-restarts");
@@ -42387,6 +42415,24 @@ mod tests {
         };
         app.handle_backend_events(vec![Event::UpdateDownloaded(Err("reset".into()))]);
         assert!(matches!(app.update_download, DownloadState::Failed(_)));
+    }
+
+    #[test]
+    fn github_refusal_blocks_immediate_recheck() {
+        let mut app = headless_app();
+        app.offline = false;
+        app.update_source = crate::updates::Source::github();
+        app.handle_backend_events(vec![Event::UpdateChecked {
+            manual: false,
+            result: Err("The update server answered 403".into()),
+        }]);
+        app.check_for_updates(true);
+        assert!(!app.update_checking);
+        assert!(app.toasts.last().unwrap().message.contains("403"));
+        app.github_check_after = Some((Instant::now(), 403));
+        app.check_for_updates(true);
+        assert!(app.update_checking);
+        app.backend.shutdown();
     }
 
     #[test]

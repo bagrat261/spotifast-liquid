@@ -1291,16 +1291,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         pair_row(fastframe_theme::Base::Light),
         pair_row(fastframe_theme::Base::Dark),
         RowText::new(
-            "Sync interface colors with playing track",
-            "Harmonize the sidebar, top bar, central view, side panels, and player bar with the playing cover.",
+            locale.liquid("Sync interface colors with playing track", "Цвета интерфейса в тон треку"),
+            locale.liquid("Harmonize the sidebar, top bar, central view, side panels, and player bar with the playing cover.", "Подбирать цвета панелей и плеера по обложке текущего трека."),
         ),
         RowText::new(
-            "Liquid Glass (animated backdrop)",
-            "Fill the entire window with the animated album-art Liquid shader and translucent glass panels, matching the Lyrics panel.",
+            locale.liquid("Liquid Glass (animated backdrop)", "Liquid Glass (живой фон)"),
+            locale.liquid("Fill the entire window with the animated album-art Liquid shader and translucent glass panels, matching the Lyrics panel.", "Использовать анимированный фон обложки и полупрозрачные панели во всём окне."),
         ),
         RowText::new(
-            "Liquid Stage playback controls",
-            "Choose whether playback controls in Liquid Stage appear in the floating bottom capsule or directly under the album cover (never duplicated).",
+            locale.liquid("Liquid Stage playback controls", "Управление в Liquid Stage"),
+            locale.liquid("Choose whether playback controls in Liquid Stage appear in the floating bottom capsule or directly under the album cover (never duplicated).", "Показывать кнопки воспроизведения внизу или под обложкой."),
         ),
     ];
     for index in [8, 9, 10] {
@@ -1457,7 +1457,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if widgets::switch(
                         ui,
                         &palette,
-                        "Sync interface colors with playing track",
+                        locale.liquid("Sync interface colors with playing track", "Цвета интерфейса в тон треку"),
                         &mut sync_ui,
                     )
                     .changed()
@@ -1467,7 +1467,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            let customize_label = "Customize…";
+            let customize_label = locale.liquid("Customize…", "Настроить…");
             let lg_controls_width =
                 theme::soft_button_width(ui, customize_label) + 8.0 + 44.0;
             filtered_row_sized(
@@ -1489,7 +1489,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         if widgets::switch(
                             ui,
                             &palette,
-                            "Liquid Glass (animated backdrop)",
+                            locale.liquid("Liquid Glass (animated backdrop)", "Liquid Glass (живой фон)"),
                             &mut lg_on,
                         )
                         .changed()
@@ -1502,8 +1502,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             {
                 use crate::experimental_prefs::StageControlsPlacement;
                 let choices = [
-                    (StageControlsPlacement::Bottom, "Bottom capsule"),
-                    (StageControlsPlacement::UnderCover, "Under cover"),
+                    (StageControlsPlacement::Bottom, locale.liquid("Bottom capsule", "Внизу")),
+                    (StageControlsPlacement::UnderCover, locale.liquid("Under cover", "Под обложкой")),
                 ];
                 let choice_gap = 6.0;
                 let choices_width = choices
@@ -2332,14 +2332,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    let diagnostics_section = "Diagnostics & Telemetry";
-    let telemetry_label = "Send anonymous crash reports & stability telemetry";
-    let telemetry_note = "Sends a startup event, scrubbed crash reports and SNI, Soloist or updater errors to Sentry with the app version, OS and a random install ID. Turn off to stop reporting and discard pending reports.";
+    let diagnostics_section = locale.liquid("Diagnostics & Telemetry", "Диагностика и телеметрия");
+    let telemetry_label = locale.liquid(
+        "Send anonymous crash reports & stability telemetry",
+        "Отправлять анонимные отчёты о сбоях и ошибках",
+    );
+    let telemetry_note = locale.liquid(
+        "Sends scrubbed crash reports and SNI, Soloist or updater errors to Sentry with the app version, OS and a random install ID. Turn off to stop reporting and discard pending reports.",
+        "В Sentry отправляются очищенные отчёты о сбоях и ошибках SNI, Soloist и обновления, версия приложения, ОС и случайный идентификатор установки. При отключении ожидающие отчёты удаляются.",
+    );
+    let report_label = locale.liquid("Report a bug on GitHub", "Сообщить об ошибке на GitHub");
+    let copy_diagnostics = locale.liquid("Copy diagnostics", "Скопировать диагностику");
     let diagnostics_rows = [
         RowText::new(telemetry_label, telemetry_note),
         RowText::new(
-            "Report a bug on GitHub",
-            "Open a pre-filled GitHub Issue with scrubbed diagnostics, or copy diagnostics to the clipboard.",
+            report_label,
+            locale.liquid(
+                "Open a pre-filled GitHub Issue with scrubbed diagnostics, or copy diagnostics to the clipboard.",
+                "Открыть форму GitHub с очищенной диагностикой или скопировать диагностику в буфер обмена.",
+            ),
         ),
     ];
     if section_matches(&needle, diagnostics_section, &diagnostics_rows) {
@@ -2374,7 +2385,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui,
                         &palette,
                         Some(Icon::ExternalLink),
-                        "Report a bug on GitHub",
+                        report_label,
                         false,
                     )
                     .clicked()
@@ -2384,9 +2395,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                     }
                     let copy_label = if copied_recently {
-                        "Copied"
+                        locale.liquid("Copied", "Скопировано")
                     } else {
-                        "Copy diagnostics"
+                        copy_diagnostics
                     };
                     if theme::soft_button(ui, &palette, Some(Icon::Copy), copy_label, false)
                         .clicked()

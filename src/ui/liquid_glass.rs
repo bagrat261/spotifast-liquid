@@ -463,7 +463,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
 
     theme::text(
         ui,
-        "Liquid Glass Theme & Advanced Lyrics",
+        app.locale.liquid("Liquid Glass Theme & Advanced Lyrics", "Liquid Glass и караоке"),
         theme::bold(20.0),
         palette.text,
     );
@@ -471,7 +471,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(
-                "Clean-room native GPU shaders and Apple Music-inspired karaoke (zero WebView/Electron).",
+                app.locale.liquid("Clean-room native GPU shaders and Apple Music-inspired karaoke (zero WebView/Electron).", "Нативные эффекты на видеокарте и караоке в стиле Apple Music без WebView и Electron."),
             )
             .font(theme::regular(12.5))
             .color(palette.secondary),
@@ -484,23 +484,23 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
         .max_height(460.0)
         .show(ui, |ui| {
             // --- Section 1: Liquid Glass Theme ---
-            section_card(ui, &palette, "Liquid Glass Theme (Experimental)", |ui| {
+            section_card(ui, &palette, app.locale.liquid("Liquid Glass Theme (Experimental)", "Тема Liquid Glass (экспериментальная)"), |ui| {
                 changed |= ui
                     .checkbox(
                         &mut app.exp_prefs.liquid_glass.enabled,
-                        "Enable Native Liquid Glass Theme",
+                        app.locale.liquid("Enable Native Liquid Glass Theme", "Включить Liquid Glass"),
                     )
                     .changed();
 
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    theme::text(ui, "Variant:", theme::semibold(13.0), palette.text);
+                    theme::text(ui, app.locale.liquid("Variant:", "Вариант:"), theme::semibold(13.0), palette.text);
                     for (v, label) in [
-                        (LiquidGlassVariant::FollowPalette, "Follow Theme"),
-                        (LiquidGlassVariant::Dark, "Dark Glass"),
+                        (LiquidGlassVariant::FollowPalette, app.locale.liquid("Follow Theme", "Как в теме")),
+                        (LiquidGlassVariant::Dark, app.locale.liquid("Dark Glass", "Тёмное стекло")),
                         (LiquidGlassVariant::Stage, "Liquid Stage"),
-                        (LiquidGlassVariant::Oled, "OLED Black"),
-                        (LiquidGlassVariant::Light, "Light Glass"),
+                        (LiquidGlassVariant::Oled, app.locale.liquid("OLED Black", "Чёрный OLED")),
+                        (LiquidGlassVariant::Light, app.locale.liquid("Light Glass", "Светлое стекло")),
                     ] {
                         let sel = app.exp_prefs.liquid_glass.variant == v;
                         if ui.selectable_label(sel, label).clicked() {
@@ -517,21 +517,21 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Panel Opacity",
+                    app.locale.liquid("Panel Opacity", "Плотность фона"),
                     &mut app.exp_prefs.liquid_glass.transparency,
                     0.35..=0.92,
                 );
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Corner Radius (px)",
+                    app.locale.liquid("Corner Radius (px)", "Скругление (пикс.)"),
                     &mut app.exp_prefs.liquid_glass.corner_radius,
                     4.0..=28.0,
                 );
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Frost / Blur Depth",
+                    app.locale.liquid("Frost / Blur Depth", "Размытие стекла"),
                     &mut app.exp_prefs.liquid_glass.blur_strength,
                     0.0..=1.0,
                 );
@@ -541,31 +541,31 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.floating_player_bar,
-                            "Floating playback bar",
+                            app.locale.liquid("Floating playback bar", "Плавающая панель"),
                         )
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.animated_background,
-                            "Animated GPU backdrop",
+                            app.locale.liquid("Animated GPU backdrop", "Анимированный фон"),
                         )
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.dynamic_album_colors,
-                            "Dynamic album colors",
+                            app.locale.liquid("Dynamic album colors", "Цвета обложки"),
                         )
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.sync_ui_colors_with_track,
-                            "Sync interface colors with playing track",
+                            app.locale.liquid("Sync interface colors with playing track", "Цвета интерфейса в тон треку"),
                         )
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.liquid_glass.refraction_highlights,
-                            "Refraction & specular highlights",
+                            app.locale.liquid("Refraction & specular highlights", "Преломление и блики"),
                         )
                         .changed();
                 });
@@ -575,19 +575,19 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 theme::text(
                     ui,
-                    "Generic Spicetify Theme Importer (color.ini / CSS variables)",
+                    app.locale.liquid("Generic Spicetify Theme Importer (color.ini / CSS variables)", "Импорт темы Spicetify (color.ini / переменные CSS)"),
                     theme::semibold(13.0),
                     palette.text,
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if theme::pill_button(ui, &palette, "Import color.ini / user.css…", false)
+                    if theme::pill_button(ui, &palette, app.locale.liquid("Import color.ini / user.css…", "Импорт color.ini / user.css…"), false)
                         .clicked()
                     {
                         app.pick_and_import_spicetify_theme(ui.ctx());
                     }
                     if app.exp_prefs.liquid_glass.imported_theme_name.is_some()
-                        && theme::pill_button(ui, &palette, "Clear imported", false).clicked()
+                        && theme::pill_button(ui, &palette, app.locale.liquid("Clear imported", "Убрать тему"), false).clicked()
                     {
                         app.exp_prefs.liquid_glass.imported_theme_name = None;
                         app.exp_prefs.liquid_glass.imported_palette = None;
@@ -599,7 +599,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     ui.add_space(4.0);
                     theme::text(
                         ui,
-                        format!("Active imported theme: {name}"),
+                        format!("{}: {name}", app.locale.liquid("Active imported theme", "Импортированная тема")),
                         theme::semibold(12.0),
                         palette.accent,
                     );
@@ -619,42 +619,42 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
             ui.add_space(10.0);
 
             // --- Section 2: Advanced Native Lyrics ---
-            section_card(ui, &palette, "Advanced Native Karaoke Lyrics", |ui| {
+            section_card(ui, &palette, app.locale.liquid("Advanced Native Karaoke Lyrics", "Караоке"), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.enabled, "Enable Advanced Karaoke Mode")
+                        .checkbox(&mut app.exp_prefs.lyrics.enabled, app.locale.liquid("Enable Advanced Karaoke Mode", "Включить караоке"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.cinema_mode, "Cinema mode")
+                        .checkbox(&mut app.exp_prefs.lyrics.cinema_mode, app.locale.liquid("Cinema mode", "Кинорежим"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.animated_background, "Animated album backdrop")
+                        .checkbox(&mut app.exp_prefs.lyrics.animated_background, app.locale.liquid("Animated album backdrop", "Анимация обложки"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_media_controls, "Media controls")
+                        .checkbox(&mut app.exp_prefs.lyrics.show_media_controls, app.locale.liquid("Media controls", "Управление плеером"))
                         .changed();
                 });
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, "CJK Romanization")
+                        .checkbox(&mut app.exp_prefs.lyrics.show_romanization, app.locale.liquid("CJK Romanization", "Латиница для CJK"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.show_furigana, "Japanese Furigana")
+                        .checkbox(&mut app.exp_prefs.lyrics.show_furigana, app.locale.liquid("Japanese Furigana", "Фуригана"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.oled_mode, "OLED True-Black")
+                        .checkbox(&mut app.exp_prefs.lyrics.oled_mode, app.locale.liquid("OLED True-Black", "Глубокий чёрный OLED"))
                         .changed();
                     changed |= ui
-                        .checkbox(&mut app.exp_prefs.lyrics.low_power, "Low-Power Mode (30 FPS)")
+                        .checkbox(&mut app.exp_prefs.lyrics.low_power, app.locale.liquid("Low-Power Mode (30 FPS)", "Экономия энергии (30 FPS)"))
                         .changed();
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     use crate::experimental_prefs::StageControlsPlacement;
-                    theme::text(ui, "Stage Controls:", theme::semibold(12.5), palette.text);
+                    theme::text(ui, app.locale.liquid("Stage Controls:", "Управление:"), theme::semibold(12.5), palette.text);
                     for (placement, label) in [
-                        (StageControlsPlacement::Bottom, "Bottom Capsule"),
-                        (StageControlsPlacement::UnderCover, "Under Album Cover"),
+                        (StageControlsPlacement::Bottom, app.locale.liquid("Bottom Capsule", "Внизу")),
+                        (StageControlsPlacement::UnderCover, app.locale.liquid("Under Album Cover", "Под обложкой")),
                     ] {
                         let sel = app.exp_prefs.lyrics.stage_controls == placement;
                         if ui.selectable_label(sel, label).clicked() && !sel {
@@ -665,7 +665,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    theme::text(ui, "Animation FPS Cap:", theme::semibold(12.5), palette.text);
+                    theme::text(ui, app.locale.liquid("Animation FPS Cap:", "Лимит FPS:"), theme::semibold(12.5), palette.text);
                     for &fps in ALLOWED_FPS_CAPS {
                         let sel = app.exp_prefs.lyrics.fps_cap == fps && !app.exp_prefs.lyrics.low_power;
                         if ui.selectable_label(sel, format!("{fps} FPS")).clicked() {
@@ -679,28 +679,28 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Font Scale",
+                    app.locale.liquid("Font Scale", "Масштаб текста"),
                     &mut app.exp_prefs.lyrics.font_scale,
                     0.75..=1.50,
                 );
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Line Spacing",
+                    app.locale.liquid("Line Spacing", "Интервал строк"),
                     &mut app.exp_prefs.lyrics.line_spacing,
                     0.75..=1.60,
                 );
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Inactive Opacity",
+                    app.locale.liquid("Inactive Opacity", "Яркость других строк"),
                     &mut app.exp_prefs.lyrics.inactive_opacity,
                     0.15..=0.75,
                 );
                 changed |= slider_row(
                     ui,
                     &palette,
-                    "Inactive Soft Blur",
+                    app.locale.liquid("Inactive Soft Blur", "Размытие других строк"),
                     &mut app.exp_prefs.lyrics.inactive_soft_blur,
                     0.0..=1.0,
                 );
@@ -709,7 +709,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 theme::text(
                     ui,
-                    "Automatic Lyrics Providers & Sync Priority",
+                    app.locale.liquid("Automatic Lyrics Providers & Sync Priority", "Источники текста и приоритет синхронизации"),
                     theme::semibold(13.0),
                     palette.text,
                 );
@@ -719,18 +719,18 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.lyrics.providers.auto_fetch_on_track_start,
-                            "Auto-fetch on track start",
+                            app.locale.liquid("Auto-fetch on track start", "Искать при смене трека"),
                         )
                         .changed();
                     changed |= ui
                         .checkbox(
                             &mut app.exp_prefs.lyrics.providers.prefer_authentic_word_sync,
-                            "Upgrade to authentic word/syllable sync",
+                            app.locale.liquid("Upgrade to authentic word/syllable sync", "Предпочитать тайминги слов и слогов"),
                         )
                         .changed();
                 });
                 ui.horizontal(|ui| {
-                    theme::text(ui, "Global Offset (ms):", theme::regular(12.5), palette.secondary);
+                    theme::text(ui, app.locale.liquid("Global Offset (ms):", "Общий сдвиг:"), theme::regular(12.5), palette.secondary);
                     changed |= ui
                         .add(
                             egui::DragValue::new(&mut app.exp_prefs.lyrics.global_offset_ms)
@@ -740,7 +740,7 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         )
                         .changed();
                     ui.add_space(10.0);
-                    theme::text(ui, "Duration Tolerance:", theme::regular(12.5), palette.secondary);
+                    theme::text(ui, app.locale.liquid("Duration Tolerance:", "Допуск:"), theme::regular(12.5), palette.secondary);
                     changed |= ui
                         .add(
                             egui::DragValue::new(
@@ -757,7 +757,8 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         theme::text(
                             ui,
                             format!(
-                                "Track Sync ({}):",
+                                "{} ({}):",
+                                app.locale.liquid("Track Sync", "Сдвиг трека"),
                                 crate::ui::advanced_lyrics::format_lyrics_offset_secs(
                                     app.lyrics_user_offset_ms
                                 )
@@ -767,21 +768,21 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                         );
                         if ui
                             .small_button("-0.5s")
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(-500))
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, -500))
                             .clicked()
                         {
                             app.adjust_lyrics_offset(-500);
                         }
                         if ui
-                            .small_button("Reset")
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(0))
+                            .small_button(app.locale.liquid("Reset", "Сброс"))
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, 0))
                             .clicked()
                         {
                             app.set_lyrics_offset(0);
                         }
                         if ui
                             .small_button("+0.5s")
-                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(500))
+                            .on_hover_text(crate::ui::advanced_lyrics::lyrics_offset_tooltip(app.locale, 500))
                             .clicked()
                         {
                             app.adjust_lyrics_offset(500);
@@ -824,14 +825,14 @@ pub fn settings_dialog(app: &mut App, ui: &mut Ui) {
                     ui.add_space(4.0);
                     theme::text(
                         ui,
-                        format!("Active track: {}", report.summary_badge()),
+                        format!("{}: {}", app.locale.liquid("Active track", "Текущий трек"), report.localized_summary_badge(app.locale)),
                         theme::semibold(12.0),
                         palette.accent,
                     );
                     if let Some(attr) = &report.attribution {
                         theme::text(
                             ui,
-                            format!("Attribution: {attr}"),
+                            format!("{}: {attr}", app.locale.liquid("Attribution", "Источник")),
                             theme::regular(11.5),
                             palette.secondary,
                         );

@@ -76,6 +76,15 @@ impl fastframe_i18n::Locale for Locale {
 }
 
 impl Locale {
+    /// Fork-only strings outside the shared upstream gettext catalogs.
+    pub(crate) fn liquid(self, english: &'static str, russian: &'static str) -> &'static str {
+        if self == Self::Russian {
+            russian
+        } else {
+            english
+        }
+    }
+
     /// The tag this locale is named by on the command line and in
     /// `settings.json`. [`Self::from_tag`] reads each one back.
     pub fn tag(self) -> &'static str {

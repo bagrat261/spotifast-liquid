@@ -1428,25 +1428,26 @@ pub fn build_github_issue_url(snapshot: &DiagnosticsSnapshot) -> String {
         return url;
     }
 
-    // Final guarantee: binary-search the longest UTF-8 prefix of `short_body` whose encoded URL fits.
+    capped_issue_url(prefix, &short_body)
+}
+
+/// Search byte offsets, rounding down only when slicing a multibyte character.
+fn capped_issue_url(prefix: String, short_body: &str) -> String {
     let mut lo = 0usize;
     let mut hi = short_body.len();
     let mut best = prefix.clone();
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let cut = truncate_utf8(&short_body, mid);
+        let cut = truncate_utf8(short_body, mid);
         let candidate = format!("{prefix}{}", encode_query(cut));
         if candidate.len() <= MAX_GITHUB_ISSUE_URL_LEN {
             best = candidate;
-            if cut.len() == hi {
-                break;
-            }
-            lo = cut.len() + 1;
+            lo = mid + 1;
         } else {
-            if cut.is_empty() {
+            if mid == 0 {
                 break;
             }
-            hi = cut.len() - 1;
+            hi = mid - 1;
         }
     }
     best
@@ -1731,6 +1732,16 @@ mod tests {
         assert!(!url.contains("supersecret_token"));
         assert!(!url.contains("shama"));
         assert!(!url.contains("bob%3Apw"));
+    }
+
+    #[test]
+    fn issue_url_truncation_advances_inside_multibyte_characters() {
+        for ch in ["я", "字", "🎧"] {
+            let input = ch.repeat(400);
+            let url = capped_issue_url(String::new(), &input);
+            let expected = MAX_GITHUB_ISSUE_URL_LEN / encode_query(ch).len();
+            assert_eq!(url, encode_query(&ch.repeat(expected)));
+        }
     }
 
     #[test]

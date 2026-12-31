@@ -10132,6 +10132,7 @@ mod tests {
         app.backend.shutdown();
     }
 
+    #[cfg(feature = "demo")]
     #[test]
     fn karaoke_stage_missing_lyrics_offers_a_fresh_search() {
         use egui::accesskit::{Action as AccessibleAction, Role};
@@ -10157,6 +10158,7 @@ mod tests {
         app.backend.shutdown();
     }
 
+    #[cfg(feature = "demo")]
     #[test]
     fn karaoke_stage_keeps_capsule_visible_while_volume_has_focus() {
         use egui::accesskit::{Action as AccessibleAction, Role};

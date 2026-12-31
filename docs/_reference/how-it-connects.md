@@ -326,7 +326,8 @@ song whose audio does not arrive is skipped as before.
   the same track metadata through the same unauthenticated client. Spotifast
   accepts its word-timed TTML and links to the source and the submitter beside
   the lyrics. The application also checks api.github.com once a day for updates. You can turn off automatic checks in
-  Settings, or request one there at any time. On macOS, **Check for Updates**
+  Settings, or request one there. After GitHub returns HTTP 403 or 429,
+  the app waits one minute before allowing another check. On macOS, **Check for Updates**
   is also in the application menu. On a connection the system reports as
   metered (Windows), the daily check, automatic downloads, and the large cover
   the media controls show wait for one that is not; a check by hand still
