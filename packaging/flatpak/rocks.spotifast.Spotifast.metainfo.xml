@@ -50,6 +50,9 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.19.0-liquid.13" type="development" date="2026-12-31">
+      <description><p>Adapt karaoke highlights to fast phrases and line endings, prefer more complete word timings, and skip automatic lyrics for instrumental versions.</p></description>
+    </release>
     <release version="0.19.0-liquid.12" type="development" date="2026-12-31">
       <description><p>Configurable Windows global track hotkeys, double-click cover for fullscreen karaoke, and tighter karaoke word timing.</p></description>
     </release>
