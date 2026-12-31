@@ -1587,6 +1587,8 @@ pub enum Action {
     /// Toggle full-window animated Liquid Glass backdrop and translucent panels.
     ToggleLiquidGlass,
     SetLyricsFullscreen(bool),
+    #[cfg(windows)]
+    SetGlobalHotkey(usize, Option<crate::global_hotkeys::Binding>),
     LyricsLineShown(LyricsPosition),
     FollowLyrics,
     PauseLyricsFollow,

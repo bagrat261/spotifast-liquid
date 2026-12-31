@@ -18,6 +18,8 @@ pub mod discord_rpc;
 pub mod emoji;
 pub mod eq;
 pub mod experimental_prefs;
+#[cfg(windows)]
+pub mod global_hotkeys;
 pub mod gpu_telemetry;
 pub mod history;
 pub mod http;

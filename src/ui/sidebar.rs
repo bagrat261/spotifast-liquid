@@ -724,8 +724,6 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let Some(url) = now.art_url.clone().or_else(|| now.art_small.clone()) else {
         return;
     };
-    let album_id = now.album_id.clone();
-    let show_id = now.show_id.clone();
     let palette = app.palette;
     ui.painter().add(
         egui::epaint::Shadow {
@@ -771,13 +769,7 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
             app.actions.push(Action::SettingsChanged);
         }
     }
-    if art.clicked() && !over_chevron {
-        if let Some(id) = album_id {
-            app.actions.push(Action::Open(Page::Album(id)));
-        } else if let Some(id) = show_id {
-            app.actions.push(Action::Open(Page::Show(id)));
-        }
-    }
+    super::player_bar::playing_cover_click(app, &art, &now, over_chevron);
 }
 
 /// Project the playlist shelf without changing its saved order or pins.

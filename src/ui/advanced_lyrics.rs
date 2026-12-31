@@ -887,6 +887,20 @@ fn paint_cover_column(
         cover,
         15.0,
     );
+    if !now.is_episode
+        && app.lyrics_fullscreen.is_none()
+        && ui
+            .interact(
+                cover,
+                ui.scope_id().with("karaoke-fullscreen"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .double_clicked()
+    {
+        app.actions
+            .push(crate::model::Action::SetLyricsFullscreen(true));
+    }
     ui.painter().rect_stroke(
         if show_controls { column } else { cover },
         16,

@@ -17,6 +17,10 @@ pub(super) const QUIT_SHORTCUT: &str = platform_shortcut("Ctrl+Q", "Cmd+Q");
 pub(super) const PALETTE_SHORTCUT: &str = platform_shortcut("Ctrl+K", "Cmd+K");
 
 pub fn handle(app: &mut App, ctx: &egui::Context) {
+    #[cfg(windows)]
+    if super::settings::hotkeys::capture(app, ctx) {
+        return;
+    }
     if app.soloist_view() != crate::app::SoloistView::App {
         // Setup owns navigation, but the window must still close and quit.
         // Consume shifted variants first so Cmd+Shift+Q never becomes Quit.

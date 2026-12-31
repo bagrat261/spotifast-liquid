@@ -307,6 +307,9 @@ pub struct ExperimentalUiPrefs {
     pub liquid_glass: LiquidGlassPrefs,
     pub discord_rpc: DiscordRpcPrefs,
     pub telemetry: TelemetryPrefs,
+    #[cfg(windows)]
+    #[serde(default, deserialize_with = "crate::global_hotkeys::read_bindings")]
+    pub global_hotkeys: [Option<crate::global_hotkeys::Binding>; 2],
     /// User-saved custom color schemes from the Native Theme Manager.
     pub saved_themes: Vec<crate::theme_import::SavedThemeScheme>,
     /// Optional override for Spotifast's borderless custom title bar (`None` defaults

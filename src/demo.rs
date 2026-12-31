@@ -7935,6 +7935,36 @@ mod tests {
         app.backend.shutdown();
     }
 
+    #[test]
+    fn playing_cover_click_opens_album_or_fullscreen() {
+        for twice in [false, true] {
+            let (ctx, mut app) = accessible_app(if twice { "cover-two" } else { "cover-one" });
+            app.settings.art_expanded = false;
+            let original = app.page().clone();
+            let album = app.now_playing().unwrap().album_id.unwrap();
+            accessible_frame(&ctx, &mut app, vec![]);
+            let pos = ctx
+                .read_response(egui::Id::unique("now-playing-cover"))
+                .unwrap()
+                .rect
+                .center();
+            let click = || pointer_click(pos, egui::PointerButton::Primary);
+            accessible_frame(&ctx, &mut app, click());
+            assert_eq!(app.page(), &original);
+            if twice {
+                accessible_frame(&ctx, &mut app, click());
+                assert!(app.lyrics_fullscreen.is_some());
+                assert_eq!(app.page(), &original);
+            } else {
+                for _ in 0..24 {
+                    accessible_frame(&ctx, &mut app, vec![]);
+                }
+                assert_eq!(app.page(), &Page::Album(album));
+                assert!(app.lyrics_fullscreen.is_none());
+            }
+        }
+    }
+
     fn pointer_click(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
         vec![
             egui::Event::PointerMoved(pos),

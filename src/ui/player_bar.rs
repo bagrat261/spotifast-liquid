@@ -442,6 +442,55 @@ fn eased_fill(ctx: &egui::Context, panel: Color32, tint: Option<Color32>) -> Col
     }
 }
 
+pub(super) fn playing_cover_click(
+    app: &mut App,
+    response: &egui::Response,
+    now: &NowPlaying,
+    over_button: bool,
+) {
+    let ctx = &response.ctx;
+    let id = response.id.with("pending-album");
+    let time = ctx.input(|i| i.time);
+    let clicked = response.clicked() && !over_button;
+    // Delay album navigation so a double click never changes the underlying page.
+    let pending = ctx.data_mut(|d| d.get_temp::<(f64, String, Page)>(id));
+    if let Some((deadline, uri, page)) = pending {
+        let cancel = uri != now.uri
+            || &page != app.page()
+            || app.dialog.is_some()
+            || response.drag_started()
+            || (over_button && response.clicked())
+            || ctx.input(|i| i.pointer.any_pressed() && !response.hovered());
+        if cancel || clicked || time >= deadline {
+            ctx.data_mut(|d| d.remove::<(f64, String, Page)>(id));
+            if !cancel && clicked && time <= deadline && !now.is_episode {
+                app.actions.push(Action::SetLyricsFullscreen(true));
+                return;
+            }
+            if !cancel
+                && time >= deadline
+                && time - deadline < 1.0
+                && let Some(album) = &now.album_id
+            {
+                app.actions.push(Action::Open(Page::Album(album.clone())));
+            }
+        }
+    }
+    if clicked {
+        if now.is_episode {
+            if let Some(show) = &now.show_id {
+                app.actions.push(Action::Open(Page::Show(show.clone())));
+            }
+        } else {
+            let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+            ctx.data_mut(|d| {
+                d.insert_temp(id, (time + delay, now.uri.clone(), app.page().clone()))
+            });
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay));
+        }
+    }
+}
+
 fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option<&NowPlaying>) {
     let palette = app.palette;
     let cy = region.center().y;
@@ -510,13 +559,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     );
     let offer_expand = art_available && !app.settings.art_expanded && app.settings.sidebar_visible;
     let over_expand = offer_expand && ui.rect_contains_pointer(expand_rect);
-    if cover_response.clicked() && !over_expand {
-        if let Some(id) = &now.album_id {
-            app.actions.push(Action::Open(Page::Album(id.clone())));
-        } else if let Some(id) = &now.show_id {
-            app.actions.push(Action::Open(Page::Show(id.clone())));
-        }
-    }
+    playing_cover_click(app, &cover_response, now, over_expand);
     if offer_expand && (cover_response.hovered() || over_expand) {
         let expand = ui.interact(
             expand_rect,

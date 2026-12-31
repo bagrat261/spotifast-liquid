@@ -690,6 +690,8 @@ pub struct App {
     last_settings_save: Instant,
     pub backend: Backend,
     media_controls: Option<MediaControls>,
+    #[cfg(windows)]
+    pub(crate) global_hotkeys: crate::global_hotkeys::Hotkeys,
     /// The desktop's light or dark preference, for "Follow system".
     #[cfg(target_os = "linux")]
     pub(crate) system_appearance: Option<crate::appearance::SystemAppearance>,
@@ -1773,6 +1775,11 @@ impl App {
             .unwrap_or(Page::Home);
 
         let mut exp_prefs = crate::experimental_prefs::ExperimentalUiPrefs::load(&dirs.config);
+        #[cfg(windows)]
+        let global_hotkeys = crate::global_hotkeys::Hotkeys::new(
+            options.media_controls.then(|| waker.clone()),
+            exp_prefs.global_hotkeys,
+        );
         let generated_install_id = exp_prefs.telemetry.ensure_install_id();
         let lyrics_overrides = crate::experimental_prefs::LyricsOverrideWriter::new(
             dirs.state.join("lyrics_overrides"),
@@ -1805,6 +1812,8 @@ impl App {
             last_settings_save: Instant::now(),
             backend,
             media_controls,
+            #[cfg(windows)]
+            global_hotkeys,
             #[cfg(target_os = "linux")]
             system_appearance,
             media_art: None,
@@ -18086,6 +18095,10 @@ impl App {
                 self.save_experimental_prefs();
                 self.apply_theme(ctx);
             }
+            #[cfg(windows)]
+            Action::SetGlobalHotkey(slot, binding) => {
+                self.global_hotkeys.set(slot, binding);
+            }
             Action::SetLyricsFullscreen(fullscreen) => {
                 if fullscreen && self.lyrics_fullscreen.is_none() {
                     self.lyrics_fullscreen =
@@ -19161,6 +19174,8 @@ impl App {
         self.handle_events();
         self.open_pending_link();
         self.handle_media_commands();
+        #[cfg(windows)]
+        self.handle_global_hotkeys(ctx);
         self.sync_power(ctx);
         self.sync_motion(ctx);
         self.handle_tray();

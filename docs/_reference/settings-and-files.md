@@ -776,3 +776,13 @@ so computers with the same account and directory layout get distinct player
 names. Turning Soloist off keeps these for next time. Sign-out
 deletes its key and pairing state. See [Soloist setup](/soloist/) for platform
 support, expiry renewal, networking and audio limitations.
+
+## Liquid playback shortcuts
+
+On Windows, Settings → Global hotkeys stores optional previous and next track
+shortcuts in `experimental_ui.json`. Both start unassigned. Windows reserves
+each shortcut while Spotifast runs. Clear releases it. If a replacement is
+unavailable, the previous binding stays in place.
+
+Double-click the playing song's cover for full-screen lyrics. A single click
+in the player opens the album after the double-click interval.

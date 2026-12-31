@@ -2343,6 +2343,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    #[cfg(windows)]
+    {
+        any_visible |= hotkeys::show(app, ui, &needle);
+    }
+
     let diagnostics_section = locale.liquid("Diagnostics & Telemetry", "Диагностика и телеметрия");
     let telemetry_label = locale.liquid(
         "Send anonymous crash reports & stability telemetry",
@@ -2863,6 +2868,9 @@ fn eq_curve(ui: &mut egui::Ui, palette: &Palette, settings: &crate::eq::EqSettin
         painter.circle_filled(pos2(x_of(*hz), y_of(db + settings.preamp_db)), 3.0, color);
     }
 }
+
+#[cfg(windows)]
+pub(crate) mod hotkeys;
 
 #[cfg(test)]
 mod tests {
