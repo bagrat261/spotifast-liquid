@@ -1471,6 +1471,20 @@ fn paint_centered_stage_status(
     }
 }
 
+/// Interludes use the provider's line boundaries. The display copy may
+/// extend the final word past that boundary to smooth a missing end mark.
+fn prepare_primary_line(
+    lyrics: &mut SyncedLyrics,
+    index: usize,
+    pos_ms: u32,
+    offset_ms: i32,
+) -> Option<f32> {
+    let original_end = lyrics.lines.get(index)?.end_ms;
+    lyrics.prepare_karaoke_line(index);
+    let (interlude, progress) = lyrics.active_interlude_at(pos_ms, offset_ms)?;
+    (interlude.start_ms >= original_end?.saturating_sub(250)).then_some(progress)
+}
+
 fn lyrics_lookup_empty(app: &mut App, ui: &mut egui::Ui, track_uri: &str, failed: bool) {
     let palette = theme::Palette::dark();
     let report = app
@@ -1569,12 +1583,9 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
     let offset_ms = app.total_lyrics_offset_ms();
     let effective_pos = lyrics.effective_position_ms(pos_ms, offset_ms);
     let primary_active = lyrics.active_line_at(pos_ms, offset_ms);
-    if let Some(index) = primary_active {
-        // Keep the provider cache, editor and exports on their original marks.
-        lyrics.prepare_karaoke_line(index);
-    }
+    let interlude_progress = primary_active
+        .and_then(|index| prepare_primary_line(&mut lyrics, index, pos_ms, offset_ms));
     let active_set = lyrics.active_lines_at(pos_ms, offset_ms);
-    let active_interlude = lyrics.active_interlude_at(pos_ms, offset_ms);
 
     let spring = if is_fullscreen {
         &mut app.lyrics_spring_fullscreen
@@ -1694,12 +1705,7 @@ fn render_karaoke_list(app: &mut App, ui: &mut egui::Ui, pos_ms: u32, is_fullscr
             }
 
             // Show mid-song instrumental interlude pulsing dots right below the finished line.
-            if is_primary
-                && let Some((inter, prog)) = active_interlude
-                && line
-                    .end_ms
-                    .is_some_and(|e| inter.start_ms >= e.saturating_sub(250))
-            {
+            if is_primary && let Some(prog) = interlude_progress {
                 ui.add_space(gap * 0.45);
                 paint_interlude_dots(ui, Some(prog), stage);
             }
@@ -2653,6 +2659,36 @@ mod tests {
         assert!(description.contains("could not be checked"));
         assert!(!description.contains("raw error detail"));
         assert!(lookup_empty_description(None, true).contains("could not be checked"));
+    }
+
+    #[test]
+    fn interlude_dots_survive_extended_final_word() {
+        let mut lyrics = SyncedLyrics {
+            source: LyricsSource::Lrclib,
+            precision: TimingPrecision::Word,
+            lines: vec![LyricLine {
+                start_ms: Some(0),
+                end_ms: Some(400),
+                words: [0, 400]
+                    .into_iter()
+                    .map(|start_ms| LyricWord {
+                        text: "cue".into(),
+                        start_ms,
+                        end_ms: None,
+                        trailing_space: true,
+                        syllables: Vec::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            interludes: vec![crate::lyrics_engine::InstrumentalInterlude {
+                start_ms: 400,
+                end_ms: 10_400,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(prepare_primary_line(&mut lyrics, 0, 5_400, 0), Some(0.5));
+        assert_eq!(lyrics.lines[0].end_ms, Some(800));
     }
 
     #[test]
